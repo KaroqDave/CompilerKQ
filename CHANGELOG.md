@@ -30,6 +30,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Decode escapes in `#line` filenames before expanding `__FILE__`.
+
 - Discard storage and symbol references from unevaluated `sizeof` operands
   and `_Generic` controlling expressions.
 

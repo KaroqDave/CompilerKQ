@@ -758,11 +758,7 @@ impl<'a> Preprocessor<'a> {
                         Failure::at(loc, "expected a positive line number after #line")
                     })?;
                 if let [_, name] = &args[..] {
-                    frame.filename = quoted_string(&name.text)
-                        .ok_or_else(|| {
-                            Failure::at(name.loc, "expected a filename after line number")
-                        })?
-                        .to_owned();
+                    frame.filename = line_filename(name)?;
                 } else if args.len() != 1 {
                     return Err(Failure::at(loc, "invalid #line directive"));
                 }
@@ -958,6 +954,34 @@ fn spell(tokens: &[Token]) -> String {
         result.push_str(&t.text);
     }
     result
+}
+
+// #line takes a string literal, unlike a quoted #include header name.
+// Store the decoded filename so __FILE__ can quote it exactly once.
+fn line_filename(name: &Token) -> Result<String, Failure> {
+    if name.kind != TokenKind::StringLiteral {
+        return Err(Failure::at(
+            name.loc,
+            "expected a filename after line number",
+        ));
+    }
+    let literal = lexer::Token {
+        kind: name.kind,
+        start: 0,
+        len: name.text.len() as u32,
+    };
+    let mut bytes = Vec::new();
+    lexer::decode_literal(name.text.as_bytes(), literal, |byte| bytes.push(byte)).map_err(
+        |error| {
+            let mut loc = name.loc;
+            loc.column = loc.column.saturating_add(error.pos.unwrap_or(0));
+            Failure::at(loc, error.msg)
+        },
+    )?;
+    if bytes.contains(&0) {
+        return Err(Failure::at(name.loc, "null byte in #line filename"));
+    }
+    String::from_utf8(bytes).map_err(|_| Failure::at(name.loc, "invalid UTF-8 in #line filename"))
 }
 
 fn quoted_string(s: &str) -> Option<&str> {
