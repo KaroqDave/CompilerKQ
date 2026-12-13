@@ -1,15 +1,14 @@
 //! Emits x86-64 machine code straight from the syntax tree, one function at
 //! a time.
 //!
-//! The scheme is the simplest that works. Every expression leaves its value
-//! in `eax`. A binary operator computes its left operand into `eax` and its
-//! right operand into `ecx`; when both need computing, the left one waits on
-//! the stack meanwhile. Variables live in the stack frame and are addressed
-//! from `rbp`.
+//! Expressions leave pointers and aggregate addresses in `rax`, integers
+//! in `eax` with the upper half clear. This lets conditions test all 64 bits
+//! without knowing the type. Binary operators use `rcx` for the right operand;
+//! when both need computing, one waits on the stack meanwhile.
 
 use crate::ast::{
-    Ast, BinaryOp, Expr, ExprId, FuncId, Function, INT_SIZE, REGISTER_ARGS, Slot, Stmt, StmtId,
-    UnaryOp,
+    Ast, BinaryOp, Data, DataRef, Expr, ExprId, FuncId, Function, REGISTER_ARGS, Slot, Stmt,
+    StmtId, UnaryOp, Width,
 };
 use crate::diag::Error;
 
@@ -18,6 +17,9 @@ pub struct Image {
     pub code: Vec<u8>,
     /// Offset in `code` where execution starts.
     pub entry: usize,
+    pub data: Data,
+    /// Absolute addresses in `code` to fill in once the data segment is placed.
+    pub addresses: Vec<(usize, DataRef)>,
 }
 
 /// Linux system call number of `exit_group`.
@@ -98,9 +100,8 @@ impl Codegen {
         }
         // Move the register parameters into their slots, so that they are
         // variables like any other.
-        let reg_params = func.params.min(REGISTER_ARGS) as usize;
-        for (i, &reg) in ARG_REGS[..reg_params].iter().enumerate() {
-            self.asm.store(-((i as Slot + 1) * INT_SIZE as Slot), reg);
+        for (&(slot, width), reg) in func.params.iter().zip(ARG_REGS) {
+            self.asm.store(Mem::Slot(slot), width, reg);
         }
 
         let body = ast.stmt_list(func.body);
@@ -129,7 +130,7 @@ impl Codegen {
     }
 
     /// Call after the last function. `main` must have been generated.
-    pub fn finish(mut self, main: FuncId) -> Result<Image, Error> {
+    pub fn finish(mut self, main: FuncId, data: Data) -> Result<Image, Error> {
         self.calls.push((self.main_call, main));
         for (at, func) in std::mem::take(&mut self.calls) {
             let target = self.funcs[func.0 as usize].expect("every called function is defined");
@@ -143,6 +144,8 @@ impl Codegen {
         Ok(Image {
             code: self.asm.code,
             entry: self.entry,
+            data,
+            addresses: self.asm.addresses,
         })
     }
 
@@ -280,10 +283,23 @@ impl Codegen {
 
     // Expressions
 
-    /// Computes an expression into `eax`.
     fn expr(&mut self, ast: &Ast, id: ExprId) {
         match ast.expr(id) {
-            Expr::Int(_) | Expr::Local(_) => self.load_simple(ast, Reg::Rax, id),
+            Expr::Int(_) | Expr::Local(..) | Expr::Global(..) => {
+                self.load_simple(ast, Reg::Rax, id)
+            }
+            Expr::Deref(address, width) => {
+                self.expr(ast, address);
+                self.asm.load(Reg::Rax, Mem::Indirect(Reg::Rax), width);
+            }
+            Expr::Address(target) => {
+                let (mem, _) = self.target(ast, target, Reg::Rax);
+                self.asm.address(Reg::Rax, mem);
+            }
+            Expr::Narrow(value) => {
+                self.expr(ast, value);
+                self.asm.narrow_eax();
+            }
             Expr::Unary(op, operand) => {
                 self.expr(ast, operand);
                 match op {
@@ -320,36 +336,25 @@ impl Codegen {
                 self.expr(ast, otherwise);
                 self.place(end);
             }
-            Expr::Assign(slot, value) => {
-                self.expr(ast, value);
-                self.asm.store(slot, Reg::Rax);
-            }
-            Expr::AssignOp(op, slot, value) => {
-                if is_simple(ast, value) {
-                    self.asm.load(Reg::Rax, slot);
-                    self.load_simple(ast, Reg::Rcx, value);
-                } else {
-                    self.expr(ast, value);
-                    self.asm.mov(Reg::Rcx, Reg::Rax);
-                    self.asm.load(Reg::Rax, slot);
-                }
-                self.binary_op(op);
-                self.asm.store(slot, Reg::Rax);
-            }
+            Expr::Assign(target, value) => self.assign(ast, target, None, value),
+            Expr::AssignOp(op, target, value) => self.assign(ast, target, Some(op), value),
             Expr::Increment {
-                slot,
+                target,
                 delta,
                 postfix,
             } => {
-                self.asm.load(Reg::Rax, slot);
-                if postfix {
-                    // The value is the old one, so the new one is made in ecx.
-                    self.asm.mov(Reg::Rcx, Reg::Rax);
-                    self.asm.add_imm8(Reg::Rcx, delta);
-                    self.asm.store(slot, Reg::Rcx);
+                let (mem, width) = self.target(ast, target, Reg::Rdi);
+                self.asm.load(Reg::Rax, mem, width);
+                let updated = if postfix {
+                    self.asm.mov64(Reg::Rcx, Reg::Rax);
+                    Reg::Rcx
                 } else {
-                    self.asm.add_imm8(Reg::Rax, delta);
-                    self.asm.store(slot, Reg::Rax);
+                    Reg::Rax
+                };
+                self.asm.add_imm(updated, delta, width == Width::Pointer);
+                self.asm.store(mem, width, updated);
+                if !postfix && width == Width::Char {
+                    self.asm.narrow_eax();
                 }
             }
             Expr::Call(func, args) => self.call(ast, func, ast.expr_list(args)),
@@ -360,20 +365,80 @@ impl Codegen {
         }
     }
 
-    /// Computes `left` into `eax` and `right` into `ecx`.
+    /// Only a dereference can evaluate arbitrary code. Keep its result in
+    /// `reg` so that a read-modify-write never evaluates the address twice.
+    fn target(&mut self, ast: &Ast, id: ExprId, reg: Reg) -> (Mem, Width) {
+        match ast.expr(id) {
+            Expr::Local(slot, width) => (Mem::Slot(slot), width),
+            Expr::Global(data, width) => {
+                self.asm.data_address(reg, data);
+                (Mem::Indirect(reg), width)
+            }
+            Expr::Deref(address, width) => {
+                self.expr(ast, address);
+                if reg != Reg::Rax {
+                    self.asm.mov64(reg, Reg::Rax);
+                }
+                (Mem::Indirect(reg), width)
+            }
+            _ => unreachable!("not an lvalue"),
+        }
+    }
+
+    fn assign(&mut self, ast: &Ast, target: ExprId, op: Option<BinaryOp>, value: ExprId) {
+        let rhs = if op.is_some() { Reg::Rcx } else { Reg::Rax };
+        let (mem, width) = if is_simple(ast, value) {
+            let place = self.target(ast, target, Reg::Rdi);
+            self.load_simple(ast, rhs, value);
+            place
+        } else {
+            self.expr(ast, value);
+            let save = matches!(ast.expr(target), Expr::Deref(..));
+            if save {
+                self.push_rax();
+            }
+            let place = self.target(ast, target, Reg::Rdi);
+            if save {
+                self.pop(rhs);
+            } else if rhs != Reg::Rax {
+                self.asm.mov64(rhs, Reg::Rax);
+            }
+            place
+        };
+        if let Some(op) = op {
+            self.asm.load(Reg::Rax, mem, width);
+            self.binary_op(op);
+        }
+        if let Width::Block(size) = width {
+            self.asm.mov64(Reg::Rsi, Reg::Rax);
+            self.asm.address(Reg::Rdi, mem);
+            // rep movsb advances both addresses, but assignment yields the
+            // destination. Exact self-assignment also works without a check.
+            self.asm.mov64(Reg::Rax, Reg::Rdi);
+            self.asm.mov_imm(Reg::Rcx, size as i32);
+            self.asm.rep_movsb();
+        } else {
+            self.asm.store(mem, width, Reg::Rax);
+            if width == Width::Char {
+                self.asm.narrow_eax();
+            }
+        }
+    }
+
+    /// Computes `left` into `rax` and `right` into `rcx`.
     fn operands(&mut self, ast: &Ast, left: ExprId, right: ExprId) {
         if is_simple(ast, right) {
             self.expr(ast, left);
             self.load_simple(ast, Reg::Rcx, right);
         } else if is_simple(ast, left) {
             self.expr(ast, right);
-            self.asm.mov(Reg::Rcx, Reg::Rax);
+            self.asm.mov64(Reg::Rcx, Reg::Rax);
             self.load_simple(ast, Reg::Rax, left);
         } else {
             self.expr(ast, left);
             self.push_rax();
             self.expr(ast, right);
-            self.asm.mov(Reg::Rcx, Reg::Rax);
+            self.asm.mov64(Reg::Rcx, Reg::Rax);
             self.pop(Reg::Rax);
         }
     }
@@ -383,12 +448,16 @@ impl Codegen {
         match ast.expr(id) {
             Expr::Int(0) => self.asm.xor(reg, reg),
             Expr::Int(value) => self.asm.mov_imm(reg, value),
-            Expr::Local(slot) => self.asm.load(reg, slot),
+            Expr::Local(slot, width) => self.asm.load(reg, Mem::Slot(slot), width),
+            Expr::Global(data, width) => {
+                self.asm.data_address(reg, data);
+                self.asm.load(reg, Mem::Indirect(reg), width);
+            }
             _ => unreachable!("not a constant or a variable"),
         }
     }
 
-    /// Applies `op` to `eax` and `ecx`, leaving the result in `eax`.
+    /// Applies `op` to `rax` and `rcx`, leaving the result in `rax`.
     fn binary_op(&mut self, op: BinaryOp) {
         let (rax, rcx) = (Reg::Rax, Reg::Rcx);
         match op {
@@ -410,15 +479,30 @@ impl Codegen {
             BinaryOp::BitAnd => self.asm.and(rax, rcx),
             BinaryOp::BitOr => self.asm.or(rax, rcx),
             BinaryOp::BitXor => self.asm.xor(rax, rcx),
-            BinaryOp::Eq
-            | BinaryOp::Ne
-            | BinaryOp::Lt
-            | BinaryOp::Le
-            | BinaryOp::Gt
-            | BinaryOp::Ge => {
-                self.asm.cmp(rax, rcx);
-                self.asm
-                    .set_eax(comparison(op).expect("op is a comparison"));
+            BinaryOp::PtrAdd(stride) | BinaryOp::PtrSub(stride) => {
+                self.asm.movsxd_rcx_ecx();
+                if stride != 1 {
+                    self.asm.scale_rcx(stride);
+                }
+                if matches!(op, BinaryOp::PtrAdd(_)) {
+                    self.asm.add64(rax, rcx);
+                } else {
+                    self.asm.sub64(rax, rcx);
+                }
+            }
+            BinaryOp::PtrDiff(stride) => {
+                self.asm.sub64(rax, rcx);
+                if stride != 1 {
+                    self.asm.mov_imm(rcx, stride as i32);
+                    self.asm.cqo();
+                    self.asm.idiv64(rcx);
+                }
+                self.asm.mov(rax, rax); // truncate the quotient to int
+            }
+            _ => {
+                let (cond, wide) = comparison(op).expect("op is a comparison");
+                self.asm.cmp(rax, rcx, wide);
+                self.asm.set_eax(cond);
             }
         }
     }
@@ -435,9 +519,9 @@ impl Codegen {
             }
             Expr::Unary(UnaryOp::LogicalNot, operand) => self.branch(ast, operand, !when, target),
             Expr::Binary(op, left, right) if comparison(op).is_some() => {
-                let holds = comparison(op).expect("checked by the guard");
+                let (holds, wide) = comparison(op).expect("checked by the guard");
                 self.operands(ast, left, right);
-                self.asm.cmp(Reg::Rax, Reg::Rcx);
+                self.asm.cmp(Reg::Rax, Reg::Rcx, wide);
                 self.jump_if(if when { holds } else { holds.negated() }, target);
             }
             // `a && b` is false as soon as one side is; `a || b` is true as
@@ -495,7 +579,7 @@ impl Codegen {
         for (i, &arg) in in_regs.iter().enumerate().filter(computed) {
             self.expr(ast, arg);
             if Some(i) == last_computed.map(|(i, _)| i) {
-                self.asm.mov(ARG_REGS[i], Reg::Rax);
+                self.asm.mov64(ARG_REGS[i], Reg::Rax);
             } else {
                 self.push_rax();
             }
@@ -538,18 +622,27 @@ impl Codegen {
 /// Whether the expression is a constant or a variable: something that can be
 /// loaded into any register at any time without disturbing another.
 fn is_simple(ast: &Ast, id: ExprId) -> bool {
-    matches!(ast.expr(id), Expr::Int(_) | Expr::Local(_))
+    matches!(
+        ast.expr(id),
+        Expr::Int(_) | Expr::Local(..) | Expr::Global(..)
+    )
 }
 
-/// The condition under which `left op right` holds, if `op` is a comparison.
-fn comparison(op: BinaryOp) -> Option<Cond> {
+/// The condition and whether the comparison uses all 64 bits.
+fn comparison(op: BinaryOp) -> Option<(Cond, bool)> {
     Some(match op {
-        BinaryOp::Eq => Cond::Equal,
-        BinaryOp::Ne => Cond::NotEqual,
-        BinaryOp::Lt => Cond::Less,
-        BinaryOp::Le => Cond::LessOrEqual,
-        BinaryOp::Gt => Cond::Greater,
-        BinaryOp::Ge => Cond::GreaterOrEqual,
+        BinaryOp::Eq => (Cond::Equal, false),
+        BinaryOp::Ne => (Cond::NotEqual, false),
+        BinaryOp::Lt => (Cond::Less, false),
+        BinaryOp::Le => (Cond::LessOrEqual, false),
+        BinaryOp::Gt => (Cond::Greater, false),
+        BinaryOp::Ge => (Cond::GreaterOrEqual, false),
+        BinaryOp::PtrEq => (Cond::Equal, true),
+        BinaryOp::PtrNe => (Cond::NotEqual, true),
+        BinaryOp::PtrLt => (Cond::Below, true),
+        BinaryOp::PtrLe => (Cond::BelowOrEqual, true),
+        BinaryOp::PtrGt => (Cond::Above, true),
+        BinaryOp::PtrGe => (Cond::AboveOrEqual, true),
         _ => return None,
     })
 }
@@ -581,10 +674,20 @@ impl Reg {
     }
 }
 
-/// A condition tested by `jcc` and `setcc` after comparing signed values.
+#[derive(Clone, Copy)]
+enum Mem {
+    Slot(Slot),
+    Indirect(Reg),
+}
+
+/// A condition tested by `jcc` and `setcc`.
 /// The value is the condition's number in the instruction encoding.
 #[derive(Clone, Copy)]
 enum Cond {
+    Below = 0x2,
+    AboveOrEqual = 0x3,
+    BelowOrEqual = 0x6,
+    Above = 0x7,
     Equal = 0x4,
     NotEqual = 0x5,
     Less = 0xC,
@@ -596,6 +699,10 @@ enum Cond {
 impl Cond {
     fn negated(self) -> Cond {
         match self {
+            Cond::Below => Cond::AboveOrEqual,
+            Cond::AboveOrEqual => Cond::Below,
+            Cond::Above => Cond::BelowOrEqual,
+            Cond::BelowOrEqual => Cond::Above,
             Cond::Equal => Cond::NotEqual,
             Cond::NotEqual => Cond::Equal,
             Cond::Less => Cond::GreaterOrEqual,
@@ -606,45 +713,63 @@ impl Cond {
     }
 }
 
-/// The instruction encoder. All arithmetic is on 32-bit registers; only the
-/// stack instructions use the full 64 bits.
+/// The instruction encoder. Integer arithmetic uses 32 bits, addresses 64.
 #[derive(Default)]
 struct Asm {
     code: Vec<u8>,
+    addresses: Vec<(usize, DataRef)>,
 }
 
 impl Asm {
-    /// Emits `opcode` with two registers as operands: `rm` is the one in the
-    /// instruction's register-or-memory field, `reg` the other.
-    fn op_reg_reg(&mut self, opcode: u8, rm: Reg, reg: Reg) {
-        if rm.is_extended() || reg.is_extended() {
-            self.code
-                .push(0x40 | (u8::from(reg.is_extended()) << 2) | u8::from(rm.is_extended()));
+    fn rex(&mut self, wide: bool, rm: Reg, reg: Reg, byte_store: bool) {
+        let prefix = 0x40
+            | (u8::from(wide) << 3)
+            | (u8::from(reg.is_extended()) << 2)
+            | u8::from(rm.is_extended());
+        // Without REX the encodings for sil and dil name dh and bh.
+        if prefix != 0x40 || (byte_store && reg.low() >= 4) {
+            self.code.push(prefix);
         }
+    }
+
+    fn op_reg_reg(&mut self, opcode: u8, rm: Reg, reg: Reg, wide: bool) {
+        self.rex(wide, rm, reg, false);
         self.code
             .extend([opcode, 0xC0 | (reg.low() << 3) | rm.low()]);
     }
 
-    /// Emits `opcode` with a register and the variable in `slot` as operands.
-    fn op_reg_slot(&mut self, opcode: u8, reg: Reg, slot: Slot) {
-        if reg.is_extended() {
-            self.code.push(0x44);
+    fn op_mem(&mut self, opcode: u8, reg: Reg, mem: Mem, wide: bool) {
+        let base = match mem {
+            Mem::Slot(_) => Reg::Rbp,
+            Mem::Indirect(base) => base,
+        };
+        self.rex(wide, base, reg, opcode == 0x88);
+        if opcode == 0xBE {
+            self.code.push(0x0F); // movsx
         }
         self.code.push(opcode);
-        // The memory operand is [rbp + displacement], with the displacement
-        // in one byte when it fits.
-        match i8::try_from(slot) {
-            Ok(short) => self.code.extend([0x45 | (reg.low() << 3), short as u8]),
-            Err(_) => {
-                self.code.push(0x85 | (reg.low() << 3));
-                self.code.extend(slot.to_le_bytes());
+        let modrm = (reg.low() << 3) | base.low();
+        match mem {
+            Mem::Slot(slot) => match i8::try_from(slot) {
+                Ok(short) => self.code.extend([0x40 | modrm, short as u8]),
+                Err(_) => {
+                    self.code.push(0x80 | modrm);
+                    self.code.extend(slot.to_le_bytes());
+                }
+            },
+            Mem::Indirect(_) => {
+                debug_assert!(!matches!(base.low(), 4 | 5)); // would need SIB or displacement
+                self.code.push(modrm);
             }
         }
     }
 
-    /// `mov dst, src`
     fn mov(&mut self, dst: Reg, src: Reg) {
-        self.op_reg_reg(0x89, dst, src);
+        self.op_reg_reg(0x89, dst, src, false);
+    }
+
+    fn mov64(&mut self, dst: Reg, src: Reg) {
+        self.op_reg_reg(0x89, dst, src, true);
     }
 
     /// `mov reg, value`
@@ -656,48 +781,110 @@ impl Asm {
         self.code.extend(value.to_le_bytes());
     }
 
-    /// `mov reg, [variable]`
-    fn load(&mut self, reg: Reg, slot: Slot) {
-        self.op_reg_slot(0x8B, reg, slot);
+    /// Use an absolute immediate: the offset of a global in BSS need not
+    /// fit a signed 32-bit displacement from the instruction pointer.
+    fn data_address(&mut self, reg: Reg, data: DataRef) {
+        self.code
+            .extend([0x48 | u8::from(reg.is_extended()), 0xB8 | reg.low()]);
+        self.addresses.push((self.code.len(), data));
+        self.code.extend([0; 8]);
     }
 
-    /// `mov [variable], reg`
-    fn store(&mut self, slot: Slot, reg: Reg) {
-        self.op_reg_slot(0x89, reg, slot);
+    fn address(&mut self, dst: Reg, mem: Mem) {
+        match mem {
+            Mem::Slot(_) => self.op_mem(0x8D, dst, mem, true),
+            Mem::Indirect(base) if dst != base => self.mov64(dst, base),
+            Mem::Indirect(_) => {}
+        }
+    }
+
+    fn load(&mut self, reg: Reg, mem: Mem, width: Width) {
+        match width {
+            Width::Char => self.op_mem(0xBE, reg, mem, false),
+            Width::Int | Width::Pointer => self.op_mem(0x8B, reg, mem, width == Width::Pointer),
+            Width::Block(_) => self.address(reg, mem),
+        }
+    }
+
+    fn store(&mut self, mem: Mem, width: Width, reg: Reg) {
+        match width {
+            Width::Char => self.op_mem(0x88, reg, mem, false),
+            Width::Int | Width::Pointer => self.op_mem(0x89, reg, mem, width == Width::Pointer),
+            Width::Block(_) => unreachable!("aggregate stores use rep movsb"),
+        }
+    }
+
+    fn rep_movsb(&mut self) {
+        self.code.extend([0xF3, 0xA4]);
+    }
+
+    /// `movsx eax, al`
+    fn narrow_eax(&mut self) {
+        self.code.extend([0x0F, 0xBE, 0xC0]);
+    }
+
+    fn movsxd_rcx_ecx(&mut self) {
+        self.code.extend([0x48, 0x63, 0xC9]);
+    }
+
+    fn scale_rcx(&mut self, stride: u32) {
+        if let Ok(short) = i8::try_from(stride) {
+            self.code.extend([0x48, 0x6B, 0xC9, short as u8]);
+        } else {
+            // A 64-bit imul would sign-extend a 32-bit immediate.
+            self.mov_imm(Reg::Rdx, stride as i32);
+            self.code.extend([0x48, 0x0F, 0xAF, 0xCA]);
+        }
     }
 
     fn add(&mut self, dst: Reg, src: Reg) {
-        self.op_reg_reg(0x01, dst, src);
+        self.op_reg_reg(0x01, dst, src, false);
+    }
+
+    fn add64(&mut self, dst: Reg, src: Reg) {
+        self.op_reg_reg(0x01, dst, src, true);
     }
 
     fn sub(&mut self, dst: Reg, src: Reg) {
-        self.op_reg_reg(0x29, dst, src);
+        self.op_reg_reg(0x29, dst, src, false);
+    }
+
+    fn sub64(&mut self, dst: Reg, src: Reg) {
+        self.op_reg_reg(0x29, dst, src, true);
     }
 
     fn and(&mut self, dst: Reg, src: Reg) {
-        self.op_reg_reg(0x21, dst, src);
+        self.op_reg_reg(0x21, dst, src, false);
     }
 
     fn or(&mut self, dst: Reg, src: Reg) {
-        self.op_reg_reg(0x09, dst, src);
+        self.op_reg_reg(0x09, dst, src, false);
     }
 
     fn xor(&mut self, dst: Reg, src: Reg) {
-        self.op_reg_reg(0x31, dst, src);
+        self.op_reg_reg(0x31, dst, src, false);
     }
 
-    fn cmp(&mut self, left: Reg, right: Reg) {
-        self.op_reg_reg(0x39, left, right);
+    fn cmp(&mut self, left: Reg, right: Reg, wide: bool) {
+        self.op_reg_reg(0x39, left, right, wide);
     }
 
     fn test(&mut self, left: Reg, right: Reg) {
-        self.op_reg_reg(0x85, left, right);
+        self.op_reg_reg(0x85, left, right, true);
     }
 
-    /// `add reg, value`
-    fn add_imm8(&mut self, reg: Reg, value: i8) {
+    fn add_imm(&mut self, reg: Reg, value: i32, wide: bool) {
         debug_assert!(!reg.is_extended());
-        self.code.extend([0x83, 0xC0 | reg.low(), value as u8]);
+        if wide {
+            self.code.push(0x48);
+        }
+        match i8::try_from(value) {
+            Ok(short) => self.code.extend([0x83, 0xC0 | reg.low(), short as u8]),
+            Err(_) => {
+                self.code.extend([0x81, 0xC0 | reg.low()]);
+                self.code.extend(value.to_le_bytes());
+            }
+        }
     }
 
     fn imul_eax_ecx(&mut self) {
@@ -713,6 +900,15 @@ impl Asm {
     fn idiv(&mut self, reg: Reg) {
         debug_assert!(!reg.is_extended());
         self.code.extend([0xF7, 0xF8 | reg.low()]);
+    }
+
+    fn cqo(&mut self) {
+        self.code.extend([0x48, 0x99]);
+    }
+
+    fn idiv64(&mut self, reg: Reg) {
+        self.code.push(0x48);
+        self.idiv(reg);
     }
 
     fn neg(&mut self, reg: Reg) {

@@ -29,8 +29,10 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 TOKENS = [
     b"int", b"return", b"void", b"main", b"if", b"else", b"while", b"do", b"for", b"break",
-    b"continue", b"char", b"switch", b"x", b"a", b"_a1", b"helper(",
-    b"(", b")", b"{", b"}", b";", b",", b"?", b":",
+    b"continue", b"char", b"struct", b"switch", b"x", b"a", b"_a1", b"helper(",
+    b"(", b")", b"{", b"}", b"[", b"]", b".", b"->", b";", b",", b"?", b":",
+    b"'a'", b"'\\n'", b"''", b'"abc"', b'"\\x41"', b'"\\x"', b"\\", b"\\777",
+    b"struct S { int x; };", b"struct S *p;", b'char a[4] = "abc";', b"&a[0]",
     b"=", b"+", b"-", b"*", b"/", b"%", b"++", b"--", b"<<", b">>=", b"<", b"==", b"!", b"~",
     b"&&", b"||", b"&", b"|", b"^", b"+=",
     b"0", b"42", b"0x", b"09", b"1uLl", b"2147483647", b"2147483648", b"18446744073709551616",

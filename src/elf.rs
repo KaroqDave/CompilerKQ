@@ -1,8 +1,12 @@
 //! Writes a statically linked ELF executable for x86-64 Linux.
 //!
-//! The file is the ELF header, two program headers and the code, all mapped
-//! as one read-and-execute segment. There are no sections: the kernel does not
-//! need them to run the program.
+//! Headers and code share a read-and-execute segment. If the program has
+//! static data, a second segment maps it writable on separate pages. There
+//! are no sections: the kernel does not need them to run the program.
+
+use crate::ast::DataRef;
+use crate::codegen::Image;
+use crate::diag::Error;
 
 /// Address the file is mapped at. The usual base for non-PIE x86-64 programs.
 const BASE_ADDR: u64 = 0x40_0000;
@@ -10,7 +14,6 @@ const PAGE_SIZE: u64 = 0x1000;
 
 const EHDR_SIZE: u16 = 64;
 const PHDR_SIZE: u16 = 56;
-const PHDR_COUNT: u16 = 2;
 
 const ET_EXEC: u16 = 2;
 const EM_X86_64: u16 = 62;
@@ -20,13 +23,31 @@ const PF_X: u32 = 1;
 const PF_W: u32 = 2;
 const PF_R: u32 = 4;
 
-/// Returns the bytes of an executable that runs `code`, starting at offset
-/// `entry` in it.
-pub fn executable(code: &[u8], entry: usize) -> Vec<u8> {
-    let code_offset = u64::from(EHDR_SIZE + PHDR_SIZE * PHDR_COUNT);
-    let file_size = code_offset + code.len() as u64;
-
-    let mut out = Vec::with_capacity(file_size as usize);
+pub fn executable(image: Image) -> Result<Vec<u8>, Error> {
+    let Image {
+        code,
+        entry,
+        data,
+        addresses,
+    } = image;
+    let has_data = !data.bytes.is_empty() || data.bss != 0;
+    let phdr_count = if has_data { 3 } else { 2 };
+    let code_offset = u64::from(EHDR_SIZE + PHDR_SIZE * phdr_count);
+    let code_end = code_offset + code.len() as u64;
+    let data_offset = if has_data {
+        code_end.next_multiple_of(PAGE_SIZE)
+    } else {
+        code_end
+    };
+    let initialized = data.bytes.len() as u64;
+    // The parser aligns each object relative to its own area. The zeroed
+    // area must itself start at pointer alignment, even after a string.
+    let bss_offset = if data.bss == 0 {
+        initialized
+    } else {
+        initialized.next_multiple_of(8)
+    };
+    let mut out = Vec::with_capacity((data_offset + initialized) as usize);
 
     // ELF header
     out.extend(b"\x7FELF");
@@ -41,36 +62,83 @@ pub fn executable(code: &[u8], entry: usize) -> Vec<u8> {
     out.extend(0u32.to_le_bytes()); // e_flags
     out.extend(EHDR_SIZE.to_le_bytes());
     out.extend(PHDR_SIZE.to_le_bytes());
-    out.extend(PHDR_COUNT.to_le_bytes());
+    out.extend(phdr_count.to_le_bytes());
     out.extend(0u16.to_le_bytes()); // e_shentsize
     out.extend(0u16.to_le_bytes()); // e_shnum
     out.extend(0u16.to_le_bytes()); // e_shstrndx
     debug_assert_eq!(out.len(), usize::from(EHDR_SIZE));
 
-    // The whole file, headers included, loaded read-and-execute.
     program_header(
         &mut out,
         PT_LOAD,
         PF_R | PF_X,
-        BASE_ADDR,
-        file_size,
+        0,
+        code_end,
+        code_end,
         PAGE_SIZE,
     );
-    // Without this header the kernel makes the stack executable.
-    program_header(&mut out, PT_GNU_STACK, PF_R | PF_W, 0, 0, 16);
+    if has_data {
+        // Linux zero-fills the excess of p_memsz over p_filesz, including
+        // the padding before BSS, without backing it with bytes in the file.
+        program_header(
+            &mut out,
+            PT_LOAD,
+            PF_R | PF_W,
+            data_offset,
+            initialized,
+            bss_offset + u64::from(data.bss),
+            PAGE_SIZE,
+        );
+    }
+    program_header(&mut out, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 16);
     debug_assert_eq!(out.len() as u64, code_offset);
 
-    out.extend(code);
-    out
+    out.extend_from_slice(&code);
+    drop(code);
+    out.resize(data_offset as usize, 0);
+    out.extend_from_slice(&data.bytes);
+    let address = |target| {
+        BASE_ADDR
+            + data_offset
+            + match target {
+                DataRef::Bytes(offset) => u64::from(offset),
+                DataRef::Zero(offset) => bss_offset + u64::from(offset),
+            }
+    };
+    for (at, target) in addresses {
+        let start = code_offset as usize + at;
+        out[start..start + 8].copy_from_slice(&address(target).to_le_bytes());
+    }
+    for (at, target, addend) in data.pointers {
+        let start = data_offset as usize + at as usize;
+        let value = address(target)
+            .checked_add_signed(addend)
+            .ok_or_else(|| Error::global("global pointer initializer is out of range"))?;
+        out[start..start + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    Ok(out)
 }
 
-fn program_header(out: &mut Vec<u8>, kind: u32, flags: u32, addr: u64, size: u64, align: u64) {
+fn program_header(
+    out: &mut Vec<u8>,
+    kind: u32,
+    flags: u32,
+    offset: u64,
+    file_size: u64,
+    memory_size: u64,
+    align: u64,
+) {
+    let addr = if kind == PT_LOAD {
+        BASE_ADDR + offset
+    } else {
+        0
+    };
     out.extend(kind.to_le_bytes());
     out.extend(flags.to_le_bytes());
-    out.extend(0u64.to_le_bytes()); // p_offset
+    out.extend(offset.to_le_bytes()); // p_offset
     out.extend(addr.to_le_bytes()); // p_vaddr
     out.extend(addr.to_le_bytes()); // p_paddr
-    out.extend(size.to_le_bytes()); // p_filesz
-    out.extend(size.to_le_bytes()); // p_memsz
+    out.extend(file_size.to_le_bytes()); // p_filesz
+    out.extend(memory_size.to_le_bytes()); // p_memsz
     out.extend(align.to_le_bytes());
 }

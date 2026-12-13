@@ -6,6 +6,7 @@ mod diag;
 mod elf;
 mod lexer;
 mod parser;
+mod types;
 
 use std::fs;
 use std::io::{self, Write};
@@ -14,7 +15,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::thread;
 
-use codegen::{Codegen, Image};
+use codegen::Codegen;
 use diag::Error;
 use parser::Parser;
 
@@ -75,15 +76,14 @@ fn main() -> ExitCode {
         }
     };
 
-    let exe = elf::executable(&image.code, image.entry);
-    if let Err(e) = write_executable(&opts.input, Path::new(&opts.output), &exe) {
+    if let Err(e) = write_executable(&opts.input, Path::new(&opts.output), &image) {
         eprintln!("kqcc: error: cannot write '{}': {e}", opts.output);
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }
 
-fn compile(src: &[u8]) -> Result<Image, Error> {
+fn compile(src: &[u8]) -> Result<Vec<u8>, Error> {
     let mut parser = Parser::new(src)?;
     let mut codegen = Codegen::new();
     // One tree, reused: each function is parsed, turned into code and
@@ -92,11 +92,11 @@ fn compile(src: &[u8]) -> Result<Image, Error> {
     while let Some(func) = parser.next_function(&mut ast)? {
         codegen.function(&func, &ast);
     }
-    let main = parser.finish()?;
-    codegen.finish(main)
+    let (main, data) = parser.finish()?;
+    elf::executable(codegen.finish(main, data)?)
 }
 
-fn compile_on_big_stack(src: &[u8]) -> Result<Image, Error> {
+fn compile_on_big_stack(src: &[u8]) -> Result<Vec<u8>, Error> {
     thread::scope(|scope| {
         let worker = thread::Builder::new()
             .stack_size(COMPILE_STACK_SIZE)

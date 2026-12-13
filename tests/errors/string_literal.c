@@ -1,2 +1,2 @@
-// expect-error: 2:25: error: string literals are not supported yet
+// expect-error: 2:25: error: incompatible types in conversion
 int main(void) { return "hi"; }

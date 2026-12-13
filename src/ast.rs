@@ -4,9 +4,8 @@
 //! vectors are cleared and reused for every function, so building a tree
 //! costs no allocation once they have grown.
 //!
-//! Names are gone by the time a node is built: the parser has already turned
-//! each variable into its place in the stack frame and each called function
-//! into its id.
+//! The parser resolves names and types. The generator only needs storage
+//! locations, access widths and the stride of each pointer operation.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExprId(u32);
@@ -21,6 +20,30 @@ pub struct FuncId(pub u32);
 
 /// Where a variable lives: its offset from the frame pointer, in bytes.
 pub type Slot = i32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Width {
+    Char,
+    Int,
+    Pointer,
+    /// Arrays and structs are represented by their address.
+    Block(u32),
+}
+
+/// Offset in initialized storage or in the zero-filled region after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataRef {
+    Bytes(u32),
+    Zero(u32),
+}
+
+#[derive(Default)]
+pub struct Data {
+    pub bytes: Vec<u8>,
+    pub bss: u32,
+    /// Pointer initializers: byte offset, target object and byte addend.
+    pub pointers: Vec<(u32, DataRef, i64)>,
+}
 
 /// A run of expressions, such as the arguments of a call.
 #[derive(Clone, Copy, Debug)]
@@ -39,7 +62,11 @@ pub struct StmtList {
 #[derive(Clone, Copy, Debug)]
 pub enum Expr {
     Int(i32),
-    Local(Slot),
+    Local(Slot, Width),
+    Global(DataRef, Width),
+    Deref(ExprId, Width),
+    Address(ExprId),
+    Narrow(ExprId),
     Unary(UnaryOp, ExprId),
     Binary(BinaryOp, ExprId, ExprId),
     /// `a && b`
@@ -48,15 +75,13 @@ pub enum Expr {
     LogicalOr(ExprId, ExprId),
     /// `cond ? a : b`
     Conditional(ExprId, ExprId, ExprId),
-    /// `variable = value`
-    Assign(Slot, ExprId),
-    /// `variable op= value`
-    AssignOp(BinaryOp, Slot, ExprId),
-    /// `++x`, `--x`, `x++` or `x--`. `delta` is 1 or -1. The value is the
-    /// old one for the postfix forms and the new one for the prefix forms.
+    /// Targets are addressable expressions, evaluated exactly once.
+    Assign(ExprId, ExprId),
+    AssignOp(BinaryOp, ExprId, ExprId),
+    /// The signed step is in bytes for a pointer.
     Increment {
-        slot: Slot,
-        delta: i8,
+        target: ExprId,
+        delta: i32,
         postfix: bool,
     },
     Call(FuncId, ExprList),
@@ -93,6 +118,16 @@ pub enum BinaryOp {
     Le,
     Gt,
     Ge,
+    /// Pointer on the left; scale integer offsets by the element size.
+    PtrAdd(u32),
+    PtrSub(u32),
+    PtrDiff(u32),
+    PtrEq,
+    PtrNe,
+    PtrLt,
+    PtrLe,
+    PtrGt,
+    PtrGe,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -180,20 +215,15 @@ impl Ast {
 /// the stack.
 pub const REGISTER_ARGS: u32 = 6;
 
-/// Size of one `int` variable in the stack frame, in bytes.
-pub const INT_SIZE: u32 = 4;
-
 /// A function definition, ready for code generation. Its nodes are in the
 /// `Ast` that was passed to the parser along with it.
 ///
-/// The frame is laid out by the parser. Parameters passed in registers get
-/// the first slots below the frame pointer, in order: -4, -8 and so on.
-/// Parameters passed on the stack stay where the caller put them, from
-/// offset 16 upwards in steps of 8.
+/// Only register parameters need spilling. Stack parameters stay in the
+/// caller's frame, from offset 16 upwards in steps of 8.
 pub struct Function {
     pub id: FuncId,
     pub is_main: bool,
-    pub params: u32,
+    pub params: Vec<(Slot, Width)>,
     /// Bytes of stack to reserve for variables: a multiple of 16.
     pub frame_size: u32,
     pub body: StmtList,

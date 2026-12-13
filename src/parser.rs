@@ -1,41 +1,20 @@
-//! Recursive-descent parser. It also does the checking that needs names:
-//! every variable is resolved to its place in the stack frame and every
-//! call to the function it names, so the tree it builds contains no names.
-//!
-//! The grammar so far, where every type is `int`:
-//!
-//! ```text
-//! program     := (prototype | function)*
-//! prototype   := "int" identifier "(" params ")" ";"
-//! function    := "int" identifier "(" params ")" "{" block-item* "}"
-//! params      := "void"? | "int" identifier? ("," "int" identifier?)*
-//! block-item  := declaration | stmt
-//! declaration := "int" declarator ("," declarator)* ";"
-//! declarator  := identifier ("=" assignment)?
-//! stmt        := ";" | expr ";" | "{" block-item* "}" | "return" expr ";"
-//!              | "if" "(" expr ")" stmt ("else" stmt)?
-//!              | "while" "(" expr ")" stmt
-//!              | "do" stmt "while" "(" expr ")" ";"
-//!              | "for" "(" (declaration | expr? ";") expr? ";" expr? ")" stmt
-//!              | "break" ";" | "continue" ";"
-//! expr        := assignment ("," assignment)*
-//! assignment  := conditional | variable assign-op assignment
-//! conditional := binary ("?" expr ":" conditional)?
-//! binary      := unary (binary-op unary)*        by precedence, see `infix_op`
-//! unary       := ("+" | "-" | "~" | "!" | "++" | "--") unary | postfix
-//! postfix     := primary ("++" | "--")*
-//! primary     := integer-constant | variable | "(" expr ")"
-//!              | identifier "(" (assignment ("," assignment)*)? ")"
-//! ```
+//! Recursive-descent parser. Names and object types are resolved as each
+//! function is parsed. Only type layouts, declarations and static data
+//! survive between functions.
+
+mod constants;
+mod declarations;
+mod expressions;
 
 use std::collections::HashMap;
 
 use crate::ast::{
-    Ast, BinaryOp, Expr, ExprId, FuncId, Function, INT_SIZE, REGISTER_ARGS, Slot, Stmt, StmtId,
-    StmtList, UnaryOp,
+    Ast, BinaryOp, Data, DataRef, Expr, ExprId, FuncId, Function, REGISTER_ARGS, Slot, Stmt,
+    StmtId, StmtList, UnaryOp, Width,
 };
 use crate::diag::Error;
-use crate::lexer::{Lexer, Token, TokenKind};
+use crate::lexer::{Lexer, Token, TokenKind, decode_literal};
+use crate::types::{Field, Kind, Ty, Types};
 
 /// How deep expressions and statements may nest, counting each operator in a
 /// chain such as `a + b + c` as one level. Parsing and code generation
@@ -53,6 +32,12 @@ pub struct Parser<'a> {
 
     funcs: Vec<FuncInfo<'a>>,
     func_ids: HashMap<&'a str, FuncId>,
+    globals: HashMap<&'a str, (Ty, DataRef)>,
+    tags: Vec<(&'a str, Ty)>,
+    defining: Vec<Ty>,
+    types: Types<'a>,
+    data: Data,
+    return_ty: Ty,
 
     // State of the function being parsed.
     /// Variables in scope, innermost last.
@@ -74,14 +59,18 @@ pub struct Parser<'a> {
 
 // Left-associative operators wrap trees after parsing their operands. Keep
 // the height only while building the tree; code generation needs just the id.
+#[derive(Clone, Copy)]
 struct ParsedExpr {
     id: ExprId,
     height: u32,
+    ty: Ty,
+    place: bool,
 }
 
 struct FuncInfo<'a> {
     name: &'a str,
-    params: u32,
+    params: Vec<Ty>,
+    result: Ty,
     defined: bool,
     /// Position of the first call, for reporting a function that is called
     /// but never defined.
@@ -91,11 +80,13 @@ struct FuncInfo<'a> {
 struct Local<'a> {
     name: &'a str,
     slot: Slot,
+    ty: Ty,
 }
 
 /// What to restore when a scope ends.
 struct Scope {
     locals_len: usize,
+    tags_len: usize,
     frame_used: u32,
 }
 
@@ -109,6 +100,12 @@ impl<'a> Parser<'a> {
             tok,
             funcs: Vec::new(),
             func_ids: HashMap::new(),
+            globals: HashMap::new(),
+            tags: Vec::new(),
+            defining: Vec::new(),
+            types: Types::new(),
+            data: Data::default(),
+            return_ty: Ty::INT,
             locals: Vec::new(),
             scopes: Vec::new(),
             frame_used: 0,
@@ -120,78 +117,8 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// Parses up to and including the next function definition, building its
-    /// tree in `ast`, which is cleared first. Returns `None` at the end of
-    /// the file.
-    pub fn next_function(&mut self, ast: &mut Ast) -> Result<Option<Function>, Error> {
-        loop {
-            match self.tok.kind {
-                TokenKind::Eof => return Ok(None),
-                TokenKind::KwInt => self.bump()?,
-                TokenKind::KwVoid => {
-                    return Err(Error::at(
-                        self.tok.start,
-                        "functions returning 'void' are not supported yet",
-                    ));
-                }
-                _ => return Err(self.unexpected("a function")),
-            };
-            let name_tok = self.expect(TokenKind::Ident, "a function name")?;
-            let name = self.text(name_tok);
-            if matches!(
-                self.tok.kind,
-                TokenKind::Semi | TokenKind::Assign | TokenKind::Comma
-            ) {
-                return Err(Error::at(
-                    name_tok.start,
-                    "global variables are not supported yet",
-                ));
-            }
-            self.expect(TokenKind::LParen, "'('")?;
-
-            self.locals.clear();
-            self.scopes.clear();
-            self.frame_used = 0;
-            self.frame_max = 0;
-            self.push_scope();
-            let params = self.params()?;
-            if name == "main" && params != 0 {
-                return Err(Error::at(
-                    name_tok.start,
-                    "parameters of 'main' are not supported yet",
-                ));
-            }
-            let id = self.declare_function(name, name_tok.start, params)?;
-
-            if self.eat(TokenKind::Semi)? {
-                continue;
-            }
-            self.expect(TokenKind::LBrace, "'{' or ';'")?;
-            let info = &mut self.funcs[id.0 as usize];
-            if info.defined {
-                return Err(Error::at(
-                    name_tok.start,
-                    format!("redefinition of '{name}'"),
-                ));
-            }
-            // Defined from here on, so that the body can call it.
-            info.defined = true;
-
-            ast.clear();
-            // The parameters and the outermost block share one scope.
-            let body = self.block_items(ast)?;
-            return Ok(Some(Function {
-                id,
-                is_main: name == "main",
-                params,
-                frame_size: self.frame_max.next_multiple_of(16),
-                body,
-            }));
-        }
-    }
-
-    /// Call after the last function. Returns the id of `main`.
-    pub fn finish(&self) -> Result<FuncId, Error> {
+    /// All definitions are known now; the writer can lay out static objects.
+    pub fn finish(self) -> Result<(FuncId, Data), Error> {
         for info in &self.funcs {
             if let (false, Some(pos)) = (info.defined, info.first_call) {
                 return Err(Error::at(
@@ -201,70 +128,9 @@ impl<'a> Parser<'a> {
             }
         }
         match self.func_ids.get("main") {
-            Some(&id) if self.funcs[id.0 as usize].defined => Ok(id),
+            Some(&id) if self.funcs[id.0 as usize].defined => Ok((id, self.data)),
             _ => Err(Error::global("no 'main' function defined")),
         }
-    }
-
-    /// Parses a parameter list after its `(`, up to and including the `)`.
-    /// Declares the named parameters and returns how many there are.
-    fn params(&mut self) -> Result<u32, Error> {
-        // `()` is taken to mean `(void)`, as in C23.
-        if self.eat(TokenKind::RParen)? {
-            return Ok(0);
-        }
-        if self.eat(TokenKind::KwVoid)? {
-            self.expect(TokenKind::RParen, "')'")?;
-            return Ok(0);
-        }
-
-        let mut count: u32 = 0;
-        loop {
-            let type_tok = self.expect(TokenKind::KwInt, "a parameter type")?;
-            let slot = if count < REGISTER_ARGS {
-                self.new_slot(type_tok.start)?
-            } else {
-                let offset = 16 + 8 * i64::from(count - REGISTER_ARGS);
-                Slot::try_from(offset)
-                    .map_err(|_| Error::at(type_tok.start, "too many parameters"))?
-            };
-            if self.tok.kind == TokenKind::Ident {
-                let name_tok = self.bump()?;
-                self.add_local(name_tok, slot)?;
-            }
-            count += 1;
-            if !self.eat(TokenKind::Comma)? {
-                break;
-            }
-        }
-        self.expect(TokenKind::RParen, "')'")?;
-        Ok(count)
-    }
-
-    fn declare_function(&mut self, name: &'a str, pos: u32, params: u32) -> Result<FuncId, Error> {
-        if let Some(&id) = self.func_ids.get(name) {
-            let before = self.funcs[id.0 as usize].params;
-            if before != params {
-                return Err(Error::at(
-                    pos,
-                    format!(
-                        "conflicting declarations of '{name}': {} here, {} before",
-                        plural(params as usize, "parameter"),
-                        plural(before as usize, "parameter"),
-                    ),
-                ));
-            }
-            return Ok(id);
-        }
-        let id = FuncId(self.funcs.len() as u32);
-        self.funcs.push(FuncInfo {
-            name,
-            params,
-            defined: false,
-            first_call: None,
-        });
-        self.func_ids.insert(name, id);
-        Ok(id)
     }
 
     // Scopes and variables
@@ -272,6 +138,7 @@ impl<'a> Parser<'a> {
     fn push_scope(&mut self) {
         self.scopes.push(Scope {
             locals_len: self.locals.len(),
+            tags_len: self.tags.len(),
             frame_used: self.frame_used,
         });
     }
@@ -281,21 +148,22 @@ impl<'a> Parser<'a> {
     fn pop_scope(&mut self) {
         let scope = self.scopes.pop().expect("a scope is open");
         self.locals.truncate(scope.locals_len);
+        self.tags.truncate(scope.tags_len);
         self.frame_used = scope.frame_used;
     }
 
-    /// Reserves room for one more `int` in the frame.
-    fn new_slot(&mut self, pos: u32) -> Result<Slot, Error> {
-        self.frame_used += INT_SIZE;
+    fn new_slot(&mut self, ty: Ty, pos: u32) -> Result<Slot, Error> {
+        let layout = self.types[ty];
+        let size = layout.complete_size(pos)?;
+        self.frame_used = (self.frame_used + size).next_multiple_of(layout.align);
         if self.frame_used > MAX_FRAME {
-            return Err(Error::at(pos, "function has too many variables"));
+            return Err(Error::at(pos, "function stack frame is too large"));
         }
         self.frame_max = self.frame_max.max(self.frame_used);
         Ok(-(self.frame_used as Slot))
     }
 
-    /// Brings a variable into the innermost scope.
-    fn add_local(&mut self, name_tok: Token, slot: Slot) -> Result<(), Error> {
+    fn add_local(&mut self, name_tok: Token, slot: Slot, ty: Ty) -> Result<(), Error> {
         let name = self.text(name_tok);
         let scope_start = self.scopes.last().expect("a scope is open").locals_len;
         if self.locals[scope_start..].iter().any(|l| l.name == name) {
@@ -304,16 +172,15 @@ impl<'a> Parser<'a> {
                 format!("redefinition of '{name}'"),
             ));
         }
-        self.locals.push(Local { name, slot });
+        self.locals.push(Local { name, slot, ty });
         Ok(())
     }
 
-    fn find_local(&self, name: &str) -> Option<Slot> {
-        self.locals
-            .iter()
-            .rev()
-            .find(|l| l.name == name)
-            .map(|l| l.slot)
+    fn starts_type(&self) -> bool {
+        matches!(
+            self.tok.kind,
+            TokenKind::KwInt | TokenKind::KwChar | TokenKind::KwStruct
+        )
     }
 
     // Statements
@@ -325,7 +192,7 @@ impl<'a> Parser<'a> {
         while !self.eat(TokenKind::RBrace)? {
             let item = match self.tok.kind {
                 TokenKind::Eof => return Err(self.unexpected("'}'")),
-                TokenKind::KwInt => self.declaration(ast)?,
+                _ if self.starts_type() => self.declaration(ast)?,
                 _ => self.stmt(ast)?,
             };
             self.pending_stmts.push(item);
@@ -333,45 +200,6 @@ impl<'a> Parser<'a> {
         let list = ast.add_stmt_list(&self.pending_stmts[base..]);
         self.pending_stmts.truncate(base);
         Ok(list)
-    }
-
-    /// Parses a declaration, starting at its `int`. The result is the
-    /// statement that runs its initialisers.
-    fn declaration(&mut self, ast: &mut Ast) -> Result<StmtId, Error> {
-        self.bump()?;
-        let base = self.pending_stmts.len();
-        loop {
-            let name_tok = self.expect(TokenKind::Ident, "a variable name")?;
-            if self.tok.kind == TokenKind::LParen {
-                return Err(Error::at(
-                    name_tok.start,
-                    "function declarations inside a function are not supported yet",
-                ));
-            }
-            // In scope from here on, its own initialiser included.
-            let slot = self.new_slot(name_tok.start)?;
-            self.add_local(name_tok, slot)?;
-            if self.eat(TokenKind::Assign)? {
-                let value = self.assignment(ast)?;
-                let assign = ast.add_expr(Expr::Assign(slot, value.id));
-                self.pending_stmts.push(ast.add_stmt(Stmt::Expr(assign)));
-            }
-            if !self.eat(TokenKind::Comma)? {
-                break;
-            }
-        }
-        self.expect(TokenKind::Semi, "';'")?;
-
-        let stmt = match self.pending_stmts[base..] {
-            [] => ast.add_stmt(Stmt::Empty),
-            [only] => only,
-            ref several => {
-                let list = ast.add_stmt_list(several);
-                ast.add_stmt(Stmt::Block(list))
-            }
-        };
-        self.pending_stmts.truncate(base);
-        Ok(stmt)
     }
 
     fn stmt(&mut self, ast: &mut Ast) -> Result<StmtId, Error> {
@@ -394,16 +222,18 @@ impl<'a> Parser<'a> {
                 if self.tok.kind == TokenKind::Semi {
                     return Err(Error::at(
                         tok.start,
-                        "'return' without a value in a function returning 'int'",
+                        "'return' without a value in a non-void function",
                     ));
                 }
+                let pos = self.tok.start;
                 let value = self.expr(ast)?;
+                let value = self.convert(ast, self.return_ty, value, pos)?;
                 self.expect(TokenKind::Semi, "';'")?;
                 Stmt::Return(value.id)
             }
             TokenKind::KwIf => {
                 self.bump()?;
-                let cond = self.paren_expr(ast)?;
+                let cond = self.condition(ast)?;
                 let then = self.stmt(ast)?;
                 let otherwise = match self.eat(TokenKind::KwElse)? {
                     true => Some(self.stmt(ast)?),
@@ -413,7 +243,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::KwWhile => {
                 self.bump()?;
-                let cond = self.paren_expr(ast)?;
+                let cond = self.condition(ast)?;
                 let body = self.loop_body(ast)?;
                 Stmt::While(cond.id, body)
             }
@@ -421,7 +251,7 @@ impl<'a> Parser<'a> {
                 self.bump()?;
                 let body = self.loop_body(ast)?;
                 self.expect(TokenKind::KwWhile, "'while'")?;
-                let cond = self.paren_expr(ast)?;
+                let cond = self.condition(ast)?;
                 self.expect(TokenKind::Semi, "';'")?;
                 Stmt::DoWhile(body, cond.id)
             }
@@ -440,7 +270,7 @@ impl<'a> Parser<'a> {
                     _ => Stmt::Continue,
                 }
             }
-            TokenKind::KwInt => {
+            _ if self.starts_type() => {
                 return Err(Error::at(
                     tok.start,
                     "expected a statement, found a declaration",
@@ -463,7 +293,7 @@ impl<'a> Parser<'a> {
         // A variable declared in the first clause lives until the loop ends.
         self.push_scope();
 
-        let init = if self.tok.kind == TokenKind::KwInt {
+        let init = if self.starts_type() {
             Some(self.declaration(ast)?)
         } else if self.eat(TokenKind::Semi)? {
             None
@@ -474,7 +304,12 @@ impl<'a> Parser<'a> {
         };
         let cond = match self.tok.kind {
             TokenKind::Semi => None,
-            _ => Some(self.expr(ast)?.id),
+            _ => {
+                let pos = self.tok.start;
+                let value = self.expr(ast)?;
+                self.scalar(value.ty, pos)?;
+                Some(value.id)
+            }
         };
         self.expect(TokenKind::Semi, "';'")?;
         let step = match self.tok.kind {
@@ -507,240 +342,11 @@ impl<'a> Parser<'a> {
         Ok(value)
     }
 
-    // Expressions
-
-    fn node(&self, ast: &mut Ast, expr: Expr, height: u32) -> Result<ParsedExpr, Error> {
-        self.check_depth(self.depth + height)?;
-        Ok(ParsedExpr {
-            id: ast.add_expr(expr),
-            height,
-        })
-    }
-
-    fn expr(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
-        let mut left = self.assignment(ast)?;
-        while self.eat(TokenKind::Comma)? {
-            let right = self.assignment(ast)?;
-            let height = 1 + left.height.max(right.height);
-            left = self.node(ast, Expr::Comma(left.id, right.id), height)?;
-        }
-        Ok(left)
-    }
-
-    fn assignment(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
-        self.enter()?;
-        let mut result = self.conditional(ast)?;
-        if let Some(op) = assign_op(self.tok.kind) {
-            let Expr::Local(slot) = ast.expr(result.id) else {
-                return Err(Error::at(
-                    self.tok.start,
-                    "the left side of an assignment must be a variable",
-                ));
-            };
-            self.bump()?;
-            let value = self.assignment(ast)?;
-            let expr = match op {
-                None => Expr::Assign(slot, value.id),
-                Some(op) => Expr::AssignOp(op, slot, value.id),
-            };
-            result = self.node(ast, expr, 1 + value.height)?;
-        }
-        self.depth -= 1;
-        Ok(result)
-    }
-
-    fn conditional(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
-        let cond = self.binary(ast, 1)?;
-        if !self.eat(TokenKind::Question)? {
-            return Ok(cond);
-        }
-        let then = self.expr(ast)?;
-        self.expect(TokenKind::Colon, "':'")?;
-        self.enter()?;
-        let otherwise = self.conditional(ast)?;
-        self.depth -= 1;
-        let height = 1 + cond.height.max(then.height).max(otherwise.height);
-        self.node(
-            ast,
-            Expr::Conditional(cond.id, then.id, otherwise.id),
-            height,
-        )
-    }
-
-    /// Parses a run of binary operators of precedence `min_prec` or higher.
-    fn binary(&mut self, ast: &mut Ast, min_prec: u8) -> Result<ParsedExpr, Error> {
-        let mut left = self.unary(ast)?;
-        while let Some((op, prec)) = infix_op(self.tok.kind) {
-            if prec < min_prec {
-                break;
-            }
-            self.enter()?;
-            self.bump()?;
-            // All binary operators group left to right, so the right operand
-            // only takes operators that bind tighter.
-            let right = self.binary(ast, prec + 1)?;
-            self.depth -= 1;
-            let height = 1 + left.height.max(right.height);
-            let expr = match op {
-                Infix::Op(op) => Expr::Binary(op, left.id, right.id),
-                Infix::LogicalAnd => Expr::LogicalAnd(left.id, right.id),
-                Infix::LogicalOr => Expr::LogicalOr(left.id, right.id),
-            };
-            left = self.node(ast, expr, height)?;
-        }
-        Ok(left)
-    }
-
-    fn unary(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
-        let tok = self.tok;
-        let op = match tok.kind {
-            TokenKind::Plus => UnaryOp::Plus,
-            TokenKind::Minus => UnaryOp::Negate,
-            TokenKind::Tilde => UnaryOp::BitNot,
-            TokenKind::Bang => UnaryOp::LogicalNot,
-            TokenKind::PlusPlus | TokenKind::MinusMinus => {
-                self.bump()?;
-                let operand = self.unary_operand(ast)?;
-                return self.increment(ast, operand, tok, false);
-            }
-            _ => return self.postfix(ast),
-        };
-        self.bump()?;
-        let operand = self.unary_operand(ast)?;
-
-        // A negative constant is one value, not an operation.
-        if let (UnaryOp::Negate, Expr::Int(value)) = (op, ast.expr(operand.id)) {
-            return self.node(ast, Expr::Int(value.wrapping_neg()), 0);
-        }
-        self.node(ast, Expr::Unary(op, operand.id), 1 + operand.height)
-    }
-
-    fn unary_operand(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
-        self.enter()?;
-        let operand = self.unary(ast)?;
-        self.depth -= 1;
-        Ok(operand)
-    }
-
-    fn postfix(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
-        let mut value = self.primary(ast)?;
-        while matches!(self.tok.kind, TokenKind::PlusPlus | TokenKind::MinusMinus) {
-            let tok = self.bump()?;
-            value = self.increment(ast, value, tok, true)?;
-        }
+    fn condition(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
+        let pos = self.tok.start;
+        let value = self.paren_expr(ast)?;
+        self.scalar(value.ty, pos)?;
         Ok(value)
-    }
-
-    /// Builds `++`/`--` (the token `op`) applied to `operand`.
-    fn increment(
-        &mut self,
-        ast: &mut Ast,
-        operand: ParsedExpr,
-        op: Token,
-        postfix: bool,
-    ) -> Result<ParsedExpr, Error> {
-        let Expr::Local(slot) = ast.expr(operand.id) else {
-            return Err(Error::at(
-                op.start,
-                format!("the operand of '{}' must be a variable", self.text(op)),
-            ));
-        };
-        let delta = match op.kind {
-            TokenKind::PlusPlus => 1,
-            _ => -1,
-        };
-        let expr = Expr::Increment {
-            slot,
-            delta,
-            postfix,
-        };
-        self.node(ast, expr, 1)
-    }
-
-    fn primary(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
-        let tok = self.tok;
-        match tok.kind {
-            TokenKind::Int => {
-                self.bump()?;
-                let value = int_value(self.text(tok)).map_err(|msg| Error::at(tok.start, msg))?;
-                self.node(ast, Expr::Int(value), 0)
-            }
-            TokenKind::LParen => self.paren_expr(ast),
-            TokenKind::Ident => {
-                self.bump()?;
-                let name = self.text(tok);
-                let is_call = self.tok.kind == TokenKind::LParen;
-                // A variable hides a function of the same name.
-                if let Some(slot) = self.find_local(name) {
-                    if is_call {
-                        return Err(Error::at(
-                            tok.start,
-                            format!("'{name}' is a variable, not a function"),
-                        ));
-                    }
-                    return self.node(ast, Expr::Local(slot), 0);
-                }
-                match (self.func_ids.get(name), is_call) {
-                    (Some(&func), true) => self.call(ast, func, tok),
-                    (Some(_), false) => Err(Error::at(
-                        tok.start,
-                        format!(
-                            "function '{name}' used as a value; \
-                             function pointers are not supported yet"
-                        ),
-                    )),
-                    (None, true) => Err(Error::at(
-                        tok.start,
-                        format!("call to undeclared function '{name}'"),
-                    )),
-                    (None, false) => Err(Error::at(
-                        tok.start,
-                        format!("use of undeclared variable '{name}'"),
-                    )),
-                }
-            }
-            _ => Err(self.unexpected("an expression")),
-        }
-    }
-
-    /// Parses the arguments of a call to `func`, starting at the `(`.
-    fn call(&mut self, ast: &mut Ast, func: FuncId, name_tok: Token) -> Result<ParsedExpr, Error> {
-        self.bump()?;
-        let base = self.pending_exprs.len();
-        let mut height = 1;
-        if !self.eat(TokenKind::RParen)? {
-            loop {
-                let arg = self.assignment(ast)?;
-                height = height.max(1 + arg.height);
-                self.pending_exprs.push(arg.id);
-                if !self.eat(TokenKind::Comma)? {
-                    break;
-                }
-            }
-            self.expect(TokenKind::RParen, "')'")?;
-        }
-
-        let given = self.pending_exprs.len() - base;
-        let info = &mut self.funcs[func.0 as usize];
-        if given != info.params as usize {
-            return Err(Error::at(
-                name_tok.start,
-                format!(
-                    "'{}' takes {}, but {} given",
-                    info.name,
-                    plural(info.params as usize, "argument"),
-                    match given {
-                        1 => "1 was".to_string(),
-                        n => format!("{n} were"),
-                    },
-                ),
-            ));
-        }
-        info.first_call.get_or_insert(name_tok.start);
-
-        let args = ast.add_expr_list(&self.pending_exprs[base..]);
-        self.pending_exprs.truncate(base);
-        self.node(ast, Expr::Call(func, args), height)
     }
 
     // Tokens
@@ -903,9 +509,7 @@ fn int_value(text: &str) -> Result<i32, String> {
     })?;
 
     if !suffix.is_empty() {
-        return Err(format!(
-            "integer suffix '{suffix}' is not supported yet: every value is an 'int' for now"
-        ));
+        return Err(format!("integer suffix '{suffix}' is not supported yet"));
     }
     i32::try_from(value).map_err(|_| {
         "integer constant does not fit in 'int'; other integer types are not supported yet"

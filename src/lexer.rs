@@ -10,8 +10,11 @@ pub enum TokenKind {
     Ident,
     /// An integer constant, not yet converted to a value.
     Int,
+    StringLiteral,
+    CharLiteral,
 
     KwBreak,
+    KwChar,
     KwContinue,
     KwDo,
     KwElse,
@@ -19,6 +22,7 @@ pub enum TokenKind {
     KwIf,
     KwInt,
     KwReturn,
+    KwStruct,
     KwVoid,
     KwWhile,
     /// A C keyword that the parser has no use for yet.
@@ -28,6 +32,10 @@ pub enum TokenKind {
     RParen,
     LBrace,
     RBrace,
+    LBracket,
+    RBracket,
+    Dot,
+    Arrow,
     Semi,
     Comma,
     Question,
@@ -98,6 +106,7 @@ impl<'a> Lexer<'a> {
         };
 
         let kind = match c {
+            b'"' | b'\'' => self.literal(c)?,
             b'0'..=b'9' => {
                 self.skip_word();
                 TokenKind::Int
@@ -136,6 +145,9 @@ impl<'a> Lexer<'a> {
             (b')', _) => (RParen, 1),
             (b'{', _) => (LBrace, 1),
             (b'}', _) => (RBrace, 1),
+            (b'[', _) => (LBracket, 1),
+            (b']', _) => (RBracket, 1),
+            (b'.', _) => (Dot, 1),
             (b';', _) => (Semi, 1),
             (b',', _) => (Comma, 1),
             (b'?', _) => (Question, 1),
@@ -145,6 +157,7 @@ impl<'a> Lexer<'a> {
             (b'+', Some(b'=')) => (PlusEq, 2),
             (b'+', _) => (Plus, 1),
             (b'-', Some(b'-')) => (MinusMinus, 2),
+            (b'-', Some(b'>')) => (Arrow, 2),
             (b'-', Some(b'=')) => (MinusEq, 2),
             (b'-', _) => (Minus, 1),
             (b'*', Some(b'=')) => (StarEq, 2),
@@ -182,11 +195,39 @@ impl<'a> Lexer<'a> {
         match c {
             b'\\' if self.line_splice() => self.splice_error(),
             b'#' => Error::at(pos, "preprocessor directives are not supported yet"),
-            b'"' => Error::at(pos, "string literals are not supported yet"),
-            b'\'' => Error::at(pos, "character constants are not supported yet"),
             _ if c.is_ascii_graphic() => Error::at(pos, format!("unexpected '{}'", c as char)),
             _ => Error::at(pos, format!("unexpected byte 0x{c:02X}")),
         }
+    }
+
+    fn literal(&mut self, quote: u8) -> Result<TokenKind, Error> {
+        let start = self.pos;
+        self.pos += 1;
+        let mut escaped = false;
+        while let Some(&c) = self.src.get(self.pos) {
+            match c {
+                b'\n' | b'\r' => break,
+                // Splicing precedes escape processing, even after another backslash.
+                b'\\' if self.line_splice() => return Err(self.splice_error()),
+                0 | 0x80..=0xff => return Err(self.unexpected(c)),
+                _ if c == quote && !escaped => {
+                    self.pos += 1;
+                    return Ok(if quote == b'"' {
+                        TokenKind::StringLiteral
+                    } else {
+                        TokenKind::CharLiteral
+                    });
+                }
+                _ => escaped = c == b'\\' && !escaped,
+            }
+            self.pos += 1;
+        }
+        let msg = if quote == b'"' {
+            "unterminated string literal"
+        } else {
+            "unterminated character constant"
+        };
+        Err(Error::at(start as u32, msg))
     }
 
     /// Advances over letters, digits and underscores.
@@ -246,10 +287,86 @@ impl<'a> Lexer<'a> {
     }
 }
 
+/// Decode one quoted token. Adjacent strings share a single terminator,
+/// which the parser adds after concatenation.
+pub fn decode_literal(src: &[u8], token: Token, mut emit: impl FnMut(u8)) -> Result<(), Error> {
+    let start = token.start as usize;
+    let body = &src[start + 1..start + token.len as usize - 1];
+    let mut count = 0;
+    let mut i = 0;
+    while i < body.len() {
+        let c = body[i];
+        i += 1;
+        count += 1;
+        if c != b'\\' {
+            emit(c);
+            continue;
+        }
+        let pos = (start + i) as u32;
+        // A final backslash would have escaped the closing quote.
+        let code = body[i];
+        i += 1;
+        emit(match code {
+            b'\'' | b'"' | b'?' | b'\\' => code,
+            b'a' => 7,
+            b'b' => 8,
+            b'f' => 12,
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b't' => b'\t',
+            b'v' => 11,
+            b'x' | b'0'..=b'7' => {
+                // Hex escapes consume all following digits; octal stops at three.
+                let (base, limit) = if code == b'x' {
+                    if !body.get(i).is_some_and(u8::is_ascii_hexdigit) {
+                        return Err(Error::at(pos, "expected a hexadecimal digit after '\\x'"));
+                    }
+                    (16, body.len())
+                } else {
+                    i -= 1;
+                    (8, (i + 3).min(body.len()))
+                };
+                let mut value = 0;
+                while i < limit {
+                    let Some(digit) = (body[i] as char).to_digit(base) else {
+                        break;
+                    };
+                    value = value * base + digit;
+                    if value > 255 {
+                        return Err(Error::at(pos, "escape sequence exceeds 255"));
+                    }
+                    i += 1;
+                }
+                value as u8
+            }
+            _ => {
+                return Err(Error::at(
+                    pos,
+                    format!("unknown escape sequence '\\{}'", code as char),
+                ));
+            }
+        });
+    }
+    if token.kind == TokenKind::CharLiteral {
+        match count {
+            0 => return Err(Error::at(token.start, "empty character constant")),
+            1 => {}
+            _ => {
+                return Err(Error::at(
+                    token.start,
+                    "multi-character constants are not supported yet",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn keyword(word: &[u8]) -> Option<TokenKind> {
     use TokenKind::*;
     Some(match word {
         b"break" => KwBreak,
+        b"char" => KwChar,
         b"continue" => KwContinue,
         b"do" => KwDo,
         b"else" => KwElse,
@@ -257,16 +374,16 @@ fn keyword(word: &[u8]) -> Option<TokenKind> {
         b"if" => KwIf,
         b"int" => KwInt,
         b"return" => KwReturn,
+        b"struct" => KwStruct,
         b"void" => KwVoid,
         b"while" => KwWhile,
         // The rest of the C11 keywords. They are tokens of their own so that
-        // `char c;` is reported as unsupported, not as an unknown name.
-        b"auto" | b"case" | b"char" | b"const" | b"default" | b"double" | b"enum" | b"extern"
-        | b"float" | b"goto" | b"inline" | b"long" | b"register" | b"restrict" | b"short"
-        | b"signed" | b"sizeof" | b"static" | b"struct" | b"switch" | b"typedef" | b"union"
-        | b"unsigned" | b"volatile" | b"_Alignas" | b"_Alignof" | b"_Atomic" | b"_Bool"
-        | b"_Complex" | b"_Generic" | b"_Imaginary" | b"_Noreturn" | b"_Static_assert"
-        | b"_Thread_local" => KwOther,
+        // `long n;` is reported as unsupported, not as an unknown name.
+        b"auto" | b"case" | b"const" | b"default" | b"double" | b"enum" | b"extern" | b"float"
+        | b"goto" | b"inline" | b"long" | b"register" | b"restrict" | b"short" | b"signed"
+        | b"sizeof" | b"static" | b"switch" | b"typedef" | b"union" | b"unsigned" | b"volatile"
+        | b"_Alignas" | b"_Alignof" | b"_Atomic" | b"_Bool" | b"_Complex" | b"_Generic"
+        | b"_Imaginary" | b"_Noreturn" | b"_Static_assert" | b"_Thread_local" => KwOther,
         _ => return None,
     })
 }

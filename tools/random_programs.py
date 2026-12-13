@@ -15,12 +15,13 @@ The last form writes one large program, as input for timing the compiler.
 The programs only use what kqcc supports, and their behaviour is fully
 defined, so that any difference is a bug in kqcc and not a liberty gcc took:
 
-- Every generated subexpression is in [-1023, 1023], so even the product
+- Every random arithmetic expression is in [-1023, 1023], so even the product
   of two operands fits in an int. GCC also checks for undefined behaviour.
 - Divisors are `(x & 7) + 1`, shift counts `x & 7`, left operands of `<<` are `x & 255`.
 - Each scratch variable is used by at most one assignment or increment per
   expression, so no order of evaluation can change the result.
-- Every variable is initialised where it is declared.
+- Every variable is initialised before use. Pointer arithmetic stays in
+  one array, and one-past pointers are never dereferenced.
 - Loops run a small fixed number of times, and functions are in levels that
   only call lower levels, so every program ends quickly.
 
@@ -255,12 +256,70 @@ class Generator:
         self.functions.append((name, len(params), self.level))
         return out
 
+    def data_function(self):
+        """Mix random expressions with reads and writes through typed lvalues."""
+        rng = self.rng
+        self.level = CALL_LEVELS
+        count = rng.randint(2, 8)
+        width = rng.randint(1, 6)
+        offset = rng.randrange(count)
+        fields = ["char tag;", f"int values[2][{width}];", "struct Cell *next;"]
+        rng.shuffle(fields)
+        alphabet = ["A", "z", "3", r"\n", r"\t", r"\101", r"\\", r'\"']
+        text = "".join(rng.choice(alphabet) for _ in range(count))
+        literal = rng.choice(alphabet)
+        # Only the first row is scratch space. A random expression can skip
+        # an update, so initialise the entire row before using it.
+        scratch = [f"p->values[0][{j}]" for j in range(width)]
+        readable = ["x", "i", "j", "p->tag", "local[i]", "letters[i]", "distance"]
+        value = self.value(readable, scratch)
+        op = rng.choice(["+=", "-=", "^="])
+        index = rng.randrange(width)
+        comparison = rng.choice(COMPARISONS)
+        advance = rng.choice(["p++", "++p", "p += 1", "p = 1 + p"])
+        return f"""struct Cell {{ {' '.join(fields)} }};
+struct Cell cells[{count}];
+struct Cell *start = cells + {offset};
+char letters[{count + 2}] = "{text}";
+int total = {rng.randrange(1024)};
+
+int mix(int x) {{
+    char local[{count + 1}] = "{text}";
+    struct Cell copy;
+    struct Cell *p = cells;
+    for (int i = 0; i < {count}; i++) {{
+        p->next = i ? p - 1 : 0;
+        int distance = p - start;
+        p->tag = (local[i] - '{literal}' + x) % 128;
+        for (int j = 0; j < {width}; j++) p->values[0][j] = x;
+        for (int j = 0; j < {width}; j++) {{
+            p->values[1][j] = {value};
+            total = (total * 31 + p->values[1][j]) % 65521;
+        }}
+        copy = *p;
+        copy.values[1][{index}] {op} copy.tag;
+        *p = copy;
+        total = (total * 31 + (p {comparison} start) + distance + letters[i] + p->tag) % 65521;
+        {advance};
+    }}
+    --p;
+    while (p) {{
+        int *row = p->values[1];
+        total = (total * 31 + row[{index}] + p->values[0][{index}] % 1024) % 65521;
+        p = p->next;
+    }}
+    return total;
+}}
+
+"""
+
 
 def program(seed, function_count=None):
     """The source of the program for `seed`."""
     rng = random.Random(seed)
     generator = Generator(rng)
-    if function_count is None:
+    timing = function_count is not None
+    if not timing:
         function_count = rng.randint(1, 5)
         calls = rng.randint(2, 6)
     else:
@@ -269,13 +328,15 @@ def program(seed, function_count=None):
 
     # main folds a few results into one number. Its low 16 bits are mixed
     # into the 8 bits of the exit status.
-    source += "int main(void) {\n    int h = 7;\n"
+    main = "int main(void) {\n    int h = 7;\n"
     for _ in range(calls):
         name, params, _ = rng.choice(generator.functions)
         args = ", ".join(str(rng.randint(-2000, 2000)) for _ in range(params))
-        source += f"    h = (h * 31 + {name}({args}) % 1024 + 1024) % 65521;\n"
-    source += "    return h % 256 ^ h / 256;\n}\n"
-    return source
+        main += f"    h = (h * 31 + {name}({args}) % 1024 + 1024) % 65521;\n"
+    if not timing:
+        source += generator.data_function()
+        main += "    h = (h * 31 + mix(h % 1024) + 65521) % 65521;\n"
+    return source + main + "    return h % 256 ^ h / 256;\n}\n"
 
 
 def compare(kqcc, seeds, keep_dir, timeout):

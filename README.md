@@ -12,12 +12,10 @@ is to compile as fast as possible; making the compiled program fast is left to
 gcc and clang.
 
 > [!NOTE]
-> **kqcc is at an early stage.** Today it compiles programs made of `int`
-> functions: arithmetic, local variables, `if`, loops and calls. There are no
-> other types, no pointers and no `#include` yet, so a program can only report
-> its result through its exit status. The [roadmap](#roadmap) shows what comes
-> next. Everything kqcc does not understand yet is reported as an error, never
-> silently accepted.
+> **kqcc is at an early stage.** It compiles integer and pointer code, including
+> programs that use arrays, structs, strings and globals. There is no `#include`
+> or standard library yet, so a program reports its result through its exit
+> status. The [roadmap](#roadmap) shows what comes next.
 
 ## Example
 
@@ -71,11 +69,21 @@ ret
 
 ## What works today
 
-Every value is an `int`.
-
-- **Functions** with any number of `int` parameters, recursion, and
-  prototypes for calling a function before its definition.
-- **Local variables**, with initialisers, block scope and shadowing.
+- **Types:** 32-bit `int`, signed 8-bit `char` and 64-bit object pointers.
+- **Functions** with integer or pointer parameters and results, recursion,
+  prototypes and array parameters. `main` takes no arguments and returns `int`.
+- **Local and global variables**, block scope and shadowing. Globals start
+  at zero unless given a constant value, string or address.
+- **Pointers:** `&`, `*`, scaled addition and subtraction, comparisons and
+  null pointer constants. Pointer differences are computed as `int`.
+- **Arrays** with positive constant bounds, including multidimensional arrays,
+  arrays of pointers and pointers to arrays. Indexing uses `a[i]`.
+- **Structs** with aligned members, nested structs, self-referential pointers,
+  whole-struct assignment, `.` and `->`. Pass a pointer rather than a struct
+  to a function. General brace initialisers are not supported yet.
+- **Strings and character constants** with simple, octal and hexadecimal
+  escapes. Adjacent strings concatenate. `char s[] = "abc";` includes the
+  terminating zero; a larger array permits up to 64 MiB of zero padding.
 - **Operators:** `+ - * / %`, `<< >>`, `& | ^ ~`, `< <= > >= == !=`,
   `! && ||`, `?:`, the comma operator, `=` and the compound assignments
   such as `+=`, and `++`/`--` before and after a variable.
@@ -86,7 +94,7 @@ Every value is an `int`.
 - `//` and `/* */` comments.
 - Statically linked ELF executables, written directly.
 
-Two things differ from what a C11 compiler does:
+Other differences from C11:
 
 - A parameter list written `()` means no parameters, as `(void)` does. That is
   the C23 rule, and what gcc 15 and later do by default.
@@ -136,16 +144,16 @@ replaced only after the new one has been written successfully.
 | Stage | File | What it does |
 |-------|------|--------------|
 | Lexer | [`src/lexer.rs`](src/lexer.rs) | Splits the source into tokens on demand. A token is a position and a length, so lexing allocates nothing. |
-| Parser | [`src/parser.rs`](src/parser.rs) | Recursive descent. Checks names as it goes: each variable becomes its place in the stack frame, each call the function it refers to. |
+| Parser | [`src/parser.rs`](src/parser.rs), [`src/parser/`](src/parser/) | Recursive descent. Checks names, declarations, conversions and constant expressions as it goes. |
+| Types | [`src/types.rs`](src/types.rs) | Tracks object sizes, alignment, array bounds and struct members. |
 | Syntax tree | [`src/ast.rs`](src/ast.rs) | The tree of one function, as flat arrays that are reused for the next function. |
 | Code generator | [`src/codegen.rs`](src/codegen.rs) | Emits x86-64 machine code from the tree, plus the few instructions that call `main` and exit. |
-| ELF writer | [`src/elf.rs`](src/elf.rs) | Wraps the code in an ELF header and two program headers. |
+| ELF writer | [`src/elf.rs`](src/elf.rs) | Lays out executable code and, when needed, a separate writable data segment with zero-filled storage. |
 | Diagnostics | [`src/diag.rs`](src/diag.rs) | Turns a byte offset into `file:line:col`, the source line and a caret. |
 
 There is no intermediate representation and no optimiser. A function is
 parsed, turned into machine code and forgotten before the next one is read.
-The generated code is simple: every value is computed into `eax`, and
-variables live in memory.
+Integer results use `eax`, addresses use `rax`, and variables live in memory.
 
 ## Testing
 
@@ -169,7 +177,7 @@ programs and check things the test suite cannot see.
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
 - [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
       loops, function calls.
-- [ ] **3. Data.** Pointers, arrays, structs, strings, globals.
+- [x] **3. Data.** Pointers, arrays, structs, strings, globals.
 - [ ] **4. Preprocessor.** `#include`, `#define` and the rest, up to a hello
       world through the system's `<stdio.h>`. Until kqcc has its own linker,
       this step writes object files and hands them to the system linker.

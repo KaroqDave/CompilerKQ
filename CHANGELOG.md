@@ -16,8 +16,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- Functions with `int` parameters, calls with any number of arguments,
-  recursion, and prototypes.
+- Object pointers, pointer arithmetic, fixed-size arrays and indexing.
+- Structs with `.` and `->` member access, nested members and assignment.
+- Signed `char`, character constants, escaped strings and char array initialisers.
+- Global variables with zero, constant and address initialisers.
+- Functions with integer or pointer parameters and results, calls with any
+  number of arguments, recursion and prototypes.
 - Local variables with initialisers, block scope and shadowing.
 - The arithmetic, bitwise, shift, comparison and logical operators, `?:`, the
   comma operator, assignment and the compound assignments, `++` and `--`.
