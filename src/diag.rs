@@ -39,20 +39,28 @@ impl Error {
             .position(|&b| b == b'\n')
             .map_or(src.len(), |i| pos + i);
         let line_no = src[..line_start].iter().filter(|&&b| b == b'\n').count() + 1;
-        let col = pos - line_start + 1;
+        Self::at_line(
+            file,
+            line_no,
+            &src[line_start..line_end],
+            pos - line_start,
+            &self.msg,
+        )
+    }
 
-        let line = String::from_utf8_lossy(&src[line_start..line_end]);
-        let line = line.trim_end_matches('\r');
+    pub fn at_line(file: &str, line_no: usize, line: &[u8], offset: usize, msg: &str) -> String {
+        let col = offset + 1;
         // Tabs are copied into the padding so the caret lines up whatever the
         // terminal's tab width is.
-        let pad: String = src[line_start..pos]
+        let pad: String = line[..offset.min(line.len())]
             .iter()
             .map(|&b| if b == b'\t' { '\t' } else { ' ' })
             .collect();
 
+        let line = String::from_utf8_lossy(line);
+        let line = line.trim_end_matches('\r');
         format!(
             "{file}:{line_no}:{col}: error: {msg}\n{line_no:>5} | {line}\n{blank:>5} | {pad}^\n",
-            msg = self.msg,
             blank = "",
         )
     }

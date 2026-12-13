@@ -30,9 +30,10 @@ pub struct Parser<'a> {
     /// The token being looked at; not consumed yet.
     tok: Token,
 
-    funcs: Vec<FuncInfo<'a>>,
+    funcs: Vec<FuncInfo>,
     func_ids: HashMap<&'a str, FuncId>,
     globals: HashMap<&'a str, (Ty, DataRef)>,
+    externs: Vec<&'a str>,
     tags: Vec<(&'a str, Ty)>,
     defining: Vec<Ty>,
     types: Types<'a>,
@@ -67,14 +68,12 @@ struct ParsedExpr {
     place: bool,
 }
 
-struct FuncInfo<'a> {
-    name: &'a str,
+struct FuncInfo {
     params: Vec<Ty>,
     result: Ty,
     defined: bool,
-    /// Position of the first call, for reporting a function that is called
-    /// but never defined.
-    first_call: Option<u32>,
+    variadic: bool,
+    called: bool,
 }
 
 struct Local<'a> {
@@ -90,6 +89,15 @@ struct Scope {
     frame_used: u32,
 }
 
+pub enum TranslationUnit<'a> {
+    Direct(FuncId, Data),
+    Object {
+        names: Vec<&'a str>,
+        globals: Vec<(&'a str, DataRef, u32)>,
+        data: Data,
+    },
+}
+
 impl<'a> Parser<'a> {
     pub fn new(src: &'a [u8]) -> Result<Self, Error> {
         let mut lexer = Lexer::new(src);
@@ -101,6 +109,7 @@ impl<'a> Parser<'a> {
             funcs: Vec::new(),
             func_ids: HashMap::new(),
             globals: HashMap::new(),
+            externs: Vec::new(),
             tags: Vec::new(),
             defining: Vec::new(),
             types: Types::new(),
@@ -117,20 +126,46 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// All definitions are known now; the writer can lay out static objects.
-    pub fn finish(self) -> Result<(FuncId, Data), Error> {
-        for info in &self.funcs {
-            if let (false, Some(pos)) = (info.defined, info.first_call) {
-                return Err(Error::at(
-                    pos,
-                    format!("function '{}' is declared but never defined", info.name),
-                ));
-            }
+    pub fn finish(self, object: bool) -> Result<TranslationUnit<'a>, Error> {
+        let main = self
+            .func_ids
+            .get("main")
+            .copied()
+            .filter(|id| self.funcs[id.0 as usize].defined);
+        if !object && main.is_none() {
+            return Err(Error::global("no 'main' function defined"));
         }
-        match self.func_ids.get("main") {
-            Some(&id) if self.funcs[id.0 as usize].defined => Ok((id, self.data)),
-            _ => Err(Error::global("no 'main' function defined")),
+        let link = !self.externs.is_empty() || self.funcs.iter().any(|f| f.called && !f.defined);
+        if !link && !object {
+            return Ok(TranslationUnit::Direct(
+                main.expect("checked above"),
+                self.data,
+            ));
         }
+        let mut names = vec![""; self.funcs.len()];
+        for (name, id) in self.func_ids {
+            names[id.0 as usize] = name;
+        }
+        let mut objects = self.globals;
+        let mut globals = Vec::with_capacity(objects.len());
+        // Earlier uses of an extern still refer to its original symbol index
+        // even if this translation unit supplied a definition later on.
+        for name in self.externs {
+            let (ty, data) = objects.remove(name).expect("declared object");
+            globals.push((name, data, self.types[ty].size));
+        }
+        let start = globals.len();
+        globals.extend(
+            objects
+                .into_iter()
+                .map(|(name, (ty, data))| (name, data, self.types[ty].size)),
+        );
+        globals[start..].sort_unstable_by_key(|g| g.0);
+        Ok(TranslationUnit::Object {
+            names,
+            globals,
+            data: self.data,
+        })
     }
 
     // Scopes and variables
@@ -469,13 +504,9 @@ fn plural(n: usize, noun: &str) -> String {
     }
 }
 
-/// Converts the text of an integer constant such as `42`, `0x2A` or `052` to
-/// its value.
-///
-/// Only constants of type `int` are accepted. One with a suffix, or one too
-/// large for `int`, has another type in C, and arithmetic on it would have to
-/// be done in that type.
-fn int_value(text: &str) -> Result<i32, String> {
+/// The preprocessor and language proper share the spelling rules but
+/// evaluate literals at different widths.
+pub(crate) fn integer_literal(text: &str) -> Result<(u64, &str), String> {
     let body = text.trim_end_matches(['u', 'U', 'l', 'L']);
     let suffix = &text[body.len()..];
     let suffix_ok = matches!(
@@ -508,6 +539,11 @@ fn int_value(text: &str) -> Result<i32, String> {
         }
     })?;
 
+    Ok((value, suffix))
+}
+
+fn int_value(text: &str) -> Result<i32, String> {
+    let (value, suffix) = integer_literal(text)?;
     if !suffix.is_empty() {
         return Err(format!("integer suffix '{suffix}' is not supported yet"));
     }

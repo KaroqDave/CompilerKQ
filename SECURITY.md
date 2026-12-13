@@ -1,14 +1,16 @@
 # Security Policy
 
-kqcc reads the one source file it is given and writes the one output file it
-is told to. It starts no other program and uses no network. It contains no
-`unsafe` Rust.
+kqcc reads the source file and files named by `#include`. It may invoke gcc
+to locate installed headers and to link an object against the system C
+library. It writes temporary files next to the requested output. Compile
+untrusted source only in an isolated environment without sensitive files:
+a header name can be an absolute path, and `-E` can print included contents.
 
 ## What counts as a security issue
 
-- Source code that makes kqcc read or write a file other than its input and
-  its output.
-- Source code that makes kqcc run code or another program while compiling.
+- Source code that makes kqcc write outside the requested output and its
+  temporary working directory.
+- Source code that makes kqcc execute arbitrary commands while compiling.
 - Memory corruption in kqcc itself.
 
 These are bugs, but not security issues. Please report them as ordinary

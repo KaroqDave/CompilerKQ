@@ -3,6 +3,7 @@
 
 # What kqcc and gcc write when no -o is given
 a.out
+*.o
 
 # Inputs kept by the scripts in tools/ when they find a problem
 kqcc-failures/

@@ -5,7 +5,8 @@ and what a change needs before it can be merged.
 
 ## Setup
 
-You need x86-64 Linux and Rust 1.85 or newer. The tests use gcc as the
+You need x86-64 Linux, glibc development headers and Rust 1.85 or newer.
+The tests use gcc as the
 reference compiler, GNU `timeout` to bound program execution, and `sh` to
 simulate a failed write.
 
@@ -104,6 +105,8 @@ is useful for timing the compiler.
   out comments that restate the code.
 - Error messages are for the person who wrote the C program. Say what was
   expected and what was found, and point at the exact place.
+- Preprocessing tests can put supporting headers next to their C files.
+  Compare against the installed headers, not copies of them.
 - Parser code lives in `src/parser.rs` and `src/parser/`. The rules for
   object sizes, alignment and member lookup live in `src/types.rs`.
 - Every instruction the code generator emits gets a named method on `Asm`, so

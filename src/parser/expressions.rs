@@ -442,6 +442,8 @@ impl Parser<'_> {
                 let n = self.pending_exprs.len() - base;
                 if let Some(&ty) = self.funcs[index].params.get(n) {
                     arg = self.convert(ast, ty, arg, pos)?;
+                } else if self.funcs[index].variadic {
+                    self.scalar(arg.ty, pos)?;
                 }
                 height = height.max(1 + arg.height);
                 self.pending_exprs.push(arg.id);
@@ -452,13 +454,14 @@ impl Parser<'_> {
             self.expect(TokenKind::RParen, "')'")?;
         }
         let given = self.pending_exprs.len() - base;
+        let name = self.text(name_tok);
         let info = &mut self.funcs[index];
-        if given != info.params.len() {
+        if given < info.params.len() || (!info.variadic && given > info.params.len()) {
             return Err(Error::at(
                 name_tok.start,
                 format!(
                     "'{}' takes {}, but {} given",
-                    info.name,
+                    name,
                     plural(info.params.len(), "argument"),
                     if given == 1 {
                         "1 was".to_string()
@@ -468,11 +471,17 @@ impl Parser<'_> {
                 ),
             ));
         }
-        info.first_call.get_or_insert(name_tok.start);
+        info.called = true;
         let ty = info.result;
+        let variadic = info.variadic;
         let args = ast.add_expr_list(&self.pending_exprs[base..]);
         self.pending_exprs.truncate(base);
-        self.node(ast, Expr::Call(func, args), ty, height)
+        self.node(
+            ast,
+            Expr::Call(func, args, self.types[ty].width(), variadic),
+            ty,
+            height,
+        )
     }
 }
 

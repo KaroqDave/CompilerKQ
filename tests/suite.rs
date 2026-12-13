@@ -129,6 +129,110 @@ fn bad_programs_are_rejected() {
 }
 
 #[test]
+fn preprocessing_options_and_include_paths() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("preprocessing");
+    fs::create_dir_all(dir.join("inc")).unwrap();
+    fs::write(dir.join("inc/number.h"), "#define NUMBER 40\n").unwrap();
+    fs::write(dir.join("number.h"), "#define LOCAL 2\n").unwrap();
+    fs::write(
+        dir.join("input.c"),
+        "\
+#include <number.h>
+#include \"number.h\"
+#ifdef OMIT
+#error -U did not remove the definition
+#endif
+int main(void) { return NUMBER + LOCAL + EXTRA; }
+",
+    )
+    .unwrap();
+    let result = run(Command::new(KQCC).current_dir(&dir).args([
+        "-Iinc", "-DOMIT", "-U", "OMIT", "-D", "EXTRA=3", "-E", "input.c",
+    ]));
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    fs::write(dir.join("expanded.c"), result.stdout).unwrap();
+    let compile = run(Command::new(KQCC).current_dir(&dir).arg("expanded.c"));
+    assert!(compile.status.success(), "{}", text(&compile.stderr));
+    assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(45));
+}
+
+#[test]
+fn objects_interoperate_with_the_system_toolchain() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("objects");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("library.c"),
+        "\
+extern int external;
+extern char narrow(int n);
+int *alias = &external;
+int initialized = 3;
+int table[2];
+int advance(int n) {
+    table[1] = *alias + initialized + narrow(n);
+    return table[1];
+}
+",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("caller.c"),
+        "\
+#include <stdio.h>
+extern int table[2];
+int advance(int n);
+int external = 40;
+char narrow(int n) { return n; }
+int main(void) {
+    int value = advance(255);
+    printf(\"%d %d\\n\", value, table[1]);
+    return value;
+}
+",
+    )
+    .unwrap();
+    for (a, b) in [(KQCC, "gcc"), ("gcc", KQCC), (KQCC, KQCC)] {
+        for (compiler, file) in [(a, "library.c"), (b, "caller.c")] {
+            let result = run(Command::new(compiler).current_dir(&dir).args(["-c", file]));
+            assert!(
+                result.status.success(),
+                "{compiler} {file}: {}",
+                text(&result.stderr)
+            );
+        }
+        let result = run(Command::new("gcc").current_dir(&dir).args([
+            "-no-pie",
+            "library.o",
+            "caller.o",
+            "-o",
+            "linked",
+        ]));
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        let result = run_program(&dir.join("linked"));
+        assert_eq!(result.status.code(), Some(42));
+        assert_eq!(result.stdout, b"42 42\n");
+    }
+}
+
+#[test]
+fn link_failure_preserves_previous_output() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("link_failure");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("input.c"),
+        "extern int missing(void); int main(void) { return missing(); }",
+    )
+    .unwrap();
+    fs::write(dir.join("old"), "previous").unwrap();
+    let result = run(Command::new(KQCC)
+        .current_dir(&dir)
+        .args(["input.c", "-o", "old"]));
+    assert_eq!(result.status.code(), Some(1));
+    assert!(text(&result.stderr).contains("missing"));
+    assert_eq!(fs::read(dir.join("old")).unwrap(), b"previous");
+}
+
+#[test]
 fn output_cannot_replace_source() {
     let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let src = tmp.join("collision.c");

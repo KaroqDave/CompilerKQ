@@ -11,10 +11,15 @@ All notable changes to this project are documented here. The format follows
 - Refuse to overwrite the input source and preserve an existing executable
   if writing its replacement fails.
 - Enforce the nesting limit across combinations of expression operators.
-- Reject backslash-newline continuations, including inside comments, rather
-  than compiling code that should be commented out.
+- Join backslash-continued lines before recognizing comments and literals.
 
 ### Added
+
+- Preprocess includes, macros, conditionals and line directives. Use `-E`
+  for expanded output, `-I` for include paths and `-D`/`-U` for macros.
+- Compile calls through the system's `<stdio.h>`, including `puts` and
+  `printf`, and link external symbols through gcc.
+- Write relocatable x86-64 ELF objects with `-c` for use with `gcc -no-pie`.
 
 - Object pointers, pointer arithmetic, fixed-size arrays and indexing.
 - Structs with `.` and `->` member access, nested members and assignment.
@@ -30,8 +35,8 @@ All notable changes to this project are documented here. The format follows
   something that is not a variable, and for the parts of C that are not
   supported yet, named as such.
 - A limit of 10,000 nesting levels, reported as an error when exceeded.
-- Writes a statically linked ELF executable for x86-64 Linux directly, without
-  an assembler or a linker.
+- Write self-contained programs directly as static x86-64 Linux executables,
+  without an assembler or a linker.
 - Reports errors as `file:line:col`, with the source line and a caret under
   the place the error was found.
 - `-o <output>`, `--help` and `--version` options.

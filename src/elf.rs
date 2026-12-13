@@ -103,6 +103,7 @@ pub fn executable(image: Image) -> Result<Vec<u8>, Error> {
             + match target {
                 DataRef::Bytes(offset) => u64::from(offset),
                 DataRef::Zero(offset) => bss_offset + u64::from(offset),
+                DataRef::External(_) => unreachable!("external symbols require linking"),
             }
     };
     for (at, target) in addresses {

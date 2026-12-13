@@ -5,25 +5,32 @@ mod codegen;
 mod diag;
 mod elf;
 mod lexer;
+mod object;
 mod parser;
+mod preprocess;
 mod types;
 
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
-use std::process::ExitCode;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
 use std::thread;
 
 use codegen::Codegen;
 use diag::Error;
-use parser::Parser;
+use parser::{Parser, TranslationUnit};
 
 const USAGE: &str = "\
-usage: kqcc <file.c> [-o <output>]
+usage: kqcc [options] <file.c>
 
 options:
-  -o <output>    write the executable to <output> (default: a.out)
+  -o <output>    write to <output> (default: a.out, <file>.o or stdout)
+  -E             preprocess only
+  -c             write a relocatable ELF object without linking
+  -I <dir>       search <dir> before system headers
+  -D <name>[=value]  define a macro (default value: 1)
+  -U <name>      undefine a macro
   -h, --help     show this help
   -V, --version  show the version";
 
@@ -33,9 +40,23 @@ options:
 /// part that is actually used takes up memory.
 const COMPILE_STACK_SIZE: usize = 256 << 20;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Executable,
+    Object,
+    Preprocess,
+}
+
 struct Options {
     input: String,
-    output: String,
+    output: Option<PathBuf>,
+    mode: Mode,
+    pp: preprocess::Options,
+}
+
+enum Product {
+    Output(Vec<u8>),
+    Link(Vec<u8>),
 }
 
 fn main() -> ExitCode {
@@ -68,22 +89,27 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let image = match compile_on_big_stack(&src) {
-        Ok(image) => image,
-        Err(e) => {
-            eprint!("{}", e.render(&opts.input, &src));
+    let product = match compile_on_big_stack(&src, &opts) {
+        Ok(product) => product,
+        Err(message) => {
+            eprint!("{message}");
             return ExitCode::FAILURE;
         }
     };
-
-    if let Err(e) = write_executable(&opts.input, Path::new(&opts.output), &image) {
-        eprintln!("kqcc: error: cannot write '{}': {e}", opts.output);
+    let result = match (&opts.output, product) {
+        (None, Product::Output(bytes)) => io::stdout().lock().write_all(&bytes),
+        (Some(path), product) => write_output(&opts.input, path, product, opts.mode),
+        (None, Product::Link(_)) => unreachable!("linking requires an output path"),
+    };
+    if let Err(e) = result {
+        let path = opts.output.as_deref().unwrap_or(Path::new("stdout"));
+        eprintln!("kqcc: error: cannot write '{}': {e}", path.display());
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }
 
-fn compile(src: &[u8]) -> Result<Vec<u8>, Error> {
+fn compile(src: &[u8], object: bool) -> Result<Product, Error> {
     let mut parser = Parser::new(src)?;
     let mut codegen = Codegen::new();
     // One tree, reused: each function is parsed, turned into code and
@@ -92,16 +118,44 @@ fn compile(src: &[u8]) -> Result<Vec<u8>, Error> {
     while let Some(func) = parser.next_function(&mut ast)? {
         codegen.function(&func, &ast);
     }
-    let (main, data) = parser.finish()?;
-    elf::executable(codegen.finish(main, data)?)
+    match parser.finish(object)? {
+        TranslationUnit::Direct(main, data) => Ok(Product::Output(elf::executable(
+            codegen.finish(main, data)?,
+        )?)),
+        TranslationUnit::Object {
+            names,
+            globals,
+            data,
+        } => {
+            let bytes = codegen.object(data, &names, &globals)?;
+            Ok(if object {
+                Product::Output(bytes)
+            } else {
+                Product::Link(bytes)
+            })
+        }
+    }
 }
 
-fn compile_on_big_stack(src: &[u8]) -> Result<Vec<u8>, Error> {
+fn process(src: &[u8], opts: &Options) -> Result<Product, String> {
+    let raw = opts.mode == Mode::Preprocess;
+    let object = opts.mode == Mode::Object;
+    if !raw && !preprocess::needed(src, &opts.pp) {
+        return compile(src, object).map_err(|e| e.render(&opts.input, src));
+    }
+    let output = preprocess::run(&opts.input, src, &opts.pp, raw)?;
+    if raw {
+        return Ok(Product::Output(output.bytes));
+    }
+    compile(&output.bytes, object).map_err(|e| output.render(&e))
+}
+
+fn compile_on_big_stack(src: &[u8], opts: &Options) -> Result<Product, String> {
     thread::scope(|scope| {
         let worker = thread::Builder::new()
             .stack_size(COMPILE_STACK_SIZE)
-            .spawn_scoped(scope, || compile(src))
-            .map_err(|e| Error::global(format!("cannot start the compiler thread: {e}")))?;
+            .spawn_scoped(scope, || process(src, opts))
+            .map_err(|e| format!("kqcc: error: cannot start the compiler thread: {e}\n"))?;
         // A panic in the compiler is a bug; let it surface as one.
         worker
             .join()
@@ -112,23 +166,61 @@ fn compile_on_big_stack(src: &[u8]) -> Result<Vec<u8>, Error> {
 fn parse_args(args: Vec<String>) -> Result<Options, String> {
     let mut input = None;
     let mut output = None;
+    let mut mode = Mode::Executable;
+    let mut pp = preprocess::Options::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        if arg == "-o" {
-            output = Some(args.next().ok_or("missing file name after '-o'")?);
+        if matches!(arg.as_str(), "-E" | "-c") {
+            let next = if arg == "-E" {
+                Mode::Preprocess
+            } else {
+                Mode::Object
+            };
+            if mode != Mode::Executable && mode != next {
+                return Err("cannot combine '-c' and '-E'".into());
+            }
+            mode = next;
+        } else if arg.starts_with("-I")
+            || arg.starts_with("-D")
+            || arg.starts_with("-U")
+            || arg.starts_with("-o")
+        {
+            let flag = &arg[..2];
+            let value = if arg.len() > 2 {
+                arg[2..].to_string()
+            } else {
+                args.next()
+                    .ok_or_else(|| format!("missing argument after '{flag}'"))?
+            };
+            match flag {
+                "-o" => output = Some(PathBuf::from(value)),
+                "-I" => pp.includes.push(PathBuf::from(value)),
+                _ => pp.definitions.push((flag == "-D", value)),
+            }
         } else if arg.starts_with('-') {
             return Err(format!("unknown option '{arg}'"));
         } else if input.replace(arg).is_some() {
             return Err("only one input file is supported".to_string());
         }
     }
+    let input = input.ok_or("no input file")?;
+    let output = output.or_else(|| match mode {
+        Mode::Executable => Some(PathBuf::from("a.out")),
+        Mode::Object => Some(PathBuf::from(Path::new(&input).file_name()?).with_extension("o")),
+        Mode::Preprocess => None,
+    });
+    if output.is_none() && mode != Mode::Preprocess {
+        return Err("invalid input filename".into());
+    }
     Ok(Options {
-        input: input.ok_or("no input file")?,
-        output: output.unwrap_or_else(|| "a.out".to_string()),
+        input,
+        output,
+        mode,
+        pp,
     })
 }
 
-fn write_executable(input: &str, output: &Path, bytes: &[u8]) -> io::Result<()> {
+fn write_output(input: &str, output: &Path, product: Product, mode: Mode) -> io::Result<()> {
     match fs::metadata(output) {
         Ok(dest) => {
             let src = fs::metadata(input)?;
@@ -143,31 +235,54 @@ fn write_executable(input: &str, output: &Path, bytes: &[u8]) -> io::Result<()> 
         Err(e) => return Err(e),
     }
 
-    // Rename within the output directory so even a running executable can
-    // be replaced, and a failed write leaves the previous output intact.
+    // A private sibling directory lets the linker create its output without
+    // exposing a partially written executable or replacing the old one.
     let mut attempt = 0;
-    let (temp, mut file) = loop {
-        let temp = output.with_file_name(format!(".kqcc-{}-{attempt}", std::process::id()));
+    let dir = loop {
+        let dir = output.with_file_name(format!(".kqcc-{}-{attempt}", std::process::id()));
         attempt += 1;
-        if temp == output {
+        if dir == output {
             continue;
         }
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o755)
-            .open(&temp)
-        {
-            Ok(file) => break (temp, file),
+        match fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => break dir,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
     };
-    let result = file.write_all(bytes);
-    drop(file);
-    let result = result.and_then(|()| fs::rename(&temp, output));
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
+    let temp = dir.join("output");
+    let result = match product {
+        Product::Output(bytes) => fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(if mode == Mode::Executable {
+                0o755
+            } else {
+                0o644
+            })
+            .open(&temp)
+            .and_then(|mut file| file.write_all(&bytes)),
+        Product::Link(bytes) => link(&dir, &bytes),
     }
+    .and_then(|()| fs::rename(&temp, output));
+    let _ = fs::remove_dir_all(dir);
     result
+}
+
+fn link(dir: &Path, object: &[u8]) -> io::Result<()> {
+    fs::write(dir.join("input.o"), object)?;
+    // The driver supplies startup objects, libc and the dynamic loader.
+    // No C source or assembly is passed to the system toolchain.
+    let result = Command::new("gcc")
+        .current_dir(dir)
+        .args(["-no-pie", "input.o", "-o", "output"])
+        .output()
+        .map_err(|e| io::Error::other(format!("cannot start gcc for linking: {e}")))?;
+    if !result.status.success() {
+        return Err(io::Error::other(format!(
+            "link failed: {}",
+            String::from_utf8_lossy(&result.stderr).trim_end()
+        )));
+    }
+    Ok(())
 }

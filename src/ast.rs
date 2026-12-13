@@ -35,6 +35,8 @@ pub enum Width {
 pub enum DataRef {
     Bytes(u32),
     Zero(u32),
+    /// Symbol table index for an object declared with `extern`.
+    External(u32),
 }
 
 #[derive(Default)]
@@ -84,7 +86,8 @@ pub enum Expr {
         delta: i32,
         postfix: bool,
     },
-    Call(FuncId, ExprList),
+    /// Result width and whether the ABI needs a vector-argument count.
+    Call(FuncId, ExprList, Width, bool),
     /// `a, b`
     Comma(ExprId, ExprId),
 }

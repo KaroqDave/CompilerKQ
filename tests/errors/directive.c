@@ -1,3 +1,3 @@
-// expect-error: 2:1: error: preprocessor directives are not supported yet
-#include <stdio.h>
+// expect-error: 2:1: error: unknown preprocessor directive '#invalid'
+#invalid
 int main(void) { return 0; }

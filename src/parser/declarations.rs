@@ -13,8 +13,11 @@ impl<'a> Parser<'a> {
     pub fn next_function(&mut self, ast: &mut Ast) -> Result<Option<Function>, Error> {
         loop {
             ast.clear();
+            if self.tok.kind == TokenKind::Eof {
+                return Ok(None);
+            }
+            let external = self.eat(TokenKind::KwExtern)?;
             match self.tok.kind {
-                TokenKind::Eof => return Ok(None),
                 TokenKind::KwVoid => {
                     return Err(Error::at(
                         self.tok.start,
@@ -34,9 +37,17 @@ impl<'a> Parser<'a> {
                 let name = self.text(name_tok);
                 if let Some(&(previous, _)) = self.globals.get(name) {
                     // A repeated tentative definition names the same object.
-                    if previous != ty
-                        || !matches!(self.tok.kind, TokenKind::Semi | TokenKind::Comma)
+                    if previous != ty || self.tok.kind == TokenKind::LParen {
+                        return Err(Error::at(
+                            name_tok.start,
+                            format!("conflicting types for '{name}'"),
+                        ));
+                    }
+                    if matches!(self.globals[name].1, DataRef::External(_))
+                        && (!external || self.tok.kind == TokenKind::Assign)
                     {
+                        self.global(ast, name_tok, ty)?;
+                    } else if !matches!(self.tok.kind, TokenKind::Semi | TokenKind::Comma) {
                         return Err(Error::at(
                             name_tok.start,
                             format!("redefinition of '{name}'"),
@@ -54,7 +65,13 @@ impl<'a> Parser<'a> {
                             format!("'{name}' is already a function"),
                         ));
                     }
-                    self.global(ast, name_tok, ty)?;
+                    if external && self.tok.kind != TokenKind::Assign {
+                        let index = self.externs.len() as u32;
+                        self.externs.push(name);
+                        self.globals.insert(name, (ty, DataRef::External(index)));
+                    } else {
+                        self.global(ast, name_tok, ty)?;
+                    }
                 }
                 if !self.eat(TokenKind::Comma)? {
                     self.expect(TokenKind::Semi, "';'")?;
@@ -85,6 +102,7 @@ impl<'a> Parser<'a> {
         self.push_scope();
         let mut params = Vec::new();
         let mut registers = Vec::new();
+        let mut variadic = false;
         if self.eat(TokenKind::KwVoid)? {
             self.expect(TokenKind::RParen, "')'")?;
         } else if !self.eat(TokenKind::RParen)? {
@@ -118,6 +136,10 @@ impl<'a> Parser<'a> {
                 if !self.eat(TokenKind::Comma)? {
                     break;
                 }
+                if self.eat(TokenKind::Ellipsis)? {
+                    variadic = true;
+                    break;
+                }
             }
             self.expect(TokenKind::RParen, "')'")?;
         }
@@ -139,7 +161,7 @@ impl<'a> Parser<'a> {
                     ),
                 ));
             }
-            if old.params != params || old.result != result {
+            if old.params != params || old.result != result || old.variadic != variadic {
                 return Err(Error::at(
                     token.start,
                     format!("conflicting types for '{name}'"),
@@ -149,11 +171,11 @@ impl<'a> Parser<'a> {
         } else {
             let id = FuncId(self.funcs.len() as u32);
             self.funcs.push(FuncInfo {
-                name,
                 params,
                 result,
                 defined: false,
-                first_call: None,
+                variadic,
+                called: false,
             });
             self.func_ids.insert(name, id);
             id
@@ -161,6 +183,12 @@ impl<'a> Parser<'a> {
         if self.eat(TokenKind::Semi)? {
             self.pop_scope();
             return Ok(None);
+        }
+        if variadic {
+            return Err(Error::at(
+                token.start,
+                "variadic function definitions are not supported yet",
+            ));
         }
         self.expect(TokenKind::LBrace, "'{' or ';'")?;
         let info = &mut self.funcs[id.0 as usize];

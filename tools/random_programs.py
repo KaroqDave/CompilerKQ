@@ -335,7 +335,25 @@ def program(seed, function_count=None):
         main += f"    h = (h * 31 + {name}({args}) % 1024 + 1024) % 65521;\n"
     if not timing:
         source += generator.data_function()
-        main += "    h = (h * 31 + mix(h % 1024) + 65521) % 65521;\n"
+        seed_value = rng.randrange(1024)
+        source += f"""
+#define VALUE {seed_value}
+#define JOIN(a, b) a ## b
+#define STRING(x) #x
+#define APPLY(x, ...) (((x) + (__VA_ARGS__)) % 1024)
+#if defined(VALUE) && (VALUE & 1)
+# define STEP(x) APPLY(x, VALUE)
+#elif VALUE > 500
+# define STEP(x) ((x) ^ VALUE)
+#else
+# define STEP(x) ((x) - VALUE)
+#endif
+int JOIN(ad, just)(int n) {{
+    return STEP(n) + STRING({seed_value})[0];
+}}
+#undef VALUE
+"""
+        main += "    h = (h * 31 + mix(h % 1024) + adjust(h % 1024) + 66545) % 65521;\n"
     return source + main + "    return h % 256 ^ h / 256;\n}\n"
 
 

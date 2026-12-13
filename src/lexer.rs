@@ -18,6 +18,7 @@ pub enum TokenKind {
     KwContinue,
     KwDo,
     KwElse,
+    KwExtern,
     KwFor,
     KwIf,
     KwInt,
@@ -35,6 +36,7 @@ pub enum TokenKind {
     LBracket,
     RBracket,
     Dot,
+    Ellipsis,
     Arrow,
     Semi,
     Comma,
@@ -147,6 +149,7 @@ impl<'a> Lexer<'a> {
             (b'}', _) => (RBrace, 1),
             (b'[', _) => (LBracket, 1),
             (b']', _) => (RBracket, 1),
+            (b'.', Some(b'.')) if after == Some(b'.') => (Ellipsis, 3),
             (b'.', _) => (Dot, 1),
             (b';', _) => (Semi, 1),
             (b',', _) => (Comma, 1),
@@ -193,8 +196,6 @@ impl<'a> Lexer<'a> {
     fn unexpected(&self, c: u8) -> Error {
         let pos = self.pos as u32;
         match c {
-            b'\\' if self.line_splice() => self.splice_error(),
-            b'#' => Error::at(pos, "preprocessor directives are not supported yet"),
             _ if c.is_ascii_graphic() => Error::at(pos, format!("unexpected '{}'", c as char)),
             _ => Error::at(pos, format!("unexpected byte 0x{c:02X}")),
         }
@@ -207,8 +208,6 @@ impl<'a> Lexer<'a> {
         while let Some(&c) = self.src.get(self.pos) {
             match c {
                 b'\n' | b'\r' => break,
-                // Splicing precedes escape processing, even after another backslash.
-                b'\\' if self.line_splice() => return Err(self.splice_error()),
                 0 | 0x80..=0xff => return Err(self.unexpected(c)),
                 _ if c == quote && !escaped => {
                     self.pos += 1;
@@ -240,22 +239,11 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn line_splice(&self) -> bool {
-        matches!(self.src.get(self.pos + 1), Some(b'\n' | b'\r'))
-    }
-
-    fn splice_error(&self) -> Error {
-        Error::at(self.pos as u32, "line splicing is not supported yet")
-    }
-
-    // C splices physical lines before recognizing either kind of comment.
-    // Ignoring a splice here could turn commented-out code into a statement.
     fn skip_comment(&mut self, line: bool) -> Result<(), Error> {
         let start = self.pos;
         self.pos += 2;
         while let Some(&c) = self.src.get(self.pos) {
             match c {
-                b'\\' if self.line_splice() => return Err(self.splice_error()),
                 b'\n' | b'\r' if line => return Ok(()),
                 b'*' if !line && self.src.get(self.pos + 1) == Some(&b'/') => {
                     self.pos += 2;
@@ -370,6 +358,7 @@ fn keyword(word: &[u8]) -> Option<TokenKind> {
         b"continue" => KwContinue,
         b"do" => KwDo,
         b"else" => KwElse,
+        b"extern" => KwExtern,
         b"for" => KwFor,
         b"if" => KwIf,
         b"int" => KwInt,
@@ -379,9 +368,9 @@ fn keyword(word: &[u8]) -> Option<TokenKind> {
         b"while" => KwWhile,
         // The rest of the C11 keywords. They are tokens of their own so that
         // `long n;` is reported as unsupported, not as an unknown name.
-        b"auto" | b"case" | b"const" | b"default" | b"double" | b"enum" | b"extern" | b"float"
-        | b"goto" | b"inline" | b"long" | b"register" | b"restrict" | b"short" | b"signed"
-        | b"sizeof" | b"static" | b"switch" | b"typedef" | b"union" | b"unsigned" | b"volatile"
+        b"auto" | b"case" | b"const" | b"default" | b"double" | b"enum" | b"float" | b"goto"
+        | b"inline" | b"long" | b"register" | b"restrict" | b"short" | b"signed" | b"sizeof"
+        | b"static" | b"switch" | b"typedef" | b"union" | b"unsigned" | b"volatile"
         | b"_Alignas" | b"_Alignof" | b"_Atomic" | b"_Bool" | b"_Complex" | b"_Generic"
         | b"_Imaginary" | b"_Noreturn" | b"_Static_assert" | b"_Thread_local" => KwOther,
         _ => return None,

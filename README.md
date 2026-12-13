@@ -6,18 +6,33 @@
 
 A small, fast C compiler for x86-64 Linux, written in Rust with no dependencies.
 
-kqcc turns C source straight into a runnable program. It writes the machine
-code and the executable file itself, so no assembler and no linker run. The aim
+kqcc preprocesses C and writes x86-64 machine code itself, without an
+assembler. Self-contained programs need no linker. For external calls it
+writes an ELF object and uses the system linker through gcc. The aim
 is to compile as fast as possible; making the compiled program fast is left to
 gcc and clang.
 
 > [!NOTE]
 > **kqcc is at an early stage.** It compiles integer and pointer code, including
-> programs that use arrays, structs, strings and globals. There is no `#include`
-> or standard library yet, so a program reports its result through its exit
-> status. The [roadmap](#roadmap) shows what comes next.
+> programs that use arrays, structs, strings and globals. You can now include
+> the system's `<stdio.h>` and print output, but only declarations using
+> supported types are available. The [roadmap](#roadmap) shows what comes next.
 
-## Example
+## Examples
+
+```console
+$ cat hello.c
+#include <stdio.h>
+#define GREETING "Hello, world!"
+
+int main(void) {
+    puts(GREETING);
+    return 0;
+}
+$ kqcc hello.c -o hello
+$ ./hello
+Hello, world!
+```
 
 ```console
 $ cat primes.c
@@ -49,22 +64,22 @@ broken.c:3:16: error: use of undeclared variable 'y'
       |                ^
 ```
 
-The output contains nothing but the program. `int main(void) { return 42; }`
+For a self-contained program, `int main(void) { return 42; }`
 becomes a 203-byte file: 176 bytes of ELF headers and these 27 bytes of code.
 
 ```asm
-xor   %ebp,%ebp       ; program entry: mark the outermost stack frame
-call  main
-mov   %eax,%edi       ; main's return value becomes the exit status
-mov   $231,%eax       ; exit_group
-syscall
-
 main:
 push  %rbp
 mov   %rsp,%rbp
 mov   $42,%eax
 leave
 ret
+
+xor   %ebp,%ebp       ; program entry: mark the outermost stack frame
+call  main
+mov   %eax,%edi       ; main's return value becomes the exit status
+mov   $231,%eax       ; exit_group
+syscall
 ```
 
 ## What works today
@@ -92,7 +107,19 @@ ret
 - **Integer constants** in decimal, hexadecimal (`0x2A`) and octal (`052`), up
   to 2147483647.
 - `//` and `/* */` comments.
-- Statically linked ELF executables, written directly.
+- **Preprocessing:** quoted and angle-bracket includes, `#pragma once`,
+  `#define`, `#undef`, object-like, function-like and variadic macros,
+  `#` and `##`, conditional groups, `defined`, `#error`, `#line`, line
+  continuations, `__FILE__`, `__LINE__`, `__DATE__` and `__TIME__`.
+- **External declarations and calls:** `extern` objects and functions,
+  including calls to variadic prototypes with integer and pointer arguments.
+  Defining variadic functions is not supported yet.
+- **System headers:** kqcc reads the installed headers and imports external
+  declarations it can represent. This includes `puts`, `printf`, `putchar`,
+  `fputs`, `fprintf` and opaque `FILE` pointers on glibc. Declarations needing
+  unsupported types are unavailable. This is not general libc support.
+- **Output:** direct static executables, relocatable ELF objects, or executables
+  linked against the system C library.
 
 Other differences from C11:
 
@@ -105,7 +132,9 @@ Other differences from C11:
 
 - x86-64 Linux. kqcc itself and the programs it produces run nowhere else.
 - [Rust](https://www.rust-lang.org/tools/install) 1.85 or newer, to build it.
-- gcc, GNU `timeout` and `sh`, only to run the test suite.
+- gcc and glibc development headers for system includes and linking. Neither
+  is needed for self-contained programs without system includes.
+- The tests also need GNU `timeout` and `sh`.
 
 ## Build
 
@@ -125,14 +154,30 @@ cargo install --path .
 ## Usage
 
 ```
-kqcc <file.c> [-o <output>]
+kqcc [options] <file.c>
 
-  -o <output>    write the executable to <output> (default: a.out)
+  -o <output>    write to <output> (default: a.out, <file>.o or stdout)
+  -E             preprocess only
+  -c             write a relocatable ELF object without linking
+  -I <dir>       search <dir> before system headers
+  -D <name>[=value]  define a macro (default value: 1)
+  -U <name>      undefine a macro
   -h, --help     show this help
   -V, --version  show the version
 ```
 
-kqcc takes one source file and writes one executable. Its exit status is 0 on
+Quoted includes search the including file's directory first. Both forms then
+search `-I` directories in order, followed by the installed headers. `-E`
+prints expanded tokens, including full system declarations, without line
+markers. `-c` does not require `main`. Link objects with `gcc -no-pie`:
+
+```sh
+kqcc -Iinclude -DDEBUG=1 -c helper.c
+kqcc -c main.c
+gcc -no-pie main.o helper.o -o program
+```
+
+kqcc processes one source file at a time. Its exit status is 0 on
 success, 1 when the source has an error or a file cannot be read or written,
 and 2 when the command line is wrong.
 
@@ -143,12 +188,14 @@ replaced only after the new one has been written successfully.
 
 | Stage | File | What it does |
 |-------|------|--------------|
+| Preprocessor | [`src/preprocess.rs`](src/preprocess.rs), [`src/preprocess/`](src/preprocess/) | Reads headers, expands macros and maps errors back to the original files. |
 | Lexer | [`src/lexer.rs`](src/lexer.rs) | Splits the source into tokens on demand. A token is a position and a length, so lexing allocates nothing. |
 | Parser | [`src/parser.rs`](src/parser.rs), [`src/parser/`](src/parser/) | Recursive descent. Checks names, declarations, conversions and constant expressions as it goes. |
 | Types | [`src/types.rs`](src/types.rs) | Tracks object sizes, alignment, array bounds and struct members. |
 | Syntax tree | [`src/ast.rs`](src/ast.rs) | The tree of one function, as flat arrays that are reused for the next function. |
 | Code generator | [`src/codegen.rs`](src/codegen.rs) | Emits x86-64 machine code from the tree, plus the few instructions that call `main` and exit. |
 | ELF writer | [`src/elf.rs`](src/elf.rs) | Lays out executable code and, when needed, a separate writable data segment with zero-filled storage. |
+| Object writer | [`src/object.rs`](src/object.rs) | Emits ELF sections, symbols and relocations for the system linker. |
 | Diagnostics | [`src/diag.rs`](src/diag.rs) | Turns a byte offset into `file:line:col`, the source line and a caret. |
 
 There is no intermediate representation and no optimiser. A function is
@@ -178,7 +225,7 @@ programs and check things the test suite cannot see.
 - [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
       loops, function calls.
 - [x] **3. Data.** Pointers, arrays, structs, strings, globals.
-- [ ] **4. Preprocessor.** `#include`, `#define` and the rest, up to a hello
+- [x] **4. Preprocessor.** `#include`, `#define` and the rest, up to a hello
       world through the system's `<stdio.h>`. Until kqcc has its own linker,
       this step writes object files and hands them to the system linker.
 - [ ] **5. The rest of C11.** The other integer types, unions, bitfields,

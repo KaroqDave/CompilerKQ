@@ -6,6 +6,8 @@
 //! without knowing the type. Binary operators use `rcx` for the right operand;
 //! when both need computing, one waits on the stack meanwhile.
 
+use std::ops::Range;
+
 use crate::ast::{
     Ast, BinaryOp, Data, DataRef, Expr, ExprId, FuncId, Function, REGISTER_ARGS, Slot, Stmt,
     StmtId, UnaryOp, Width,
@@ -31,11 +33,8 @@ const ARG_REGS: [Reg; REGISTER_ARGS as usize] =
 
 pub struct Codegen {
     asm: Asm,
-    entry: usize,
-    /// Where the startup code calls `main`.
-    main_call: usize,
-    /// Offset of each function defined so far, by id.
-    funcs: Vec<Option<usize>>,
+    /// Byte range of each function defined so far, by id.
+    funcs: Vec<Option<Range<usize>>>,
     /// Calls to fill in at the end: where the displacement is, and the callee.
     calls: Vec<(usize, FuncId)>,
     /// Set when some jump or call cannot reach its target.
@@ -62,20 +61,8 @@ struct Loop {
 
 impl Codegen {
     pub fn new() -> Self {
-        let mut asm = Asm::default();
-
-        // The kernel jumps here. Call main and exit with its return value.
-        let entry = asm.code.len();
-        asm.xor(Reg::Rbp, Reg::Rbp); // marks the outermost stack frame, as the ABI asks
-        let main_call = asm.call();
-        asm.mov(Reg::Rdi, Reg::Rax);
-        asm.mov_imm(Reg::Rax, SYS_EXIT_GROUP);
-        asm.syscall();
-
         Codegen {
-            asm,
-            entry,
-            main_call,
+            asm: Asm::default(),
             funcs: Vec::new(),
             calls: Vec::new(),
             too_large: false,
@@ -91,7 +78,7 @@ impl Codegen {
         if self.funcs.len() <= index {
             self.funcs.resize(index + 1, None);
         }
-        self.funcs[index] = Some(self.asm.code.len());
+        let start = self.asm.code.len();
 
         self.asm.push(Reg::Rbp);
         self.asm.mov_rbp_rsp();
@@ -121,6 +108,7 @@ impl Codegen {
             self.asm.ret();
         }
 
+        self.funcs[index] = Some(start..self.asm.code.len());
         for (at, label) in std::mem::take(&mut self.jumps) {
             let target = self.labels[label.0 as usize].expect("every label is placed");
             self.patch(at, target);
@@ -131,22 +119,58 @@ impl Codegen {
 
     /// Call after the last function. `main` must have been generated.
     pub fn finish(mut self, main: FuncId, data: Data) -> Result<Image, Error> {
-        self.calls.push((self.main_call, main));
+        // Only a standalone executable needs its own entry point. The kernel
+        // starts us with an aligned stack and no outer stack frame.
+        let entry = self.asm.code.len();
+        self.asm.xor(Reg::Rbp, Reg::Rbp);
+        let main_call = self.asm.call();
+        self.asm.mov(Reg::Rdi, Reg::Rax);
+        self.asm.mov_imm(Reg::Rax, SYS_EXIT_GROUP);
+        self.asm.syscall();
+
+        self.calls.push((main_call, main));
         for (at, func) in std::mem::take(&mut self.calls) {
-            let target = self.funcs[func.0 as usize].expect("every called function is defined");
-            self.patch(at, target);
+            let target = self.funcs[func.0 as usize]
+                .as_ref()
+                .expect("every called function is defined");
+            self.patch(at, target.start);
         }
+        self.check_size()?;
+        Ok(Image {
+            code: self.asm.code,
+            entry,
+            data,
+            addresses: self.asm.addresses,
+        })
+    }
+
+    /// Keep calls and addresses for the linker, including references to
+    /// definitions in other translation units.
+    pub fn object(
+        self,
+        data: Data,
+        names: &[&str],
+        globals: &[(&str, DataRef, u32)],
+    ) -> Result<Vec<u8>, Error> {
+        self.check_size()?;
+        crate::object::relocatable(
+            self.asm.code,
+            &self.funcs,
+            &self.calls,
+            &self.asm.addresses,
+            data,
+            names,
+            globals,
+        )
+    }
+
+    fn check_size(&self) -> Result<(), Error> {
         if self.too_large {
             return Err(Error::global(
                 "program is too large: more than 2 GiB of code",
             ));
         }
-        Ok(Image {
-            code: self.asm.code,
-            entry: self.entry,
-            data,
-            addresses: self.asm.addresses,
-        })
+        Ok(())
     }
 
     /// Fills in the 4-byte displacement at `at` so that it reaches `target`.
@@ -357,7 +381,17 @@ impl Codegen {
                     self.asm.narrow_eax();
                 }
             }
-            Expr::Call(func, args) => self.call(ast, func, ast.expr_list(args)),
+            Expr::Call(func, args, width, variadic) => {
+                self.call(ast, func, ast.expr_list(args), variadic);
+                // The ABI leaves bits above the return type unspecified.
+                // Conditions test all of rax, even for an int.
+                match width {
+                    Width::Char => self.asm.narrow_eax(),
+                    Width::Int => self.asm.mov(Reg::Rax, Reg::Rax),
+                    Width::Pointer => {}
+                    Width::Block(_) => unreachable!("aggregate returns are not supported"),
+                }
+            }
             Expr::Comma(left, right) => {
                 self.expr(ast, left);
                 self.expr(ast, right);
@@ -555,7 +589,7 @@ impl Codegen {
         }
     }
 
-    fn call(&mut self, ast: &Ast, func: FuncId, args: &[ExprId]) {
+    fn call(&mut self, ast: &Ast, func: FuncId, args: &[ExprId], variadic: bool) {
         let (in_regs, on_stack) = args.split_at(args.len().min(ARG_REGS.len()));
 
         // The ABI wants rsp to be a multiple of 16 at the call. It is one
@@ -595,6 +629,11 @@ impl Codegen {
             }
         }
 
+        if variadic {
+            // SysV passes the number of vector argument registers in al.
+            // None of the types we support use them.
+            self.asm.xor(Reg::Rax, Reg::Rax);
+        }
         let at = self.asm.call();
         self.calls.push((at, func));
 

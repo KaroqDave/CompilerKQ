@@ -37,6 +37,10 @@ TOKENS = [
     b"&&", b"||", b"&", b"|", b"^", b"+=",
     b"0", b"42", b"0x", b"09", b"1uLl", b"2147483647", b"2147483648", b"18446744073709551616",
     b"int x;", b"int x = 1;", b"x = ",
+    b"#define F(x) x", b"#define", b"#undef", b"#include", b'"absent.h"', b"<stdio.h>",
+    b"#if", b"#ifdef", b"#ifndef", b"#elif", b"#else", b"#endif", b"defined", b"#error",
+    b"#line", b"#pragma once", b"_Pragma", b"##", b"__VA_ARGS__", b"__LINE__", b"__FILE__",
+    b"\\\n", b"...", b"extern", b"%:", b"F(", b"#define A B\n#define B A\n",
     b"/*", b"*/", b"//", b"\n", b" ", b"#", b'"', b"'", b"\xff", b"\x00",
 ]  # fmt: skip
 
