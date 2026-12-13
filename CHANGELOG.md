@@ -30,6 +30,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Report a command-line error for non-UTF-8 arguments instead of panicking.
+
 - Decode escapes in `#line` filenames before expanding `__FILE__`.
 
 - Discard storage and symbol references from unevaluated `sizeof` operands

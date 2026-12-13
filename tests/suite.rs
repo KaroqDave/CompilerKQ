@@ -504,6 +504,18 @@ fn protect_included_headers_from_output_and_cache_writes() {
 }
 
 #[test]
+fn non_utf8_arguments_report_a_command_line_error() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("argument-encoding");
+    fs::create_dir_all(&dir).unwrap();
+    let input = dir.join(std::ffi::OsStr::from_bytes(b"input-\xff.c"));
+    fs::write(&input, "int main(void) {return 1;}").unwrap();
+    let result = run(Command::new(KQCC).current_dir(&dir).arg(input));
+    assert_eq!(result.status.code(), Some(2));
+    assert!(text(&result.stderr).contains("valid UTF-8"));
+}
+
+#[test]
 fn output_cannot_replace_source() {
     let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let src = tmp.join("collision.c");

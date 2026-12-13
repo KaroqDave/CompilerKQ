@@ -257,6 +257,7 @@ arbitrary shared libraries, weak definitions, TLS and constructor sections
 are unsupported. For these, compile with `-c` and use a system linker such
 as `gcc -no-pie main.o helper.o -o program`.
 
+Command-line arguments, including file paths, must be valid UTF-8.
 The exit status is 0 on success, 1 for compilation, linking or file errors,
 and 2 when the command line is wrong.
 
