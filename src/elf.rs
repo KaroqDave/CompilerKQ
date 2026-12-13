@@ -1,4 +1,4 @@
-//! Writes a statically linked ELF executable for x86-64 Linux.
+//! Writes static and dynamically linked ELF executables for x86-64 Linux.
 //!
 //! Headers and code share a read-and-execute segment. If the program has
 //! static data, a second segment maps it writable on separate pages. There
@@ -9,8 +9,8 @@ use crate::codegen::Image;
 use crate::diag::Error;
 
 /// Address the file is mapped at. The usual base for non-PIE x86-64 programs.
-const BASE_ADDR: u64 = 0x40_0000;
-const PAGE_SIZE: u64 = 0x1000;
+pub const BASE_ADDR: u64 = 0x40_0000;
+pub const PAGE_SIZE: u64 = 0x1000;
 
 const EHDR_SIZE: u16 = 64;
 const PHDR_SIZE: u16 = 56;
@@ -50,25 +50,7 @@ pub fn executable(image: Image, symbols: &[DataRef]) -> Result<Vec<u8>, Error> {
     };
     let mut out = Vec::with_capacity((data_offset + initialized) as usize);
 
-    // ELF header
-    out.extend(b"\x7FELF");
-    out.extend([2, 1, 1, 0]); // 64-bit, little-endian, ELF version 1, System V ABI
-    out.extend([0; 8]);
-    out.extend(ET_EXEC.to_le_bytes());
-    out.extend(EM_X86_64.to_le_bytes());
-    out.extend(1u32.to_le_bytes()); // e_version
-    out.extend((BASE_ADDR + code_offset + entry as u64).to_le_bytes()); // e_entry
-    out.extend(u64::from(EHDR_SIZE).to_le_bytes()); // e_phoff
-    out.extend(0u64.to_le_bytes()); // e_shoff
-    out.extend(0u32.to_le_bytes()); // e_flags
-    out.extend(EHDR_SIZE.to_le_bytes());
-    out.extend(PHDR_SIZE.to_le_bytes());
-    out.extend(phdr_count.to_le_bytes());
-    out.extend(0u16.to_le_bytes()); // e_shentsize
-    out.extend(0u16.to_le_bytes()); // e_shnum
-    out.extend(0u16.to_le_bytes()); // e_shstrndx
-    debug_assert_eq!(out.len(), usize::from(EHDR_SIZE));
-
+    header(&mut out, BASE_ADDR + code_offset + entry as u64, phdr_count);
     program_header(
         &mut out,
         PT_LOAD,
@@ -131,6 +113,27 @@ pub fn executable(image: Image, symbols: &[DataRef]) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
+fn header(out: &mut Vec<u8>, entry: u64, phdr_count: u16) {
+    // ELF header
+    out.extend(b"\x7FELF");
+    out.extend([2, 1, 1, 0]); // 64-bit, little-endian, ELF version 1, System V ABI
+    out.extend([0; 8]);
+    out.extend(ET_EXEC.to_le_bytes());
+    out.extend(EM_X86_64.to_le_bytes());
+    out.extend(1u32.to_le_bytes()); // e_version
+    out.extend(entry.to_le_bytes()); // e_entry
+    out.extend(u64::from(EHDR_SIZE).to_le_bytes()); // e_phoff
+    out.extend(0u64.to_le_bytes()); // e_shoff
+    out.extend(0u32.to_le_bytes()); // e_flags
+    out.extend(EHDR_SIZE.to_le_bytes());
+    out.extend(PHDR_SIZE.to_le_bytes());
+    out.extend(phdr_count.to_le_bytes());
+    out.extend(0u16.to_le_bytes()); // e_shentsize
+    out.extend(0u16.to_le_bytes()); // e_shnum
+    out.extend(0u16.to_le_bytes()); // e_shstrndx
+    debug_assert_eq!(out.len(), usize::from(EHDR_SIZE));
+}
+
 fn program_header(
     out: &mut Vec<u8>,
     kind: u32,
@@ -140,7 +143,7 @@ fn program_header(
     memory_size: u64,
     align: u64,
 ) {
-    let addr = if kind == PT_LOAD {
+    let addr = if kind != PT_GNU_STACK {
         BASE_ADDR + offset
     } else {
         0
@@ -153,4 +156,75 @@ fn program_header(
     out.extend(file_size.to_le_bytes()); // p_filesz
     out.extend(memory_size.to_le_bytes()); // p_memsz
     out.extend(align.to_le_bytes());
+}
+
+/// Linked objects may require page alignment. The first page also leaves
+/// space for the interpreter name and program headers in hosted executables.
+pub const CODE_ADDR: u64 = BASE_ADDR + PAGE_SIZE;
+const INTERPRETER: &[u8] = b"/lib64/ld-linux-x86-64.so.2\0";
+
+pub fn linked(
+    code: &[u8],
+    data: &[u8],
+    bss: usize,
+    entry: u64,
+    dynamic: Option<std::ops::Range<usize>>,
+) -> Vec<u8> {
+    const PT_DYNAMIC: u32 = 2;
+    const PT_INTERP: u32 = 3;
+    const PT_PHDR: u32 = 6;
+    let code_end = PAGE_SIZE + code.len() as u64;
+    let offset = code_end.next_multiple_of(PAGE_SIZE);
+    let len = data.len() as u64;
+    let writable = len != 0 || bss != 0;
+    let count = 2 + u16::from(writable) + if dynamic.is_some() { 3 } else { 0 };
+    let mut out = Vec::with_capacity((offset + len) as usize);
+    header(&mut out, entry, count);
+    if dynamic.is_some() {
+        let size = u64::from(count * PHDR_SIZE);
+        let start = u64::from(EHDR_SIZE);
+        program_header(&mut out, PT_PHDR, PF_R, start, size, size, 8);
+        let n = INTERPRETER.len() as u64;
+        program_header(&mut out, PT_INTERP, PF_R, start + size, n, n, 1);
+    }
+    program_header(
+        &mut out,
+        PT_LOAD,
+        PF_R | PF_X,
+        0,
+        code_end,
+        code_end,
+        PAGE_SIZE,
+    );
+    if writable {
+        let mem = if bss == 0 {
+            len
+        } else {
+            len.next_multiple_of(PAGE_SIZE) + bss as u64
+        };
+        program_header(&mut out, PT_LOAD, PF_R | PF_W, offset, len, mem, PAGE_SIZE);
+    }
+    if let Some(range) = &dynamic {
+        let size = range.len() as u64;
+        program_header(
+            &mut out,
+            PT_DYNAMIC,
+            PF_R | PF_W,
+            offset + range.start as u64,
+            size,
+            size,
+            8,
+        );
+    }
+    program_header(&mut out, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 16);
+    if dynamic.is_some() {
+        out.extend(INTERPRETER);
+    }
+    out.resize(PAGE_SIZE as usize, 0);
+    out.extend(code);
+    if writable {
+        out.resize(offset as usize, 0);
+        out.extend(data);
+    }
+    out
 }

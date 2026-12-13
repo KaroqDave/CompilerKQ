@@ -155,12 +155,12 @@ struct Group {
 
 struct Preprocessor<'a> {
     options: &'a Options,
+    warnings: &'a mut Vec<String>,
     raw: bool,
     output: Output,
     macros: Macros,
     once: HashSet<PathBuf>,
     headers: headers::Declarations,
-    compiler_include: Option<PathBuf>,
     date: String,
     time: String,
 }
@@ -225,16 +225,22 @@ pub fn needed(src: &[u8], options: &Options) -> bool {
         })
 }
 
-pub fn run(path: &str, src: &[u8], options: &Options, raw: bool) -> Result<Output, String> {
+pub fn run(
+    path: &str,
+    src: &[u8],
+    options: &Options,
+    raw: bool,
+    warnings: &mut Vec<String>,
+) -> Result<Output, String> {
     let (date, time) = timestamp();
     let mut pp = Preprocessor {
         options,
+        warnings,
         raw,
         output: Output::default(),
         macros: Macros::default(),
         once: HashSet::new(),
         headers: headers::Declarations::default(),
-        compiler_include: None,
         date,
         time,
     };
@@ -527,11 +533,11 @@ impl Preprocessor<'_> {
                     self.file(&target, Rc::from(included), installed, depth + 1)?;
                 }
                 "error" => return Err(Failure::at(loc, format!("#error {}", spell(args)))),
-                "warning" => eprintln!(
+                "warning" => self.warnings.push(format!(
                     "{filename}:{}: warning: {}",
                     i64::from(loc.line) + delta,
                     spell(args)
-                ),
+                )),
                 "pragma" => self.pragma(&spell(args), loc)?,
                 "line" => {
                     let args = self.macros.expand(args.to_vec(), &builtins)?;
@@ -674,17 +680,10 @@ impl Preprocessor<'_> {
                 return Some((candidate, false));
             }
         }
-        // GCC supplies compiler headers such as stdarg.h and stddef.h. Ask
-        // only for their installation directory, never for preprocessed C.
-        let gcc_dir = self.compiler_include.get_or_insert_with(|| {
-            std::process::Command::new("gcc")
-                .arg("-print-file-name=include")
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
-                .unwrap_or_default()
-        });
+        // Locate installed compiler headers once for all translation units.
+        // On standard Linux layouts this works even without gcc on PATH.
+        static COMPILER_INCLUDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        let gcc_dir = COMPILER_INCLUDE.get_or_init(compiler_include);
         for dir in [
             Path::new("/usr/local/include"),
             gcc_dir.as_path(),
@@ -705,6 +704,43 @@ impl Preprocessor<'_> {
         }
         None
     }
+}
+
+fn compiler_include() -> PathBuf {
+    let targets = [
+        "x86_64-linux-gnu",
+        "x86_64-pc-linux-gnu",
+        "x86_64-redhat-linux",
+    ];
+    for target in targets {
+        let Ok(versions) = fs::read_dir(Path::new("/usr/lib/gcc").join(target)) else {
+            continue;
+        };
+        let latest = versions
+            .flatten()
+            .filter_map(|entry| {
+                let version = entry
+                    .file_name()
+                    .to_str()?
+                    .split('.')
+                    .next()?
+                    .parse::<u32>()
+                    .ok()?;
+                let dir = entry.path().join("include");
+                dir.join("stddef.h").is_file().then_some((version, dir))
+            })
+            .max();
+        if let Some((_, dir)) = latest {
+            return dir;
+        }
+    }
+    std::process::Command::new("gcc")
+        .arg("-print-file-name=include")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+        .unwrap_or_default()
 }
 
 fn spell(tokens: &[Token]) -> String {

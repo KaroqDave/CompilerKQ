@@ -1122,3 +1122,54 @@ impl Asm {
         at
     }
 }
+
+/// At process entry argc and argv are on the stack. For hosted programs
+/// the loader also passes its finalizer in rdx. Let libc initialize the
+/// process and run exit handlers, including flushing buffered streams.
+pub fn startup(main: u64, libc_start: Option<u64>) -> Vec<u8> {
+    let mut asm = Asm::default();
+    asm.xor(Reg::Rbp, Reg::Rbp);
+    if let Some(start) = libc_start {
+        asm.mov64(Reg::R9, Reg::Rdx);
+        asm.pop(Reg::Rsi);
+        asm.mov64(Reg::Rdx, Reg::Rsp);
+        asm.push(Reg::Rsi);
+        asm.xor(Reg::Rcx, Reg::Rcx);
+        asm.xor(Reg::R8, Reg::R8);
+        asm.push(Reg::Rax);
+        asm.push(Reg::Rsp);
+        asm.mov_bits(Reg::Rdi, main);
+        asm.mov_bits(Reg::Rax, start);
+        asm.call_reg(Reg::Rax);
+    } else {
+        asm.pop(Reg::Rdi);
+        asm.mov64(Reg::Rsi, Reg::Rsp);
+        asm.push(Reg::Rdi);
+        asm.mov_bits(Reg::Rax, main);
+        asm.call_reg(Reg::Rax);
+        asm.mov(Reg::Rdi, Reg::Rax);
+        asm.mov_imm(Reg::Rax, SYS_EXIT_GROUP);
+        asm.syscall();
+    }
+    asm.code
+}
+
+impl Asm {
+    fn jump_via_slot(&mut self) {
+        self.code.extend([0xff, 0x25]);
+        self.displacement();
+    }
+}
+
+/// The linker fills the final disp32 once the writable segment is placed.
+pub fn import_stub(atexit: bool) -> Vec<u8> {
+    let mut asm = Asm::default();
+    if atexit {
+        // glibc provides atexit in libc_nonshared.a as this wrapper around
+        // __cxa_atexit(callback, NULL, NULL).
+        asm.xor(Reg::Rsi, Reg::Rsi);
+        asm.xor(Reg::Rdx, Reg::Rdx);
+    }
+    asm.jump_via_slot();
+    asm.code
+}

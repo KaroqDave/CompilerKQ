@@ -5,6 +5,7 @@ mod codegen;
 mod diag;
 mod elf;
 mod lexer;
+mod linker;
 mod object;
 mod parser;
 mod preprocess;
@@ -14,7 +15,8 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use codegen::Codegen;
@@ -22,12 +24,14 @@ use diag::Error;
 use parser::{Parser, TranslationUnit};
 
 const USAGE: &str = "\
-usage: kqcc [options] <file.c>
+usage: kqcc [options] <file.c|file.o> ...
 
 options:
   -o <output>    write to <output> (default: a.out, <file>.o or stdout)
   -E             preprocess only
   -c             write a relocatable ELF object without linking
+  -j <jobs>      maximum concurrent compilations (default: available CPUs)
+  -lm            link the system math library
   -I <dir>       search <dir> before system headers
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
@@ -48,7 +52,9 @@ enum Mode {
 }
 
 struct Options {
-    input: String,
+    inputs: Vec<String>,
+    jobs: usize,
+    math: bool,
     output: Option<PathBuf>,
     mode: Mode,
     pp: preprocess::Options,
@@ -56,7 +62,7 @@ struct Options {
 
 enum Product {
     Output(Vec<u8>),
-    Link(Vec<u8>),
+    Object(Vec<u8>),
 }
 
 fn main() -> ExitCode {
@@ -77,36 +83,62 @@ fn main() -> ExitCode {
         }
     };
 
-    let src = match fs::read(&opts.input) {
-        Ok(src) => src,
-        Err(e) => {
-            eprintln!("kqcc: error: cannot read '{}': {e}", opts.input);
-            return ExitCode::FAILURE;
-        }
-    };
-    if src.len() >= u32::MAX as usize {
-        eprintln!("kqcc: error: '{}' is too large (4 GiB or more)", opts.input);
-        return ExitCode::FAILURE;
-    }
-
-    let product = match compile_on_big_stack(&src, &opts) {
-        Ok(product) => product,
-        Err(message) => {
-            eprint!("{message}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let result = match (&opts.output, product) {
-        (None, Product::Output(bytes)) => io::stdout().lock().write_all(&bytes),
-        (Some(path), product) => write_output(&opts.input, path, product, opts.mode),
-        (None, Product::Link(_)) => unreachable!("linking requires an output path"),
-    };
-    if let Err(e) = result {
-        let path = opts.output.as_deref().unwrap_or(Path::new("stdout"));
-        eprintln!("kqcc: error: cannot write '{}': {e}", path.display());
+    if let Err(message) = build(&opts) {
+        eprintln!("{}", message.trim_end());
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+fn build(opts: &Options) -> Result<(), String> {
+    let products = compile_all(opts)?;
+    let write = |path: &Path, bytes: &[u8]| {
+        write_output(&opts.inputs, path, bytes, opts.mode)
+            .map_err(|e| format!("kqcc: error: cannot write '{}': {e}", path.display()))
+    };
+    if opts.mode == Mode::Executable {
+        let path = opts.output.as_deref().unwrap_or(Path::new("a.out"));
+        if let [Product::Output(bytes)] = products.as_slice() {
+            return write(path, bytes);
+        }
+        let objects = opts
+            .inputs
+            .iter()
+            .zip(&products)
+            .map(|(name, product)| (name.as_str(), product.bytes()));
+        let bytes = linker::link(objects, opts.math)
+            .map_err(|e| format!("kqcc: error: link failed: {e}"))?;
+        return write(path, &bytes);
+    }
+    for (input, product) in opts.inputs.iter().zip(&products) {
+        let bytes = product.bytes();
+        if let Some(output) = &opts.output {
+            write(output, bytes)?;
+        } else if opts.mode == Mode::Object {
+            write(&object_path(input)?, bytes)?;
+        } else {
+            io::stdout()
+                .lock()
+                .write_all(bytes)
+                .map_err(|e| format!("kqcc: error: cannot write stdout: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+impl Product {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Object(bytes) | Self::Output(bytes) => bytes,
+        }
+    }
+}
+
+fn object_path(input: &str) -> Result<PathBuf, String> {
+    let name = Path::new(input)
+        .file_name()
+        .ok_or("invalid input filename")?;
+    Ok(Path::new(name).with_extension("o"))
 }
 
 fn compile(src: &[u8], object: bool) -> Result<Product, Error> {
@@ -127,45 +159,82 @@ fn compile(src: &[u8], object: bool) -> Result<Product, Error> {
             names,
             globals,
             data,
-        } => {
-            let bytes = codegen.object(data, &names, &globals)?;
-            Ok(if object {
-                Product::Output(bytes)
-            } else {
-                Product::Link(bytes)
-            })
-        }
+        } => codegen.object(data, &names, &globals).map(Product::Object),
     }
 }
 
-fn process(src: &[u8], opts: &Options) -> Result<Product, String> {
-    let raw = opts.mode == Mode::Preprocess;
-    let object = opts.mode == Mode::Object;
-    if !raw && !preprocess::needed(src, &opts.pp) {
-        return compile(src, object).map_err(|e| e.render(&opts.input, src));
+fn process(input: &str, opts: &Options, warnings: &mut Vec<String>) -> Result<Product, String> {
+    let src = fs::read(input).map_err(|e| format!("kqcc: error: cannot read '{input}': {e}"))?;
+    if src.len() >= u32::MAX as usize {
+        return Err(format!(
+            "kqcc: error: '{input}' is too large (4 GiB or more)"
+        ));
     }
-    let output = preprocess::run(&opts.input, src, &opts.pp, raw)?;
+    if input.ends_with(".o") {
+        return Ok(Product::Object(src));
+    }
+    let raw = opts.mode == Mode::Preprocess;
+    let object = opts.mode == Mode::Object || opts.inputs.len() > 1;
+    if !raw && !preprocess::needed(&src, &opts.pp) {
+        return compile(&src, object).map_err(|e| e.render(input, &src));
+    }
+    let output = preprocess::run(input, &src, &opts.pp, raw, warnings)?;
     if raw {
         return Ok(Product::Output(output.bytes));
     }
     compile(&output.bytes, object).map_err(|e| output.render(&e))
 }
 
-fn compile_on_big_stack(src: &[u8], opts: &Options) -> Result<Product, String> {
+fn compile_all(opts: &Options) -> Result<Vec<Product>, String> {
+    let count = opts.inputs.len();
+    let next = AtomicUsize::new(0);
     thread::scope(|scope| {
-        let worker = thread::Builder::new()
-            .stack_size(COMPILE_STACK_SIZE)
-            .spawn_scoped(scope, || process(src, opts))
-            .map_err(|e| format!("kqcc: error: cannot start the compiler thread: {e}\n"))?;
-        // A panic in the compiler is a bug; let it surface as one.
-        worker
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        let mut workers = Vec::new();
+        for _ in 0..opts.jobs.min(count) {
+            let worker = thread::Builder::new()
+                .stack_size(COMPILE_STACK_SIZE)
+                .spawn_scoped(scope, || {
+                    let mut done = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(input) = opts.inputs.get(i) else {
+                            break;
+                        };
+                        let mut warnings = Vec::new();
+                        let result = process(input, opts, &mut warnings);
+                        done.push((i, warnings, result));
+                    }
+                    done
+                })
+                .map_err(|e| format!("kqcc: error: cannot start the compiler thread: {e}"))?;
+            workers.push(worker);
+        }
+        // Both the link order and the first error must be independent of scheduling.
+        let mut results = Vec::with_capacity(count);
+        for worker in workers {
+            results.extend(
+                worker
+                    .join()
+                    .unwrap_or_else(|p| std::panic::resume_unwind(p)),
+            );
+        }
+        results.sort_unstable_by_key(|(i, ..)| *i);
+        results
+            .into_iter()
+            .map(|(_, warnings, result)| {
+                for message in warnings {
+                    eprintln!("{message}");
+                }
+                result
+            })
+            .collect()
     })
 }
 
 fn parse_args(args: Vec<String>) -> Result<Options, String> {
-    let mut input = None;
+    let mut inputs = Vec::new();
+    let mut jobs = None;
+    let mut math = false;
     let mut output = None;
     let mut mode = Mode::Executable;
     let mut pp = preprocess::Options::default();
@@ -181,7 +250,10 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
                 return Err("cannot combine '-c' and '-E'".into());
             }
             mode = next;
-        } else if arg.starts_with("-I")
+        } else if arg == "-lm" {
+            math = true;
+        } else if arg.starts_with("-j")
+            || arg.starts_with("-I")
             || arg.starts_with("-D")
             || arg.starts_with("-U")
             || arg.starts_with("-o")
@@ -194,39 +266,70 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
                     .ok_or_else(|| format!("missing argument after '{flag}'"))?
             };
             match flag {
+                "-j" => {
+                    jobs = Some(
+                        value
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|n| *n > 0)
+                            .ok_or("'-j' requires a positive integer")?,
+                    )
+                }
                 "-o" => output = Some(PathBuf::from(value)),
                 "-I" => pp.includes.push(PathBuf::from(value)),
                 _ => pp.definitions.push((flag == "-D", value)),
             }
         } else if arg.starts_with('-') {
             return Err(format!("unknown option '{arg}'"));
-        } else if input.replace(arg).is_some() {
-            return Err("only one input file is supported".to_string());
+        } else {
+            inputs.push(arg);
         }
     }
-    let input = input.ok_or("no input file")?;
-    let output = output.or_else(|| match mode {
-        Mode::Executable => Some(PathBuf::from("a.out")),
-        Mode::Object => Some(PathBuf::from(Path::new(&input).file_name()?).with_extension("o")),
-        Mode::Preprocess => None,
-    });
-    if output.is_none() && mode != Mode::Preprocess {
-        return Err("invalid input filename".into());
+    if inputs.is_empty() {
+        return Err("no input file".into());
     }
+    if mode != Mode::Executable {
+        if math || inputs.iter().any(|s| s.ends_with(".o")) {
+            return Err("object files and '-lm' require linking".into());
+        }
+        if inputs.len() > 1 && output.is_some() {
+            return Err("cannot use '-o' with multiple inputs and '-c' or '-E'".into());
+        }
+    }
+    if mode == Mode::Object && output.is_none() {
+        let mut paths = std::collections::HashSet::new();
+        for input in &inputs {
+            let path = object_path(input)?;
+            if !paths.insert(path.clone()) {
+                return Err(format!("multiple inputs write '{}'", path.display()));
+            }
+        }
+    }
+    let jobs = jobs.unwrap_or_else(|| {
+        if inputs.len() == 1 {
+            1
+        } else {
+            thread::available_parallelism().map_or(1, usize::from)
+        }
+    });
     Ok(Options {
-        input,
+        inputs,
+        jobs,
+        math,
         output,
         mode,
         pp,
     })
 }
 
-fn write_output(input: &str, output: &Path, product: Product, mode: Mode) -> io::Result<()> {
+fn write_output(inputs: &[String], output: &Path, bytes: &[u8], mode: Mode) -> io::Result<()> {
     match fs::metadata(output) {
         Ok(dest) => {
-            let src = fs::metadata(input)?;
-            if (src.dev(), src.ino()) == (dest.dev(), dest.ino()) {
-                return Err(io::Error::other("input and output are the same file"));
+            for input in inputs {
+                let src = fs::metadata(input)?;
+                if (src.dev(), src.ino()) == (dest.dev(), dest.ino()) {
+                    return Err(io::Error::other("input and output are the same file"));
+                }
             }
             if !dest.is_file() {
                 return Err(io::Error::other("output is not a regular file"));
@@ -236,7 +339,7 @@ fn write_output(input: &str, output: &Path, product: Product, mode: Mode) -> io:
         Err(e) => return Err(e),
     }
 
-    // A private sibling directory lets the linker create its output without
+    // A private sibling directory lets us create the output without
     // exposing a partially written executable or replacing the old one.
     let mut attempt = 0;
     let dir = loop {
@@ -252,38 +355,17 @@ fn write_output(input: &str, output: &Path, product: Product, mode: Mode) -> io:
         }
     };
     let temp = dir.join("output");
-    let result = match product {
-        Product::Output(bytes) => fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(if mode == Mode::Executable {
-                0o755
-            } else {
-                0o644
-            })
-            .open(&temp)
-            .and_then(|mut file| file.write_all(&bytes)),
-        Product::Link(bytes) => link(&dir, &bytes),
-    }
-    .and_then(|()| fs::rename(&temp, output));
+    let result = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(if mode == Mode::Executable {
+            0o755
+        } else {
+            0o644
+        })
+        .open(&temp)
+        .and_then(|mut file| file.write_all(bytes))
+        .and_then(|()| fs::rename(&temp, output));
     let _ = fs::remove_dir_all(dir);
     result
-}
-
-fn link(dir: &Path, object: &[u8]) -> io::Result<()> {
-    fs::write(dir.join("input.o"), object)?;
-    // The driver supplies startup objects, libc and the dynamic loader.
-    // No C source or assembly is passed to the system toolchain.
-    let result = Command::new("gcc")
-        .current_dir(dir)
-        .args(["-no-pie", "input.o", "-o", "output"])
-        .output()
-        .map_err(|e| io::Error::other(format!("cannot start gcc for linking: {e}")))?;
-    if !result.status.success() {
-        return Err(io::Error::other(format!(
-            "link failed: {}",
-            String::from_utf8_lossy(&result.stderr).trim_end()
-        )));
-    }
-    Ok(())
 }

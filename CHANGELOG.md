@@ -30,6 +30,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Compile multiple C sources in parallel. Use `-j N` to limit the number
+  of workers and `-c` to write a separate object for each source.
+- Link C sources and x86-64 ELF objects directly in kqcc, including
+  dynamic imports from glibc and the math library with `-lm`.
+
 - Compare compilation times against `gcc -O0`, `clang -O0` and `tcc` with
   `tools/benchmark.py`. Check the resulting programs before reporting times.
 - Build Lua 5.4.8 and SQLite 3.50.4 from unmodified release sources. Use

@@ -10,14 +10,14 @@ found in earlier versions and the tests that cover them.
       loops, function calls.
 - [x] **3. Data.** Pointers, arrays, structs, strings, globals.
 - [x] **4. Preprocessor.** `#include`, `#define` and the rest, up to a hello
-      world through the system's `<stdio.h>`. Until kqcc has its own linker,
-      this step writes object files and hands them to the system linker.
+      world through the system's `<stdio.h>`. This step introduced ELF objects
+      and linking through gcc.
 - [x] **5. The rest of C11.** The other integer types, unions, bitfields,
       floating point, `switch`, `goto`, variadic functions, function pointers,
       initialisers.
 - [x] **6. Real programs.** Lua 5.4.8 and SQLite 3.50.4.
 - [x] **7. Benchmarks** against `gcc -O0`, `clang -O0` and `tcc`.
-- [ ] **8. Built-in linker and parallel compilation.**
+- [x] **8. Built-in linker and parallel compilation.**
 
 Not planned: optimisation, other operating systems or processors, and C++.
 

@@ -277,7 +277,7 @@ impl Asm {
         self.code.extend(slot.to_le_bytes());
     }
 
-    fn call_reg(&mut self, reg: Reg) {
+    pub(super) fn call_reg(&mut self, reg: Reg) {
         self.rex(false, reg, Reg::Rax, false);
         self.code.extend([0xFF, 0xD0 | reg.low()]);
     }

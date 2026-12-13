@@ -1,4 +1,4 @@
-//! Writes x86-64 ELF relocatable objects for the system linker. Section
+//! Writes x86-64 ELF relocatable objects for either linker. Section
 //! symbols cover unnamed data (notably string literals) as well as globals.
 
 use std::ops::Range;
@@ -208,14 +208,21 @@ pub fn relocatable(
     Ok(out)
 }
 
-fn relocation(out: &mut Vec<u8>, at: usize, symbol: u32, kind: u32, addend: i64) {
+pub(crate) fn relocation(out: &mut Vec<u8>, at: usize, symbol: u32, kind: u32, addend: i64) {
     out.extend((at as u64).to_le_bytes());
     out.extend(kind.to_le_bytes()); // low half of r_info
     out.extend(symbol.to_le_bytes());
     out.extend(addend.to_le_bytes());
 }
 
-fn symbol(out: &mut Vec<u8>, name: u32, info: u8, section: u16, value: usize, size: usize) {
+pub(crate) fn symbol(
+    out: &mut Vec<u8>,
+    name: u32,
+    info: u8,
+    section: u16,
+    value: usize,
+    size: usize,
+) {
     out.extend(name.to_le_bytes());
     out.extend([info, 0]); // st_info, default visibility
     out.extend(section.to_le_bytes());

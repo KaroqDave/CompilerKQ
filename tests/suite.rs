@@ -383,17 +383,26 @@ fn check_objects(dir: &Path, code: i32, stdout: &[u8]) {
                 text(&result.stderr)
             );
         }
-        let result = run(Command::new("gcc").current_dir(dir).args([
-            "-no-pie",
-            "library.o",
-            "caller.o",
-            "-o",
-            "linked",
-        ]));
-        assert!(result.status.success(), "{}", text(&result.stderr));
-        let result = run_program(&dir.join("linked"));
-        assert_eq!(result.status.code(), Some(code));
-        assert_eq!(result.stdout, stdout);
+        for linker in ["gcc", KQCC] {
+            let mut command = Command::new(linker);
+            if linker == KQCC {
+                command.env("PATH", "");
+            } else {
+                command.arg("-no-pie");
+            }
+            let result =
+                run(command
+                    .current_dir(dir)
+                    .args(["library.o", "caller.o", "-o", "linked"]));
+            assert!(
+                result.status.success(),
+                "{linker}: {}",
+                text(&result.stderr)
+            );
+            let result = run_program(&dir.join("linked"));
+            assert_eq!(result.status.code(), Some(code));
+            assert_eq!(result.stdout, stdout);
+        }
     }
 }
 
@@ -546,4 +555,189 @@ fn deep_nesting_is_compiled_or_rejected() {
             text(&compile.stderr)
         );
     }
+}
+
+fn driver(dir: &Path, args: &[&str]) -> Output {
+    run(Command::new(KQCC)
+        .env("PATH", "")
+        .current_dir(dir)
+        .args(args))
+}
+
+#[test]
+fn parallel_and_serial_builds_agree() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("parallel");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("a.c"),
+        r#"
+#define PRIVATE 10
+static int n = PRIVATE;
+int table[4];
+int *end = table + 3;
+int read_value(void) {return n + *end;}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("b.c"),
+        r#"
+#ifdef PRIVATE
+#error macro leaked
+#endif
+extern int table[4];
+static int n = VALUE;
+int read_value(void);
+int (*read_ptr)(void) = read_value;
+int main(int argc, char **argv) {
+    if (argc != 1 || argv[argc] || table[3]) return 1;
+    table[3] = n;
+    return read_ptr();
+}
+"#,
+    )
+    .unwrap();
+    for args in [
+        &["-j1", "-DVALUE=32", "a.c", "b.c", "-o", "serial"][..],
+        &["-j", "2", "-DVALUE=32", "a.c", "b.c", "-o", "parallel"],
+        &["-c", "-j2", "-DVALUE=32", "a.c", "b.c"],
+        &["a.o", "b.o", "-o", "objects"],
+        &["a.o", "-DVALUE=32", "b.c", "-o", "mixed"],
+    ] {
+        let out = driver(&dir, args);
+        assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+    }
+    let bytes = fs::read(dir.join("serial")).unwrap();
+    assert_eq!(run_program(&dir.join("serial")).status.code(), Some(42));
+    for name in ["parallel", "objects", "mixed"] {
+        assert_eq!(bytes, fs::read(dir.join(name)).unwrap());
+    }
+    let out = driver(&dir, &["-E", "-j2", "-DVALUE=32", "a.c", "b.c"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let output = text(&out.stdout);
+    assert!(output.find("int table").unwrap() < output.find("int main").unwrap());
+}
+
+#[test]
+fn builtin_linker_with_system_libraries() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dynamic");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("lib.c"),
+        "double sqrt(double); double (*root)(double) = sqrt;",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("main.c"),
+        r#"
+#include <stdio.h>
+extern double (*root)(double);
+int main(int argc, char **argv) {
+    fprintf(stdout, "%s %.1f\n", argv[1], root(81));
+    return argc;
+}
+"#,
+    )
+    .unwrap();
+    let result = driver(&dir, &["-lm", "lib.c", "main.c"]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let out = run(Command::new(dir.join("a.out")).arg("value"));
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.stdout, b"value 9.0\n");
+}
+
+#[test]
+fn multi_file_errors_preserve_inputs_and_output() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("multi-errors");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("a.c"), "int x; int main(void) {return x;}").unwrap();
+    fs::write(dir.join("b.c"), "int x;").unwrap();
+    fs::write(dir.join("c.c"), "int y;").unwrap();
+    fs::write(dir.join("bad.c"), "int z = ;").unwrap();
+    fs::write(dir.join("bad.o"), b"\x7fELF").unwrap();
+    fs::write(dir.join("a.out"), "old").unwrap();
+    for (args, status, message) in [
+        (&["a.c", "b.c"][..], 1, "multiple definition of 'x'"),
+        (&["a.c", "bad.o"], 1, "bad.o"),
+        (&["a.c", "bad.c"], 1, "bad.c:1:"),
+        (&["a.c", "c.c", "-o", "c.c"], 1, "same file"),
+        (&["-j0", "a.c"], 2, "positive integer"),
+        (&["-c", "a.c", "c.c", "-o", "both.o"], 2, "multiple inputs"),
+        (&["-c", "a.c", "./a.c"], 2, "multiple inputs write"),
+    ] {
+        let result = driver(&dir, args);
+        assert_eq!(result.status.code(), Some(status), "{args:?}");
+        assert!(
+            text(&result.stderr).contains(message),
+            "{}",
+            text(&result.stderr)
+        );
+        assert_eq!(fs::read(dir.join("a.out")).unwrap(), b"old");
+        assert_eq!(fs::read(dir.join("c.c")).unwrap(), b"int y;");
+    }
+}
+
+#[test]
+fn rejects_invalid_object_relocations() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("relocations");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("input.c"),
+        "int f(void) {return 1;} int main(void) {return f();}",
+    )
+    .unwrap();
+    assert!(driver(&dir, &["-c", "input.c"]).status.success());
+    let object = fs::read(dir.join("input.o")).unwrap();
+    // In a kqcc object, section 4 is .rela.text. Exercise both halves of
+    // r_info and the section-relative destination, independently.
+    let offset = 64 + 4 * 64 + 24;
+    let at = usize::from_le_bytes(object[offset..offset + 8].try_into().unwrap());
+    for (field, message) in [
+        (0, "outside section"),
+        (8, "unsupported x86-64 relocation"),
+        (12, "invalid relocation symbol"),
+    ] {
+        let mut bad = object.clone();
+        bad[at + field..at + field + 4].fill(0xff);
+        fs::write(dir.join("bad.o"), bad).unwrap();
+        let out = driver(&dir, &["bad.o"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(text(&out.stderr).contains(message), "{}", text(&out.stderr));
+    }
+}
+
+#[test]
+fn ordered_diagnostics_from_workers() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("diagnostics");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("first.c"), "#warning one\nint n;").unwrap();
+    fs::write(dir.join("second.c"), "#warning two\n#error first failure\n").unwrap();
+    fs::write(dir.join("third.c"), "#error later failure\n").unwrap();
+    let out = driver(&dir, &["-j3", "first.c", "second.c", "third.c"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = text(&out.stderr);
+    assert!(err.find("warning: one").unwrap() < err.find("warning: two").unwrap());
+    assert!(err.contains("first failure") && !err.contains("later failure"));
+}
+
+#[test]
+fn rejects_unsupported_object_sections() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("unsupported-sections");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("input.c"),
+        "_Thread_local int n; int main(void) { return n; }",
+    )
+    .unwrap();
+    let result = run(Command::new("gcc")
+        .current_dir(&dir)
+        .args(["-c", "input.c"]));
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let out = driver(&dir, &["input.o"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("unsupported section"),
+        "{}",
+        text(&out.stderr)
+    );
 }

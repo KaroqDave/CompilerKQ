@@ -5,6 +5,7 @@
 """
 
 import argparse
+import itertools
 import subprocess
 import tempfile
 from pathlib import Path
@@ -144,16 +145,26 @@ def main():
         ("lua", lua_sources(args.lua_src.resolve()), check_lua),
         ("sqlite", sqlite_sources(args.sqlite_src.resolve()), check_sqlite),
     ]
-    compilers = {"gcc": ["gcc", "-std=c11", "-O0"], "kqcc": [args.kqcc.resolve()]}
+    kqcc = args.kqcc.resolve()
+
+    def builtin_link(output, objects, *flags):
+        # On modern glibc the dl and pthread entry points are in libc.
+        subprocess.run([kqcc, *objects, "-lm", "-o", output], check=True, timeout=60)
+
     with tempfile.TemporaryDirectory(prefix="kqcc-real-") as directory:
         for name, sources, check in programs:
-            builds = {}
-            for compiler, command in compilers.items():
-                work = Path(directory) / name / compiler
-                work.mkdir(parents=True)
-                for cmd in compile_commands(command, sources, work).values():
-                    subprocess.run(cmd, check=True, timeout=120)
-                builds[work] = link
+            root = Path(directory) / name
+            gcc_dir, kqcc_dir = root / "gcc", root / "kqcc"
+            gcc_dir.mkdir(parents=True)
+            kqcc_dir.mkdir()
+            gcc = ["gcc", "-std=c11", "-O0"]
+            for cmd in compile_commands(gcc, sources, gcc_dir).values():
+                subprocess.run(cmd, check=True, timeout=120)
+            # Compile all of Lua in one invocation. SQLite's shell has its own flags.
+            for flags, group in itertools.groupby(sources, key=lambda source: source[1]):
+                files = [path for path, _ in group]
+                subprocess.run([kqcc, "-c", *flags, *files], cwd=kqcc_dir, check=True, timeout=120)
+            builds = {gcc_dir: link, kqcc_dir: builtin_link}
             print(f"{name} passed\n{check(builds)}")
 
 

@@ -6,9 +6,9 @@
 
 A small, fast C compiler for x86-64 Linux, written in Rust with no dependencies.
 
-kqcc preprocesses C and writes x86-64 machine code itself, without an
-assembler. Self-contained programs need no linker. For external calls it
-writes an ELF object and uses the system linker through gcc. The aim
+kqcc preprocesses C, emits x86-64 machine code and links ELF executables
+itself. It compiles independent source files in parallel. Programs that
+use the system C library run through the glibc dynamic loader. The aim
 is to compile as fast as possible; making the compiled program fast is left to
 gcc and clang.
 
@@ -135,8 +135,11 @@ syscall
   [Build and compare them locally](CONTRIBUTING.md#real-programs).
 - [Compilation benchmarks](#compilation-benchmarks) compare kqcc with
   gcc, clang and tcc on small files, generated C, Lua and SQLite.
-- **Output:** direct static executables, relocatable ELF objects, or executables
-  linked against the system C library.
+- **Parallel compilation** of independent source files with a shared job
+  limit. Each file has its own preprocessor, parser and code generator.
+- **Built-in linker** for x86-64 ELF objects. Combine C sources and object
+  files into a static executable or import functions and data from glibc
+  and, with `-lm`, libm. Use `-c` to keep the relocatable objects.
 
 Other differences from C11:
 
@@ -154,9 +157,12 @@ Other differences from C11:
 
 - x86-64 Linux. kqcc itself and the programs it produces run nowhere else.
 - [Rust](https://www.rust-lang.org/tools/install) 1.85 or newer, to build it.
-- gcc and glibc development headers for system includes and linking. Neither
-  is needed for self-contained programs without system includes.
-- The tests also need GNU `timeout` and `sh`.
+- System includes use the installed glibc and gcc development headers.
+  kqcc looks for compiler headers under `/usr/lib/gcc` and falls back to
+  asking gcc for its include directory. Linking uses no external tools.
+- Dynamic executables use `/lib64/ld-linux-x86-64.so.2` and the installed
+  glibc libraries. Self-contained programs need neither headers nor libc.
+- The tests also need gcc, GNU `timeout` and `sh`.
 
 ## Build
 
@@ -176,11 +182,13 @@ cargo install --path .
 ## Usage
 
 ```
-kqcc [options] <file.c>
+kqcc [options] <file.c|file.o> ...
 
   -o <output>    write to <output> (default: a.out, <file>.o or stdout)
   -E             preprocess only
   -c             write a relocatable ELF object without linking
+  -j <jobs>      maximum concurrent compilations (default: available CPUs)
+  -lm            link the system math library
   -I <dir>       search <dir> before system headers
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
@@ -191,19 +199,31 @@ kqcc [options] <file.c>
 Quoted includes search the including file's directory first. Both forms then
 search `-I` directories in order, followed by the installed headers. `-E`
 prints expanded tokens, including full system declarations, without line
-markers. `-c` does not require `main`. Link objects with `gcc -no-pie`:
+markers. Files are linked in command-line order. Use `-j1` for a serial
+build or set a limit such as `-j4` to compile up to four files at once.
 
 ```sh
-kqcc -Iinclude -DDEBUG=1 -c helper.c
-kqcc -c main.c
-gcc -no-pie main.o helper.o -o program
+kqcc -j4 -Iinclude main.c helper.c -o program
+kqcc -c main.c helper.c
+kqcc main.o helper.o -o program
+kqcc main.c helper.o -lm -o program
 ```
 
-kqcc processes one source file at a time. Its exit status is 0 on
-success, 1 when the source has an error or a file cannot be read or written,
+With `-c`, each source produces a separate object in the current directory.
+Two files with the same output name are an error. With `-E`, results go to
+stdout in input order. In either mode, `-o` requires a single input.
+
+The linker accepts kqcc objects and ordinary x86-64 gcc objects with
+supported sections and relocations. It resolves local and global symbols,
+direct calls, address constants and GOT-relative references. Archives,
+arbitrary shared libraries, weak definitions, TLS and constructor sections
+are unsupported. For these, compile with `-c` and use a system linker such
+as `gcc -no-pie main.o helper.o -o program`.
+
+The exit status is 0 on success, 1 for compilation, linking or file errors,
 and 2 when the command line is wrong.
 
-The input and output must be different files. An existing executable is
+Outputs must be different files from all inputs. An existing executable is
 replaced only after the new one has been written successfully.
 
 ## How it works
@@ -217,7 +237,8 @@ replaced only after the new one has been written successfully.
 | Syntax tree | [`src/ast.rs`](src/ast.rs) | The tree of one function, as flat arrays that are reused for the next function. |
 | Code generator | [`src/codegen.rs`](src/codegen.rs) | Emits x86-64 machine code from the tree, plus the few instructions that call `main` and exit. |
 | ELF writer | [`src/elf.rs`](src/elf.rs) | Lays out executable code and, when needed, a separate writable data segment with zero-filled storage. |
-| Object writer | [`src/object.rs`](src/object.rs) | Emits ELF sections, symbols and relocations for the system linker. |
+| Object writer | [`src/object.rs`](src/object.rs) | Emits ELF sections, symbols and relocations. |
+| Linker | [`src/linker.rs`](src/linker.rs), [`src/linker/`](src/linker/) | Reads ELF objects, resolves references and prepares dynamic imports. |
 | Diagnostics | [`src/diag.rs`](src/diag.rs) | Turns a byte offset into `file:line:col`, the source line and a caret. |
 
 There is no intermediate representation and no optimiser. Most functions are
@@ -278,14 +299,14 @@ gcc and clang used `-std=c11 -O0`. The three reference compilers used
       loops, function calls.
 - [x] **3. Data.** Pointers, arrays, structs, strings, globals.
 - [x] **4. Preprocessor.** `#include`, `#define` and the rest, up to a hello
-      world through the system's `<stdio.h>`. Until kqcc has its own linker,
-      this step writes object files and hands them to the system linker.
+      world through the system's `<stdio.h>`. This step introduced ELF objects
+      and linking through gcc.
 - [x] **5. The rest of C11.** The other integer types, unions, bitfields,
       floating point, `switch`, `goto`, variadic functions, function pointers,
       initialisers.
 - [x] **6. Real programs.** Lua 5.4.8 and SQLite 3.50.4.
 - [x] **7. Benchmarks** against `gcc -O0`, `clang -O0` and `tcc`.
-- [ ] **8. Built-in linker and parallel compilation.**
+- [x] **8. Built-in linker and parallel compilation.**
 
 ### Not planned
 

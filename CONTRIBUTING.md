@@ -64,7 +64,9 @@ so the position is tested too.
 int main(void) { return 42 }
 ```
 
-Keep each test to one behaviour and name the file after it.
+Keep each test to one behaviour and name the file after it. Multi-file
+driver and linker checks belong in `tests/suite.rs`. The mixed-object tests
+link each combination with both kqcc and gcc.
 
 ## Tools beyond the test suite
 
@@ -100,7 +102,10 @@ is useful for timing the compiler.
 
 [`tools/real_programs.py`](tools/real_programs.py) builds the Lua interpreter,
 Lua bytecode compiler, SQLite engine and SQLite shell with both kqcc and
-`gcc -std=c11 -O0`. It links each build with `gcc -no-pie`. The two interpreters
+`gcc -std=c11 -O0`. kqcc compiles the Lua sources in one parallel invocation
+and links its own objects with `-lm`. The reference build uses `gcc -no-pie`.
+Use glibc 2.34 or newer for the dynamic loading and threading functions
+in libc. The two interpreters
 run the same script and read bytecode from both compilers. Both shells read
 each other's databases after inserts, indexing and a rollback. The script
 compares query results and runs `PRAGMA integrity_check`.
