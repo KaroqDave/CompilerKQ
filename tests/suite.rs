@@ -157,6 +157,29 @@ int main(void) { return NUMBER + LOCAL + EXTRA; }
 }
 
 #[test]
+fn expanded_text_and_direct_tokens_produce_the_same_object() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("token_boundaries");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("input.c"),
+        include_str!("run/pp_token_boundaries.c"),
+    )
+    .unwrap();
+    for args in [
+        ["-E", "input.c", "-o", "expanded.c"],
+        ["-c", "input.c", "-o", "direct.o"],
+        ["-c", "expanded.c", "-o", "expanded.o"],
+    ] {
+        let result = driver(&dir, &args);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+    }
+    assert_eq!(
+        fs::read(dir.join("direct.o")).unwrap(),
+        fs::read(dir.join("expanded.o")).unwrap()
+    );
+}
+
+#[test]
 fn objects_interoperate_with_the_system_toolchain() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("objects");
     fs::create_dir_all(&dir).unwrap();

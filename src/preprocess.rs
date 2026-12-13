@@ -6,14 +6,15 @@ mod headers;
 mod macros;
 mod tokens;
 
-use crate::diag::Error;
+use crate::diag::{Error, Loc};
+use crate::lexer::{self, LocatedToken, TokenKind};
 use macros::Macros;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokens::{Lines, is_ident, tokenize};
+use tokens::{Lines, Spelling, is_ident, tokenize};
 
 #[derive(Default)]
 pub struct Options {
@@ -21,22 +22,17 @@ pub struct Options {
     pub definitions: Vec<(bool, String)>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Loc {
-    file: usize,
-    line: u32,
-    column: u32,
-}
-
 #[derive(Clone, Debug)]
 struct Token {
-    text: Rc<str>,
+    kind: TokenKind,
+    text: Spelling,
     space: bool,
     loc: Loc,
 }
 impl Token {
-    fn new(text: impl Into<Rc<str>>, space: bool, loc: Loc) -> Self {
+    fn new(kind: TokenKind, text: impl Into<Spelling>, space: bool, loc: Loc) -> Self {
         Self {
+            kind,
             text: text.into(),
             space,
             loc,
@@ -67,7 +63,7 @@ struct Builtins<'a> {
 
 struct Source {
     name: String,
-    text: Rc<str>,
+    text: Rc<String>,
     // First physical line affected, replacement line number and filename.
     remaps: Vec<(u32, u32, String)>,
 }
@@ -76,31 +72,52 @@ struct Source {
 pub struct Output {
     pub bytes: Vec<u8>,
     files: Vec<Source>,
-    map: Vec<(u32, Loc)>,
+    pub tokens: Vec<LocatedToken>,
 }
 
 impl Output {
-    fn emit(&mut self, tokens: &[Token]) -> Result<(), Failure> {
+    fn emit(&mut self, tokens: &[Token], raw: bool) -> Result<(), Failure> {
+        if !raw {
+            self.tokens.reserve(tokens.len());
+        }
         let mut last = None;
         for token in tokens {
             let loc = token.loc;
-            if self.bytes.len() + token.text.len() + 2 >= u32::MAX as usize {
+            if self.bytes.len() + token.text.as_bytes().len() + 2 >= u32::MAX as usize {
                 return Err(Failure::at(loc, "preprocessed file is too large"));
             }
-            // Never let two replacement tokens re-lex as a different token.
-            if let Some(line) = last {
-                self.bytes.push(if line == loc.line { b' ' } else { b'\n' });
-            }
-            self.map.push((self.bytes.len() as u32, loc));
-            let spelling = match token.text.as_ref() {
-                "<:" => "[",
-                ":>" => "]",
-                "<%" => "{",
-                "%>" => "}",
+            let spelling: &[u8] = match token.text.as_bytes() {
+                b"<:" => b"[",
+                b":>" => b"]",
+                b"<%" => b"{",
+                b"%>" => b"}",
                 text => text,
             };
-            self.bytes.extend_from_slice(spelling.as_bytes());
-            last = Some(loc.line);
+            if raw {
+                // Keep replacement tokens separate when -E output is read back.
+                if let Some(line) = last {
+                    self.bytes.push(if line == loc.line { b' ' } else { b'\n' });
+                }
+                last = Some(loc.line);
+            } else {
+                // The parser borrows spellings from one compact buffer. Token
+                // boundaries and physical positions travel with the tokens.
+                // Keywords remain eligible macro names until expansion ends.
+                let kind = if token.kind == TokenKind::Ident {
+                    lexer::word_kind(spelling)
+                } else {
+                    token.kind
+                };
+                self.tokens.push(LocatedToken {
+                    token: lexer::Token {
+                        kind,
+                        start: self.bytes.len() as u32,
+                        len: spelling.len() as u32,
+                    },
+                    loc,
+                });
+            }
+            self.bytes.extend_from_slice(spelling);
         }
         if last.is_some() {
             self.bytes.push(b'\n');
@@ -109,7 +126,7 @@ impl Output {
     }
 
     fn diagnostic(&self, loc: Loc, msg: &str) -> String {
-        let src = &self.files[loc.file];
+        let src = &self.files[loc.file as usize];
         let (file, line) = src
             .remaps
             .iter()
@@ -134,10 +151,10 @@ impl Output {
 
     pub fn render(&self, error: &Error) -> String {
         if let Some(pos) = error.pos {
-            let i = self.map.partition_point(|&(start, _)| start <= pos);
+            let i = self.tokens.partition_point(|t| t.token.start <= pos);
             if i > 0 {
-                let (start, mut loc) = self.map[i - 1];
-                loc.column = loc.column.saturating_add(pos - start);
+                let LocatedToken { token, mut loc } = self.tokens[i - 1];
+                loc.column = loc.column.saturating_add(pos - token.start);
                 return self.diagnostic(loc, &error.msg);
             }
         }
@@ -153,6 +170,41 @@ struct Group {
     loc: Loc,
 }
 
+// Only commit a guard after seeing the entire file. A second outer
+// branch or any tokens outside the group can matter on the next include.
+enum Guard {
+    Start,
+    Ifndef(String),
+    Defined(String),
+    Closed(String),
+    None,
+}
+
+impl Guard {
+    fn observe(&mut self, line: &[Token], depth: usize) {
+        use Guard::*;
+        let directive = match line {
+            [hash, name, ..] if matches!(hash.text.as_ref(), "#" | "%:") => name.text.as_ref(),
+            _ => "",
+        };
+        match self {
+            Start if directive == "ifndef" && line.len() == 3 => {
+                *self = Ifndef(line[2].text.to_string());
+            }
+            Ifndef(name)
+                if directive == "define"
+                    && line.get(2).is_some_and(|t| t.text.as_ref() == name) =>
+            {
+                *self = Defined(std::mem::take(name));
+            }
+            Defined(_) if depth > 1 => {}
+            Defined(name) if directive == "endif" => *self = Closed(std::mem::take(name)),
+            Defined(_) if !matches!(directive, "else" | "elif") => {}
+            _ => *self = None,
+        }
+    }
+}
+
 struct Preprocessor<'a> {
     options: &'a Options,
     warnings: &'a mut Vec<String>,
@@ -160,6 +212,7 @@ struct Preprocessor<'a> {
     output: Output,
     macros: Macros,
     once: HashSet<PathBuf>,
+    guards: HashMap<PathBuf, String>,
     headers: headers::Declarations,
     date: String,
     time: String,
@@ -227,7 +280,7 @@ pub fn needed(src: &[u8], options: &Options) -> bool {
 
 pub fn run(
     path: &str,
-    src: &[u8],
+    src: Vec<u8>,
     options: &Options,
     raw: bool,
     warnings: &mut Vec<String>,
@@ -240,16 +293,17 @@ pub fn run(
         output: Output::default(),
         macros: Macros::default(),
         once: HashSet::new(),
+        guards: HashMap::new(),
         headers: headers::Declarations::default(),
         date,
         time,
     };
-    let text = std::str::from_utf8(src).map_err(|e| {
+    let text = String::from_utf8(src).map_err(|e| {
         Error::at(
-            e.valid_up_to() as u32,
+            e.utf8_error().valid_up_to() as u32,
             "invalid UTF-8 in preprocessor input",
         )
-        .render(path, src)
+        .render(path, e.as_bytes())
     })?;
     let start = Loc {
         file: 0,
@@ -258,10 +312,10 @@ pub fn run(
     };
     let result = pp
         .setup(start)
-        .and_then(|()| pp.file(Path::new(path), Rc::from(text), false, 0));
+        .and_then(|()| pp.file(Path::new(path), Rc::new(text), false, 0));
     match result {
         Ok(()) => {
-            pp.headers.filter(&mut pp.output.bytes);
+            pp.headers.filter(&mut pp.output);
             Ok(pp.output)
         }
         Err(e) if pp.output.files.is_empty() => Err(format!("kqcc: error: {}\n", e.msg)),
@@ -353,7 +407,7 @@ impl Preprocessor<'_> {
         let name = tokens::first_word(text);
         match name {
             "once" => {
-                let path = PathBuf::from(&self.output.files[loc.file].name);
+                let path = PathBuf::from(&self.output.files[loc.file as usize].name);
                 self.once.insert(path.canonicalize().unwrap_or(path));
             }
             "pack" | "ms_struct" | "scalar_storage_order" => {
@@ -374,7 +428,7 @@ impl Preprocessor<'_> {
             return Ok(());
         }
         let mut expanded = self.macros.expand(std::mem::take(pending), builtins)?;
-        if expanded.iter().any(|t| t.text.as_ref() == "_Pragma") {
+        if expanded.iter().any(|t| t.text.as_bytes() == b"_Pragma") {
             let mut input = expanded.into_iter();
             expanded = Vec::new();
             while let Some(t) = input.next() {
@@ -393,32 +447,39 @@ impl Preprocessor<'_> {
                 self.pragma(value, t.loc)?;
             }
         }
-        if self.raw {
-            return self.output.emit(&expanded);
+        if system && !self.raw {
+            self.headers.feed(expanded.drain(..), &mut self.output)?;
+        } else {
+            self.output.emit(&expanded, self.raw)?;
+            expanded.clear();
         }
-        if system {
-            return self.headers.feed(expanded, &mut self.output);
-        }
-        self.output.emit(&expanded)
+        *pending = expanded;
+        Ok(())
     }
 
     fn file(
         &mut self,
         path: &Path,
-        text: Rc<str>,
+        text: Rc<String>,
         system: bool,
         depth: usize,
     ) -> Result<(), Failure> {
         let name = path.to_string_lossy().into_owned();
-        let file = self.output.files.len();
+        let file = self.output.files.len() as u32;
         self.output.files.push(Source {
             name: name.clone(),
             text: text.clone(),
             remaps: Vec::new(),
         });
         let mut lines = Lines::new(&text, file);
+        let mut guard = if depth == 0 {
+            Guard::None
+        } else {
+            Guard::Start
+        };
         let mut groups: Vec<Group> = Vec::new();
         let mut pending = Vec::new();
+        let mut line = Vec::new();
         let mut filename = name;
         let mut delta = 0;
         let date = self.date.clone();
@@ -431,19 +492,22 @@ impl Preprocessor<'_> {
                 date: &date,
                 time: &time,
             };
-            let Some(mut line) = lines.next(groups.last())? else {
+            if !lines.next(groups.last(), &mut line)? {
                 self.flush(&mut pending, &builtins, system)?;
                 break;
             };
             if line.is_empty() {
                 continue;
             }
-            if !matches!(line[0].text.as_ref(), "#" | "%:") {
+            if !matches!(guard, Guard::None) {
+                guard.observe(&line, groups.len());
+            }
+            if !matches!(line[0].text.as_bytes(), b"#" | b"%:") {
                 if active {
                     if !pending.is_empty() {
                         line[0].space = true;
                     }
-                    pending.extend(line);
+                    pending.append(&mut line);
                 }
                 continue;
             }
@@ -517,6 +581,13 @@ impl Preprocessor<'_> {
                     let (target, installed) = self
                         .find(path, &name, quoted, system, directive == "include_next")
                         .ok_or_else(|| Failure::at(loc, format!("header '{name}' not found")))?;
+                    if self
+                        .guards
+                        .get(&target)
+                        .is_some_and(|name| self.macros.defined(name))
+                    {
+                        continue;
+                    }
                     if !self.once.is_empty()
                         && self
                             .once
@@ -530,7 +601,7 @@ impl Preprocessor<'_> {
                     let included = fs::read_to_string(&target).map_err(|e| {
                         Failure::at(loc, format!("cannot read '{}': {e}", target.display()))
                     })?;
-                    self.file(&target, Rc::from(included), installed, depth + 1)?;
+                    self.file(&target, Rc::new(included), installed, depth + 1)?;
                 }
                 "error" => return Err(Failure::at(loc, format!("#error {}", spell(args)))),
                 "warning" => self.warnings.push(format!(
@@ -558,9 +629,11 @@ impl Preprocessor<'_> {
                         return Err(Failure::at(loc, "invalid #line directive"));
                     }
                     delta = i64::from(number) - i64::from(lines.line);
-                    self.output.files[file]
-                        .remaps
-                        .push((lines.line, number, filename.clone()));
+                    self.output.files[file as usize].remaps.push((
+                        lines.line,
+                        number,
+                        filename.clone(),
+                    ));
                 }
                 _ => {
                     return Err(Failure::at(
@@ -573,13 +646,23 @@ impl Preprocessor<'_> {
         if let Some(g) = groups.last() {
             return Err(Failure::at(g.loc, "unterminated conditional directive"));
         }
-        if depth == 0 {
+        if let Guard::Closed(name) = guard {
+            self.guards.insert(path.to_owned(), name);
+        }
+        if depth == 0 && !self.raw {
             let eof = Loc {
                 file,
                 line: lines.line - u32::from(!text.is_empty() && !text.ends_with(['\n', '\r'])),
                 column: text.rsplit(['\n', '\r']).next().unwrap().len() as u32 + 1,
             };
-            self.output.map.push((self.output.bytes.len() as u32, eof));
+            self.output.tokens.push(LocatedToken {
+                token: lexer::Token {
+                    kind: lexer::TokenKind::Eof,
+                    start: self.output.bytes.len() as u32,
+                    len: 0,
+                },
+                loc: eof,
+            });
         }
         Ok(())
     }
@@ -606,7 +689,12 @@ impl Preprocessor<'_> {
                     + 2;
                 let (name, quoted) = self.header(&args[i + 2..end], builtins, t.loc)?;
                 let found = self.find(path, &name, quoted, false, false).is_some();
-                tokens.push(Token::new(if found { "1" } else { "0" }, t.space, t.loc));
+                tokens.push(Token::new(
+                    TokenKind::Number,
+                    if found { "1" } else { "0" },
+                    t.space,
+                    t.loc,
+                ));
                 i = end + 1;
             } else {
                 tokens.push(t.clone());
@@ -756,4 +844,23 @@ fn spell(tokens: &[Token]) -> String {
 
 fn quoted_string(s: &str) -> Option<&str> {
     s.strip_prefix('"')?.strip_suffix('"')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guarded_header_is_read_again_only_after_undef() {
+        let path = "tests/run/pp_guard_undef.c";
+        let result = run(
+            path,
+            fs::read(path).unwrap(),
+            &Options::default(),
+            false,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(result.files.len(), 3); // main file and two reads of guarded.h
+    }
 }

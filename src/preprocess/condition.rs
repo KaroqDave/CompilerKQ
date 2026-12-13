@@ -52,6 +52,7 @@ fn replace_defined(tokens: &mut Vec<Token>, macros: &Macros, end: Loc) -> Result
             }
             read = tokens.len() - input.rest.len();
             let value = if macros.defined(&name.text) { "1" } else { "0" };
+            tokens[start].kind = lexer::TokenKind::Number;
             tokens[start].text = value.into();
         }
         if write != start {

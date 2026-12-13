@@ -29,7 +29,11 @@ struct Parameters {
 }
 
 impl<'a> Parser<'a> {
-    pub fn unsupported_declarations(src: &'a [u8], ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    pub fn unsupported_declarations(
+        src: &'a [u8],
+        tokens: &'a [LocatedToken],
+        ranges: Vec<Range<usize>>,
+    ) -> Vec<Range<usize>> {
         let mut skip = Vec::new();
         if ranges.is_empty() {
             return skip;
@@ -38,8 +42,8 @@ impl<'a> Parser<'a> {
         let mut types = Types::new();
         let (mut tags, mut aliases, mut enumerators) = (Vec::new(), Vec::new(), Vec::new());
         for range in ranges {
-            let input = &src[range.clone()];
-            let Ok(mut parser) = Parser::new(input) else {
+            let input = &tokens[range.clone()];
+            let Ok(mut parser) = Parser::new(src, Some(input)) else {
                 skip.push(range);
                 continue;
             };
@@ -47,7 +51,10 @@ impl<'a> Parser<'a> {
             // by a failed declaration. Only a definition can change an
             // existing layout (by completing a forward-declared record).
             let before = (tags.len(), aliases.len(), enumerators.len());
-            let backup = input.contains(&b'{').then(|| types.clone());
+            let backup = input
+                .iter()
+                .any(|t| t.token.kind == TokenKind::LBrace)
+                .then(|| types.clone());
             parser.types = types;
             parser.tags = tags;
             parser.aliases = aliases;

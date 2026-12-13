@@ -17,7 +17,7 @@ use crate::ast::{
     Slot, Stmt, StmtId, StmtList, UnaryOp, Width,
 };
 use crate::diag::Error;
-use crate::lexer::{Lexer, Token, TokenKind, decode_literal};
+use crate::lexer::{Lexer, LocatedToken, Token, TokenKind, decode_literal};
 use crate::types::{Field, Kind, Ty, Types};
 
 /// How deep expressions and statements may nest, counting each operator in a
@@ -138,8 +138,8 @@ pub enum TranslationUnit<'a> {
 }
 
 impl<'a> Parser<'a> {
-    pub fn new(src: &'a [u8]) -> Result<Self, Error> {
-        let mut lexer = Lexer::new(src);
+    pub fn new(src: &'a [u8], tokens: Option<&'a [LocatedToken]>) -> Result<Self, Error> {
+        let mut lexer = Lexer::new(src, tokens);
         let tok = lexer.next_token()?;
         Ok(Parser {
             src,

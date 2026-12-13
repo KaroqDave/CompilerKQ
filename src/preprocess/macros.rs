@@ -3,11 +3,11 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use super::{Builtins, Failure, Loc, Token, is_ident, tokenize};
+use super::{Builtins, Failure, Loc, Spelling, Token, TokenKind, is_ident, tokenize};
 
 #[derive(Default)]
 pub(super) struct Macros {
-    definitions: HashMap<Rc<str>, Definition>,
+    definitions: HashMap<Spelling, Definition>,
     undefined_builtins: HashSet<String>,
 }
 
@@ -19,7 +19,7 @@ struct Definition {
 
 #[derive(Default, PartialEq)]
 struct Parameters {
-    indices: HashMap<Rc<str>, usize>,
+    indices: HashMap<Spelling, usize>,
     variadic: bool,
 }
 
@@ -27,17 +27,18 @@ struct Parameters {
 // parameter references once, rather than looking them up at each invocation.
 #[derive(PartialEq)]
 struct Part {
-    text: Rc<str>,
+    kind: TokenKind,
+    text: Spelling,
     space: bool,
     parameter: Option<usize>,
 }
 
-fn is_paste(text: &str) -> bool {
-    matches!(text, "##" | "%:%:")
+fn is_paste(text: &Spelling) -> bool {
+    matches!(text.as_bytes(), b"##" | b"%:%:")
 }
 
-fn is_hash(text: &str) -> bool {
-    matches!(text, "#" | "%:")
+fn is_hash(text: &Spelling) -> bool {
+    matches!(text.as_bytes(), b"#" | b"%:")
 }
 
 impl Macros {
@@ -45,7 +46,7 @@ impl Macros {
         let Some((name, mut rest)) = tokens.split_first() else {
             return Err(Failure::at(loc, "expected a macro name after '#define'"));
         };
-        if !is_ident(&name.text) {
+        if name.kind != TokenKind::Ident {
             return Err(Failure::at(
                 name.loc,
                 format!("expected a macro name, found '{}'", name.text),
@@ -77,7 +78,8 @@ impl Macros {
             {
                 return Err(Failure::at(t.loc, "expected a macro parameter after '#'"));
             }
-            if t.text.as_ref() == "__VA_ARGS__" && !parameters.as_ref().is_some_and(|p| p.variadic)
+            if t.text.as_bytes() == b"__VA_ARGS__"
+                && !parameters.as_ref().is_some_and(|p| p.variadic)
             {
                 return Err(Failure::at(
                     t.loc,
@@ -85,6 +87,7 @@ impl Macros {
                 ));
             }
             body.push(Part {
+                kind: t.kind,
                 text: t.text.clone(),
                 space: i != 0 && t.space,
                 parameter: parameters
@@ -109,7 +112,7 @@ impl Macros {
     }
 
     pub(super) fn undef(&mut self, name: &str) {
-        self.definitions.remove(name);
+        self.definitions.remove(name.as_bytes());
         if self.builtin(name) {
             self.undefined_builtins.insert(name.to_owned());
         }
@@ -121,7 +124,14 @@ impl Macros {
     }
 
     pub(super) fn defined(&self, name: &str) -> bool {
-        self.builtin(name) || self.definitions.contains_key(name)
+        self.builtin(name) || self.definitions.contains_key(name.as_bytes())
+    }
+
+    fn expandable(&self, token: &Token) -> bool {
+        let text = &token.text;
+        token.kind == TokenKind::Ident
+            && (self.definitions.contains_key(text)
+                || (text.as_bytes().starts_with(b"__") && self.builtin(text)))
     }
 
     pub(super) fn expand(
@@ -129,13 +139,10 @@ impl Macros {
         tokens: Vec<Token>,
         builtins: &Builtins<'_>,
     ) -> Result<Vec<Token>, Failure> {
-        if !tokens
-            .iter()
-            .any(|t| is_ident(&t.text) && self.defined(&t.text))
-        {
+        if !tokens.iter().any(|t| self.expandable(t)) {
             return Ok(tokens);
         }
-        let empty = Rc::new(HashSet::new());
+        let empty = Rc::new(Vec::new());
         let source = tokens.into_iter().map(|token| Item {
             token,
             hidden: empty.clone(),
@@ -162,7 +169,7 @@ fn parse_parameters(tokens: &mut &[Token]) -> Result<Parameters, Failure> {
             ")" if index == 0 => break,
             "..." => {
                 params.variadic = true;
-                params.indices.insert(Rc::from("__VA_ARGS__"), index);
+                params.indices.insert(Spelling::from("__VA_ARGS__"), index);
             }
             name if is_ident(name) && name != "__VA_ARGS__" => {
                 if params.indices.insert(t.text.clone(), index).is_some() {
@@ -198,7 +205,8 @@ fn parse_parameters(tokens: &mut &[Token]) -> Result<Parameters, Failure> {
 
 // A name skipped during a rescan stays ineligible even if passed through
 // another macro. Tokens from the same replacement share their hide set.
-type Hidden = Rc<HashSet<Rc<str>>>;
+// Most replacements hide just one or two names.
+type Hidden = Rc<Vec<Spelling>>;
 
 #[derive(Clone)]
 struct Item {
@@ -247,7 +255,7 @@ impl Expansion<'_> {
     ) -> Result<Vec<T>, Failure> {
         let mut source = source.peekable();
         let mut pending = Vec::new();
-        let mut output = Vec::new();
+        let mut output = Vec::with_capacity(source.size_hint().0);
         let mut space = false;
         while let Some(mut item) = pending.pop().or_else(|| {
             // Only a fresh source token starts a new budget. Replacement
@@ -259,12 +267,12 @@ impl Expansion<'_> {
         }) {
             item.token.space |= std::mem::take(&mut space);
             let name = &item.token.text;
-            if !is_ident(name) {
+            if item.token.kind != TokenKind::Ident {
                 output.push(item.into());
                 continue;
             }
             let loc = item.token.loc;
-            if self.macros.builtin(name) {
+            if name.as_bytes().starts_with(b"__") && self.macros.builtin(name) {
                 let b = self.builtins;
                 let value = match name.as_ref() {
                     "__LINE__" => (i64::from(loc.line) + b.line_delta).to_string(),
@@ -274,6 +282,11 @@ impl Expansion<'_> {
                     _ => unreachable!(),
                 };
                 self.charge(loc, value.len())?;
+                item.token.kind = if name.as_bytes() == b"__LINE__" {
+                    TokenKind::Number
+                } else {
+                    TokenKind::StringLiteral
+                };
                 item.token.text = value.into();
                 output.push(item.into());
                 continue;
@@ -287,7 +300,7 @@ impl Expansion<'_> {
                     && pending
                         .last()
                         .or_else(|| source.peek())
-                        .is_none_or(|t| t.token.text.as_ref() != "("))
+                        .is_none_or(|t| t.token.kind != TokenKind::LParen))
             {
                 output.push(item.into());
                 continue;
@@ -310,7 +323,7 @@ impl Expansion<'_> {
             } else {
                 Vec::new()
             };
-            Rc::make_mut(&mut item.hidden).insert(name.clone());
+            Rc::make_mut(&mut item.hidden).push(name.clone());
             let start = pending.len();
             self.substitute(def, arguments, &item, depth, &mut pending)?;
             let replacement = &mut pending[start..];
@@ -335,10 +348,13 @@ impl Expansion<'_> {
         let mut current = Argument::default();
         let mut nesting = 0;
         for item in input {
-            self.charge(name.loc, size_of::<Item>() + item.token.text.len())?;
-            match item.token.text.as_ref() {
-                "(" => nesting += 1,
-                ")" if nesting == 0 => {
+            self.charge(
+                name.loc,
+                size_of::<Item>() + item.token.text.as_bytes().len(),
+            )?;
+            match item.token.kind {
+                TokenKind::LParen => nesting += 1,
+                TokenKind::RParen if nesting == 0 => {
                     // F() supplies one empty argument unless F takes none.
                     if count != 0 || !args.is_empty() || !current.raw.is_empty() {
                         args.push(current);
@@ -357,8 +373,10 @@ impl Expansion<'_> {
                     }
                     return Ok((args, item.hidden));
                 }
-                ")" => nesting -= 1,
-                "," if nesting == 0 && (!params.variadic || args.len() + 1 < count) => {
+                TokenKind::RParen => nesting -= 1,
+                TokenKind::Comma
+                    if nesting == 0 && (!params.variadic || args.len() + 1 < count) =>
+                {
                     args.push(std::mem::take(&mut current));
                     continue;
                 }
@@ -402,7 +420,7 @@ impl Expansion<'_> {
                 let value = stringify(&args[index].raw);
                 self.charge(loc, value.len())?;
                 out.push(Item {
-                    token: Token::new(value, space, loc),
+                    token: Token::new(TokenKind::StringLiteral, value, space, loc),
                     hidden: call.hidden.clone(),
                 });
             } else if let Some(index) = part.parameter {
@@ -410,10 +428,7 @@ impl Expansion<'_> {
                 let value = if paste
                     || parts.peek().is_some_and(|next| is_paste(&next.text))
                     || (arg.expanded.is_none()
-                        && !arg
-                            .raw
-                            .iter()
-                            .any(|t| is_ident(&t.token.text) && self.macros.defined(&t.token.text)))
+                        && !arg.raw.iter().any(|t| self.macros.expandable(&t.token)))
                 {
                     &arg.raw
                 } else {
@@ -425,13 +440,13 @@ impl Expansion<'_> {
                     arg.expanded.as_ref().unwrap()
                 };
                 for item in value {
-                    self.charge(loc, size_of::<Item>() + item.token.text.len())?;
+                    self.charge(loc, size_of::<Item>() + item.token.text.as_bytes().len())?;
                     out.push(item.clone());
                 }
             } else {
-                self.charge(loc, part.text.len())?;
+                self.charge(loc, part.text.as_bytes().len())?;
                 out.push(Item {
-                    token: Token::new(part.text.clone(), space, loc),
+                    token: Token::new(part.kind, part.text.clone(), space, loc),
                     hidden: call.hidden.clone(),
                 });
             }
@@ -449,14 +464,19 @@ impl Expansion<'_> {
             if Rc::ptr_eq(&item.hidden, &call.hidden) {
                 continue;
             }
-            if item.hidden.is_subset(&call.hidden) {
+            if item.hidden.iter().all(|key| call.hidden.contains(key)) {
                 item.hidden = call.hidden.clone();
-            } else if !call.hidden.is_subset(&item.hidden) {
+            } else if !call.hidden.iter().all(|key| item.hidden.contains(key)) {
                 self.charge(
                     loc,
                     size_of::<Item>() * (item.hidden.len() + call.hidden.len()),
                 )?;
-                Rc::make_mut(&mut item.hidden).extend(call.hidden.iter().cloned());
+                let hidden = Rc::make_mut(&mut item.hidden);
+                for key in call.hidden.iter() {
+                    if !hidden.contains(key) {
+                        hidden.push(key.clone());
+                    }
+                }
             }
         }
         Ok(())

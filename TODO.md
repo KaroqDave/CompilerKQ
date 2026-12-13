@@ -18,6 +18,8 @@ found in earlier versions and the tests that cover them.
 - [x] **6. Real programs.** Lua 5.4.8 and SQLite 3.50.4.
 - [x] **7. Benchmarks** against `gcc -O0`, `clang -O0` and `tcc`.
 - [x] **8. Built-in linker and parallel compilation.**
+- [x] **9. Faster preprocessing.** Recognise header guards, store short
+      tokens inline and pass expanded tokens directly to the parser.
 
 Not planned: optimisation, other operating systems or processors, and C++.
 

@@ -141,8 +141,12 @@ fn object_path(input: &str) -> Result<PathBuf, String> {
     Ok(Path::new(name).with_extension("o"))
 }
 
-fn compile(src: &[u8], object: bool) -> Result<Product, Error> {
-    let mut parser = Parser::new(src)?;
+fn compile(
+    src: &[u8],
+    tokens: Option<&[lexer::LocatedToken]>,
+    object: bool,
+) -> Result<Product, Error> {
+    let mut parser = Parser::new(src, tokens)?;
     let mut codegen = Codegen::new();
     // One tree, reused: each function is parsed, turned into code and
     // forgotten before the next one is read.
@@ -176,13 +180,13 @@ fn process(input: &str, opts: &Options, warnings: &mut Vec<String>) -> Result<Pr
     let raw = opts.mode == Mode::Preprocess;
     let object = opts.mode == Mode::Object || opts.inputs.len() > 1;
     if !raw && !preprocess::needed(&src, &opts.pp) {
-        return compile(&src, object).map_err(|e| e.render(input, &src));
+        return compile(&src, None, object).map_err(|e| e.render(input, &src));
     }
-    let output = preprocess::run(input, &src, &opts.pp, raw, warnings)?;
+    let output = preprocess::run(input, src, &opts.pp, raw, warnings)?;
     if raw {
         return Ok(Product::Output(output.bytes));
     }
-    compile(&output.bytes, object).map_err(|e| output.render(&e))
+    compile(&output.bytes, Some(&output.tokens), object).map_err(|e| output.render(&e))
 }
 
 fn compile_all(opts: &Options) -> Result<Vec<Product>, String> {

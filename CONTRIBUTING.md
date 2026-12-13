@@ -167,6 +167,28 @@ table header to accommodate overlapping entries in some tcc builds.
 Run `python3 tools/test_benchmark.py` to test the timing and output checks
 with Python and gcc alone.
 
+#### Preprocessor measurements
+
+Step 9 used the command above on the [README benchmark machine](README.md#compilation-benchmarks).
+Each row adds changes to the previous build. Times are medians in milliseconds
+for fresh serial builds, including process startup. All four compilers ran in
+each round.
+
+| kqcc build | Return 42 | stdio | Generated 3,000 | Lua | SQLite |
+|------------|----------:|------:|----------------:|----:|-------:|
+| Baseline (`d951bca`) | 0.355 | 2.082 | 120.035 | 285.874 | 188.805 |
+| Header guards | 0.354 | 1.976 | 121.852 | 275.910 | 201.376 |
+| Inline spellings and line buffers | 0.360 | 1.583 | 121.199 | 221.705 | 152.269 |
+| Direct parser input and buffer reuse | 0.354 | 1.513 | 122.285 | 193.062 | 133.997 |
+
+The guard-only build took longer on SQLite. A separate eight-run comparison
+of the completed compiler with guard detection enabled and disabled measured
+132.8 ms and 136.9 ms respectively for SQLite.
+
+The complete change reduced compilation time by 27% for stdio, 32% for Lua
+and 29% for SQLite relative to the baseline. The experimental goals of
+1.2 ms, 150 ms and 125 ms for those three workloads remain open.
+
 ## Code style
 
 - `cargo fmt` decides the formatting.

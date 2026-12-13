@@ -1,5 +1,13 @@
 //! Compile errors and how they are shown to the user.
 
+/// Physical position before macro expansion and #line remapping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Loc {
+    pub file: u32,
+    pub line: u32,
+    pub column: u32,
+}
+
 /// A compile error, optionally tied to a byte offset in the source file.
 #[derive(Debug)]
 pub struct Error {

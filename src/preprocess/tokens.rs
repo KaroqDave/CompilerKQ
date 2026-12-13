@@ -2,6 +2,86 @@
 //! comments. Keep the original position of each run, including after a splice.
 
 use super::{Failure, Group, Loc, Token};
+use crate::lexer::{self, TokenKind};
+use std::rc::Rc;
+
+// Rc<str> already needs two words plus the enum tag. Use the same
+// space for short spellings, including punctuation and most identifiers.
+const INLINE: usize = 22;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum Spelling {
+    Short { len: u8, bytes: [u8; INLINE] },
+    Long(Rc<str>),
+}
+
+impl Spelling {
+    pub fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Short { len, bytes } => &bytes[..*len as usize],
+            Self::Long(s) => s.as_bytes(),
+        }
+    }
+}
+
+impl From<&str> for Spelling {
+    fn from(s: &str) -> Self {
+        if s.len() > INLINE {
+            return Self::Long(Rc::from(s));
+        }
+        let mut bytes = [0; INLINE];
+        if s.len() == 1 {
+            bytes[0] = s.as_bytes()[0];
+        } else {
+            bytes[..s.len()].copy_from_slice(s.as_bytes());
+        }
+        Self::Short {
+            len: s.len() as u8,
+            bytes,
+        }
+    }
+}
+
+impl From<String> for Spelling {
+    fn from(s: String) -> Self {
+        Self::from(s.as_str())
+    }
+}
+
+impl std::ops::Deref for Spelling {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match self {
+            Self::Short { len, bytes } => std::str::from_utf8(&bytes[..*len as usize]).unwrap(),
+            Self::Long(s) => s,
+        }
+    }
+}
+
+impl AsRef<str> for Spelling {
+    fn as_ref(&self) -> &str {
+        self
+    }
+}
+
+impl std::borrow::Borrow<[u8]> for Spelling {
+    fn borrow(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl std::hash::Hash for Spelling {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_bytes().hash(state);
+    }
+}
+
+impl std::fmt::Display for Spelling {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self)
+    }
+}
 
 pub(super) fn first_word(text: &str) -> &str {
     let end = text
@@ -18,20 +98,27 @@ pub(super) fn is_ident(s: &str) -> bool {
         && bytes.all(|c| c == b'_' || c.is_ascii_alphanumeric())
 }
 
-fn punct(s: &str) -> usize {
-    for p in [
-        "%:%:", "...", "<<=", ">>=", "##", "->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=",
-        "&&", "||", "*=", "/=", "%=", "+=", "-=", "&=", "^=", "|=", "<:", ":>", "<%", "%>", "%:",
-    ] {
-        if s.starts_with(p) {
-            return p.len();
-        }
+fn punct(s: &str) -> (TokenKind, usize) {
+    use TokenKind::*;
+    match s.as_bytes() {
+        [b'%', b':', b'%', b':', ..] => (Invalid, 4),
+        [b'#', b'#', ..] | [b'%', b':', ..] => (Invalid, 2),
+        [b'<', b':', ..] => (LBracket, 2),
+        [b':', b'>', ..] => (RBracket, 2),
+        [b'<', b'%', ..] => (LBrace, 2),
+        [b'%', b'>', ..] => (RBrace, 2),
+        bytes => lexer::Lexer::punctuator(bytes)
+            .unwrap_or_else(|| (Invalid, s.chars().next().unwrap().len_utf8())),
     }
-    s.chars().next().unwrap().len_utf8()
 }
 
 pub(super) fn tokenize(line: &str, loc: Loc) -> Result<Vec<Token>, Failure> {
     let mut out = Vec::new();
+    tokenize_into(line, loc, &mut out)?;
+    Ok(out)
+}
+
+fn tokenize_into(line: &str, loc: Loc, out: &mut Vec<Token>) -> Result<(), Failure> {
     let b = line.as_bytes();
     let mut i = 0;
     while i < b.len() {
@@ -55,11 +142,12 @@ pub(super) fn tokenize(line: &str, loc: Loc) -> Result<Vec<Token>, Failure> {
             i += 2;
         }
         let c = b[i];
-        if c.is_ascii_alphabetic() || c == b'_' {
+        let kind = if c.is_ascii_alphabetic() || c == b'_' {
             i += 1;
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
                 i += 1;
             }
+            TokenKind::Ident
         } else if c.is_ascii_digit() || (c == b'.' && b.get(i + 1).is_some_and(u8::is_ascii_digit))
         {
             i += 1;
@@ -71,7 +159,9 @@ pub(super) fn tokenize(line: &str, loc: Loc) -> Result<Vec<Token>, Failure> {
             {
                 i += 1;
             }
+            TokenKind::Number
         } else if matches!(c, b'\'' | b'"') {
+            let prefixed = start != i;
             i += 1;
             loop {
                 if i >= b.len() {
@@ -93,30 +183,39 @@ pub(super) fn tokenize(line: &str, loc: Loc) -> Result<Vec<Token>, Failure> {
                     i += 1;
                 }
             }
+            if prefixed {
+                TokenKind::Invalid
+            } else {
+                lexer::literal_kind(c)
+            }
         } else {
-            i += punct(&line[i..]);
-        }
-        out.push(Token::new(&line[start..i], before != start, at));
+            let (kind, len) = punct(&line[i..]);
+            i += len;
+            kind
+        };
+        out.push(Token::new(kind, &line[start..i], before != start, at));
     }
-    Ok(out)
+    Ok(())
 }
 
 pub(super) struct Lines<'a> {
     rest: &'a str,
-    file: usize,
+    file: u32,
     pub line: u32,
     block: Option<Loc>,
+    cr: bool,
     buffer: Vec<u8>,
     runs: Vec<(usize, u32)>,
 }
 
 impl<'a> Lines<'a> {
-    pub fn new(rest: &'a str, file: usize) -> Self {
+    pub fn new(rest: &'a str, file: u32) -> Self {
         Self {
             rest,
             file,
             line: 1,
             block: None,
+            cr: rest.as_bytes().contains(&b'\r'),
             buffer: Vec::new(),
             runs: Vec::new(),
         }
@@ -132,18 +231,31 @@ impl<'a> Lines<'a> {
         }
     }
 
-    pub fn next(&mut self, group: Option<&Group>) -> Result<Option<Vec<Token>>, Failure> {
+    pub fn next(
+        &mut self,
+        group: Option<&Group>,
+        tokens: &mut Vec<Token>,
+    ) -> Result<bool, Failure> {
+        tokens.clear();
         if self.rest.is_empty() {
             if let Some(loc) = self.block {
                 return Err(Failure::at(loc, "unterminated comment"));
             }
-            return Ok(None);
+            return Ok(false);
         }
         self.buffer.clear();
         self.runs.clear();
         while !self.rest.is_empty() {
             self.runs.push((self.buffer.len(), self.line));
-            let end = self.rest.find(['\n', '\r']).unwrap_or(self.rest.len());
+            let end = if self.cr {
+                self.rest
+                    .as_bytes()
+                    .iter()
+                    .position(|&b| matches!(b, b'\n' | b'\r'))
+            } else {
+                self.rest.find('\n')
+            }
+            .unwrap_or(self.rest.len());
             let (part, tail) = self.rest.split_at(end);
             self.line += 1;
             self.rest = if tail.is_empty() {
@@ -154,6 +266,11 @@ impl<'a> Lines<'a> {
             if !tail.is_empty() && part.ends_with('\\') {
                 self.buffer
                     .extend_from_slice(&part.as_bytes()[..part.len() - 1]);
+            } else if self.runs.len() == 1 && !part.as_bytes().contains(&b'/') {
+                if self.block.is_some() || part.is_empty() {
+                    return Ok(true);
+                }
+                return self.scan(part, group, tokens);
             } else {
                 self.buffer.extend_from_slice(part.as_bytes());
                 break;
@@ -167,12 +284,13 @@ impl<'a> Lines<'a> {
             let c = self.buffer[i];
             let next = self.buffer.get(i + 1).copied();
             if self.block.is_some() {
-                self.buffer[i] = b' ';
-                if c == b'*' && next == Some(b'/') {
-                    self.block = None;
-                    i += 1;
-                    self.buffer[i] = b' ';
-                }
+                let Some(end) = self.buffer[i..].windows(2).position(|pair| pair == b"*/") else {
+                    self.buffer.truncate(i);
+                    break;
+                };
+                self.block = None;
+                self.buffer[i..i + end + 2].fill(b' ');
+                i += end + 1;
             } else if let Some(q) = quote {
                 if c == b'\\' {
                     i += 1;
@@ -192,6 +310,15 @@ impl<'a> Lines<'a> {
             i += 1;
         }
         let line = std::str::from_utf8(&self.buffer).expect("comments replaced by ASCII spaces");
+        self.scan(line, group, tokens)
+    }
+
+    fn scan(
+        &self,
+        line: &str,
+        group: Option<&Group>,
+        tokens: &mut Vec<Token>,
+    ) -> Result<bool, Failure> {
         let trimmed = line.trim_start();
         let active = group.is_none_or(|g| g.active);
         let mut raw = None;
@@ -209,12 +336,13 @@ impl<'a> Lines<'a> {
                 "elif" if group.is_some_and(|g| !g.parent || g.taken) => input = &line[..end],
                 "elif" | "else" | "endif" => {}
                 "if" | "ifdef" | "ifndef" if !active => input = &line[..end],
-                _ if !active => return Ok(Some(Vec::new())),
+                _ if !active => return Ok(true),
                 "error" | "warning" | "pragma" => {
                     input = &line[..end];
                     let text = line[end..].trim_start();
                     if !text.is_empty() {
                         raw = Some(Token::new(
+                            TokenKind::Invalid,
                             text.trim_end(),
                             true,
                             self.location(line.len() - text.len()),
@@ -224,21 +352,21 @@ impl<'a> Lines<'a> {
                 _ => {}
             }
         } else if !active {
-            return Ok(Some(Vec::new()));
+            return Ok(true);
         }
         let base = Loc {
             file: self.file,
             line: self.runs[0].1,
             column: 1,
         };
-        let mut tokens = tokenize(input, base)
+        tokenize_into(input, base, tokens)
             .map_err(|e| Failure::at(self.location((e.loc.column - 1) as usize), e.msg))?;
         if self.runs.len() > 1 {
-            for token in &mut tokens {
+            for token in tokens.iter_mut() {
                 token.loc = self.location((token.loc.column - 1) as usize);
             }
         }
         tokens.extend(raw);
-        Ok(Some(tokens))
+        Ok(true)
     }
 }

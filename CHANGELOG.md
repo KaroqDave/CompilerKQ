@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+### Changed
+
+- Speed up compilation by skipping repeated reads of guarded headers,
+  storing short token spellings inline and passing expanded tokens directly
+  to the parser. The `-E` option still writes preprocessed C text.
+
 ### Fixed
 
 - Preserve bit-field values through assignments, increments and comma

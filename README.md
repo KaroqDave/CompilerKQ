@@ -122,7 +122,9 @@ syscall
 - **Preprocessing:** quoted and angle-bracket includes, `#pragma once`,
   `#define`, `#undef`, object-like, function-like and variadic macros,
   `#` and `##`, conditional groups, `defined`, `#error`, `#warning`, `#line`, line
-  continuations, `__FILE__`, `__LINE__`, `__DATE__` and `__TIME__`.
+  continuations, `__FILE__`, `__LINE__`, `__DATE__` and `__TIME__`. Within one
+  translation unit, kqcc skips rereading a header enclosed by a matching
+  `#ifndef`, `#define` and `#endif` while the guard macro remains defined.
 - **External declarations and calls:** `extern` objects and functions,
   including mixed integer, pointer and floating-point arguments.
 - **System headers:** kqcc reads the installed headers and imports external
@@ -230,8 +232,8 @@ replaced only after the new one has been written successfully.
 
 | Stage | File | What it does |
 |-------|------|--------------|
-| Preprocessor | [`src/preprocess.rs`](src/preprocess.rs), [`src/preprocess/`](src/preprocess/) | Reads headers, expands macros and maps errors back to the original files. |
-| Lexer | [`src/lexer.rs`](src/lexer.rs) | Splits the source into tokens on demand. A token is a position and a length, so lexing allocates nothing. |
+| Preprocessor | [`src/preprocess.rs`](src/preprocess.rs), [`src/preprocess/`](src/preprocess/) | Expands macros and includes into tokens with original source locations. Writes text for `-E`. |
+| Lexer | [`src/lexer.rs`](src/lexer.rs) | Reads expanded tokens or scans source bytes on demand when preprocessing is unnecessary. |
 | Parser | [`src/parser.rs`](src/parser.rs), [`src/parser/`](src/parser/) | Recursive descent. Checks names, declarations, conversions and constant expressions as it goes. |
 | Types | [`src/types.rs`](src/types.rs) | Tracks object sizes, alignment, array bounds and struct members. |
 | Syntax tree | [`src/ast.rs`](src/ast.rs) | The tree of one function, as flat arrays that are reused for the next function. |
@@ -275,22 +277,24 @@ the resulting programs happen afterwards.
 
 | Input | kqcc | gcc -O0 | clang -O0 | tcc |
 |-------|-----:|--------:|----------:|----:|
-| [Return 42](tests/run/return_42.c) | 0.356 | 4.805 | 6.074 | 0.467 |
-| [stdio.h and output](tests/run/stdio.c) | 2.454 | 6.089 | 7.135 | 0.909 |
-| 3,000 generated functions, one file | 120.8 | 5986.3 | 1295.6 | 104.5 |
-| Lua 5.4.8, 34 files | 301.7 | 764.1 | 455.6 | 71.7 |
-| SQLite 3.50.4, engine and shell | 191.2 | 1883.9 | 495.8 | 52.1 |
+| [Return 42](tests/run/return_42.c) | 0.354 | 4.810 | 6.049 | 0.466 |
+| [stdio.h and output](tests/run/stdio.c) | 1.513 | 6.082 | 7.130 | 0.907 |
+| 3,000 generated functions, one file | 122.3 | 5990.1 | 1297.5 | 104.6 |
+| Lua 5.4.8, 34 files | 193.1 | 764.1 | 456.4 | 71.7 |
+| SQLite 3.50.4, engine and shell | 134.0 | 1883.5 | 495.8 | 52.1 |
 
 On this machine kqcc compiled all five inputs faster than gcc and clang.
 tcc was fastest on four of them. The smallest input mostly measures the
 cost of starting a compiler.
 
-This run used one logical CPU on an AMD Ryzen 9 9950X3D running Linux
-7.3.8, Python 3.14.10, kqcc at `ba711bb` built with `cargo build --release`
-(rustc 1.100.1), gcc 16.2.1, clang 23.1.7 and tcc 0.9.28rc (2026-01-17).
+This run used logical CPU 4 on an AMD Ryzen 9 9950X3D running Linux
+7.3.8, Python 3.14.10, the step 9 build of kqcc compiled with
+`cargo build --release` (rustc 1.100.1), gcc 16.2.1, clang 23.1.7 and
+tcc 0.9.28rc (2026-01-17).
 gcc and clang used `-std=c11 -O0`. The three reference compilers used
 `-w` to suppress warnings on the generated expressions and other inputs.
-[Reproduce the measurements](CONTRIBUTING.md#compilation-benchmarks).
+[Reproduce the measurements](CONTRIBUTING.md#compilation-benchmarks) or
+[compare the preprocessing changes](CONTRIBUTING.md#preprocessor-measurements).
 
 ## Roadmap
 
@@ -307,6 +311,8 @@ gcc and clang used `-std=c11 -O0`. The three reference compilers used
 - [x] **6. Real programs.** Lua 5.4.8 and SQLite 3.50.4.
 - [x] **7. Benchmarks** against `gcc -O0`, `clang -O0` and `tcc`.
 - [x] **8. Built-in linker and parallel compilation.**
+- [x] **9. Faster preprocessing.** Recognise header guards, store short
+      tokens inline and pass expanded tokens directly to the parser.
 
 ### Not planned
 

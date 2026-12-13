@@ -2,7 +2,7 @@
 //! headers also contain inline implementations and compiler extensions.
 //! Neither those nor this filtering affect the raw output of -E.
 
-use super::{Failure, Output, Token};
+use super::{Failure, Output, Token, TokenKind};
 use crate::parser::Parser;
 use std::ops::Range;
 
@@ -15,33 +15,47 @@ pub(super) struct Declarations {
 }
 
 impl Declarations {
-    pub fn feed(&mut self, tokens: Vec<Token>, out: &mut Output) -> Result<(), Failure> {
+    pub fn feed(
+        &mut self,
+        tokens: impl Iterator<Item = Token>,
+        out: &mut Output,
+    ) -> Result<(), Failure> {
         for token in tokens {
-            match token.text.as_ref() {
-                "{" => {
+            match token.kind {
+                TokenKind::LBrace => {
                     if self.braces == 0 {
-                        self.function = self.current.last().is_some_and(|t| t.text.as_ref() == ")");
+                        self.function = self
+                            .current
+                            .last()
+                            .is_some_and(|t| t.kind == TokenKind::RParen);
                     }
                     self.braces += 1;
                 }
-                "}" => {
+                TokenKind::RBrace => {
                     self.braces = self.braces.saturating_sub(1);
                     if self.braces == 0 && self.function {
                         self.current.clear();
                         continue;
                     }
                 }
-                ";" if self.braces == 0 => {
+                TokenKind::Semi if self.braces == 0 => {
                     self.current.push(token);
                     if self.candidate() {
-                        let start = out.bytes.len();
-                        out.emit(&self.current)?;
-                        self.ranges.push(start..out.bytes.len());
+                        let start = out.tokens.len();
+                        out.emit(&self.current, false)?;
+                        self.ranges.push(start..out.tokens.len());
                     }
                     self.current.clear();
                     continue;
                 }
-                "__extension__" | "__restrict" | "__restrict__" => continue,
+                TokenKind::Ident
+                    if matches!(
+                        token.text.as_bytes(),
+                        b"__extension__" | b"__restrict" | b"__restrict__"
+                    ) =>
+                {
+                    continue;
+                }
                 _ => {}
             }
             self.current.push(token);
@@ -56,10 +70,19 @@ impl Declarations {
         )
     }
 
-    pub fn filter(self, src: &mut [u8]) {
-        // Preserve the byte offsets in the diagnostic map.
-        for range in Parser::unsupported_declarations(src, self.ranges) {
-            src[range].fill(b' ');
+    pub fn filter(self, out: &mut Output) {
+        let skip = Parser::unsupported_declarations(&out.bytes, &out.tokens, self.ranges);
+        // Keep the spelling offsets stable, compact only the token stream.
+        let mut read = 0;
+        let mut write = 0;
+        for range in skip {
+            out.tokens.copy_within(read..range.start, write);
+            write += range.start - read;
+            read = range.end;
+        }
+        if read != 0 {
+            out.tokens.copy_within(read.., write);
+            out.tokens.truncate(write + out.tokens.len() - read);
         }
     }
 }

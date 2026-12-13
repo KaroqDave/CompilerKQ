@@ -1,9 +1,8 @@
-//! Turns source bytes into tokens, on demand.
-//!
-//! Tokens carry no text of their own, only a position and length in the
-//! source, so lexing allocates nothing.
+//! Supply tokens to the parser, either by scanning source bytes on demand
+//! or by advancing through a preprocessed token slice. Both borrow token
+//! spellings by offset and length.
 
-use crate::diag::Error;
+use crate::diag::{Error, Loc};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TokenKind {
@@ -104,6 +103,7 @@ pub enum TokenKind {
     PipeEq,
     CaretEq,
 
+    Invalid,
     Eof,
 }
 
@@ -114,20 +114,84 @@ pub struct Token {
     pub len: u32,
 }
 
+#[derive(Clone, Copy)]
+pub struct LocatedToken {
+    pub token: Token,
+    pub loc: Loc,
+}
+
+pub fn word_kind(text: &[u8]) -> TokenKind {
+    keyword(text).unwrap_or(TokenKind::Ident)
+}
+
+pub fn literal_kind(quote: u8) -> TokenKind {
+    if quote == b'"' {
+        TokenKind::StringLiteral
+    } else {
+        TokenKind::CharLiteral
+    }
+}
+
 #[derive(Clone)]
 pub struct Lexer<'a> {
     src: &'a [u8],
     pos: usize,
+    tokens: Option<&'a [LocatedToken]>,
 }
 
 impl<'a> Lexer<'a> {
     /// `src` must be shorter than 4 GiB so that positions fit in a `u32`.
-    pub fn new(src: &'a [u8]) -> Self {
+    pub fn new(src: &'a [u8], tokens: Option<&'a [LocatedToken]>) -> Self {
         assert!(src.len() < u32::MAX as usize);
-        Lexer { src, pos: 0 }
+        Lexer {
+            src,
+            pos: 0,
+            tokens,
+        }
     }
 
     pub fn next_token(&mut self) -> Result<Token, Error> {
+        if let Some(tokens) = self.tokens {
+            let Some(t) = tokens.get(self.pos) else {
+                // A system declaration probe ends at the end of its slice.
+                return Ok(Token {
+                    kind: TokenKind::Eof,
+                    start: self.src.len() as u32,
+                    len: 0,
+                });
+            };
+            self.pos += 1;
+            let token = t.token;
+            let start = token.start as usize;
+            match token.kind {
+                // An unsupported system declaration may be discarded, so
+                // report lexical errors only when the token is consumed.
+                TokenKind::Invalid => {
+                    let c = self.src[start];
+                    if c.is_ascii_alphabetic() {
+                        return Err(Error::at(
+                            token.start,
+                            "prefixed literals are not supported yet",
+                        ));
+                    }
+                    return Err(unexpected(token.start, c));
+                }
+                TokenKind::StringLiteral | TokenKind::CharLiteral => {
+                    // Stringification can produce an escaped closing quote.
+                    // Never let validation run into the next token.
+                    let end = start + token.len as usize;
+                    if literal_end(&self.src[..end], start)? != end {
+                        return Err(Error::at(token.start, "invalid string literal"));
+                    }
+                }
+                _ => {}
+            }
+            return Ok(token);
+        }
+        self.next_source_token()
+    }
+
+    fn next_source_token(&mut self) -> Result<Token, Error> {
         self.skip_trivia()?;
         let start = self.pos;
         let Some(&c) = self.src.get(start) else {
@@ -135,19 +199,22 @@ impl<'a> Lexer<'a> {
         };
 
         let kind = match c {
-            b'"' | b'\'' => self.literal(c)?,
+            b'"' | b'\'' => {
+                self.pos = literal_end(self.src, start)?;
+                literal_kind(c)
+            }
             b'0'..=b'9' => self.number(),
             b'.' if self.src.get(start + 1).is_some_and(u8::is_ascii_digit) => self.number(),
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                 self.skip_word();
-                keyword(&self.src[start..self.pos]).unwrap_or(TokenKind::Ident)
+                word_kind(&self.src[start..self.pos])
             }
-            _ => match self.punctuator(c) {
+            _ => match Self::punctuator(&self.src[start..]) {
                 Some((kind, len)) => {
                     self.pos += len;
                     kind
                 }
-                None => return Err(self.unexpected(c)),
+                None => return Err(unexpected(self.pos as u32, c)),
             },
         };
         Ok(self.token(kind, start))
@@ -161,12 +228,13 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// The punctuator starting with `c` at the current position, and its
+    /// The punctuator at the start of a nonempty slice and its
     /// length. The longest one wins: `<<=` before `<<` before `<`.
-    fn punctuator(&self, c: u8) -> Option<(TokenKind, usize)> {
+    pub fn punctuator(src: &[u8]) -> Option<(TokenKind, usize)> {
         use TokenKind::*;
-        let next = self.src.get(self.pos + 1).copied();
-        let after = self.src.get(self.pos + 2).copied();
+        let c = src[0];
+        let next = src.get(1).copied();
+        let after = src.get(2).copied();
         Some(match (c, next) {
             (b'(', _) => (LParen, 1),
             (b')', _) => (RParen, 1),
@@ -216,42 +284,6 @@ impl<'a> Lexer<'a> {
             (b'>', _) => (Gt, 1),
             _ => return None,
         })
-    }
-
-    fn unexpected(&self, c: u8) -> Error {
-        let pos = self.pos as u32;
-        match c {
-            _ if c.is_ascii_graphic() => Error::at(pos, format!("unexpected '{}'", c as char)),
-            _ => Error::at(pos, format!("unexpected byte 0x{c:02X}")),
-        }
-    }
-
-    fn literal(&mut self, quote: u8) -> Result<TokenKind, Error> {
-        let start = self.pos;
-        self.pos += 1;
-        let mut escaped = false;
-        while let Some(&c) = self.src.get(self.pos) {
-            match c {
-                b'\n' | b'\r' => break,
-                0 | 0x80..=0xff => return Err(self.unexpected(c)),
-                _ if c == quote && !escaped => {
-                    self.pos += 1;
-                    return Ok(if quote == b'"' {
-                        TokenKind::StringLiteral
-                    } else {
-                        TokenKind::CharLiteral
-                    });
-                }
-                _ => escaped = c == b'\\' && !escaped,
-            }
-            self.pos += 1;
-        }
-        let msg = if quote == b'"' {
-            "unterminated string literal"
-        } else {
-            "unterminated character constant"
-        };
-        Err(Error::at(start as u32, msg))
     }
 
     fn number(&mut self) -> TokenKind {
@@ -312,6 +344,32 @@ impl<'a> Lexer<'a> {
                 _ => return Ok(()),
             }
         }
+    }
+}
+
+fn literal_end(src: &[u8], start: usize) -> Result<usize, Error> {
+    let quote = src[start];
+    let mut escaped = false;
+    for (i, &c) in src.iter().enumerate().skip(start + 1) {
+        match c {
+            b'\n' | b'\r' => break,
+            0 | 0x80..=0xff => return Err(unexpected(i as u32, c)),
+            _ if c == quote && !escaped => return Ok(i + 1),
+            _ => escaped = c == b'\\' && !escaped,
+        }
+    }
+    let msg = if quote == b'"' {
+        "unterminated string literal"
+    } else {
+        "unterminated character constant"
+    };
+    Err(Error::at(start as u32, msg))
+}
+
+fn unexpected(pos: u32, c: u8) -> Error {
+    match c {
+        _ if c.is_ascii_graphic() => Error::at(pos, format!("unexpected '{}'", c as char)),
+        _ => Error::at(pos, format!("unexpected byte 0x{c:02X}")),
     }
 }
 
