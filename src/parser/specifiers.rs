@@ -88,7 +88,10 @@ impl<'a> Parser<'a, '_> {
         let name = self.text(token);
         let used = match self.scopes.last() {
             Some(s) => self.locals[s.locals_len..].iter().any(|l| l.name == name),
-            None => self.globals.contains_key(name) || self.func_ids.contains_key(name),
+            None => {
+                !self.block_only.contains(name)
+                    && (self.globals.contains_key(name) || self.func_ids.contains_key(name))
+            }
         };
         if used || self.local_type_or_enum(name) {
             return Err(Error::at(token.start, format!("redefinition of '{name}'")));

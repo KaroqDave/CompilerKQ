@@ -38,6 +38,8 @@ pub struct Parser<'a, 'input> {
     funcs: Vec<FuncInfo>,
     func_ids: HashMap<&'a str, FuncId>,
     globals: HashMap<&'a str, (Ty, DataRef)>,
+    // Retain linkage across scopes even when a name has no file-scope binding.
+    block_only: HashSet<&'a str>,
     symbols: Vec<ObjectSymbol<'a>>,
     inline_bodies: Vec<(Function<'a>, Ast)>,
     tags: Vec<(&'a str, Ty)>,
@@ -150,6 +152,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             funcs: Vec::new(),
             func_ids: HashMap::new(),
             globals: HashMap::new(),
+            block_only: HashSet::new(),
             symbols: Vec::new(),
             inline_bodies: Vec::new(),
             tags: Vec::new(),

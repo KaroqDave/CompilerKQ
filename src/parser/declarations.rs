@@ -178,6 +178,7 @@ impl<'a> Parser<'a, '_> {
         if self.visible_name(name).is_some() {
             return Err(Error::at(token.start, format!("redefinition of '{name}'")));
         }
+        self.block_only.remove(name);
         if internal
             && self.internal.insert(name)
             && (self.func_ids.contains_key(name) || self.globals.contains_key(name))
@@ -594,6 +595,19 @@ impl<'a> Parser<'a, '_> {
         Ok(name)
     }
 
+    fn bind_external(&mut self, token: Token, data: DataRef, ty: Ty) -> Result<(), Error> {
+        let first = self.scopes.last().expect("a block is open").locals_len;
+        let name = self.text(token);
+        if let Some(old) = self.locals[first..].iter_mut().find(|l| l.name == name) {
+            // Compatible redeclarations are permitted in the same block.
+            if old.data == Some(data) {
+                old.ty = ty;
+                return Ok(());
+            }
+        }
+        self.add_static(token, data, ty)
+    }
+
     pub(super) fn declaration(&mut self, ast: &mut Ast) -> Result<StmtId, Error> {
         let mut storage = Storage::default();
         let base = self.specifiers(ast, Some(&mut storage))?;
@@ -619,13 +633,11 @@ impl<'a> Parser<'a, '_> {
                     ));
                 }
                 let name = self.text(token);
-                let first = self.scopes.last().expect("a block is open").locals_len;
-                if self.local_type_or_enum(name)
-                    || self.locals[first..].iter().any(|l| l.name == name)
-                {
-                    return Err(Error::at(token.start, format!("redefinition of '{name}'")));
+                if !self.func_ids.contains_key(name) {
+                    self.block_only.insert(name);
                 }
-                self.declare_function(token, ty)?;
+                let id = self.declare_function(token, ty)?;
+                self.bind_external(token, DataRef::Function(id), ty)?;
             } else if external {
                 if self.tok.kind == TokenKind::Assign {
                     return Err(Error::at(
@@ -633,9 +645,13 @@ impl<'a> Parser<'a, '_> {
                         "block-scope extern cannot have an initializer",
                     ));
                 }
+                let name = self.text(token);
+                if !self.globals.contains_key(name) {
+                    self.block_only.insert(name);
+                }
                 self.declare_object(token, ty, false)?;
-                let (ty, data) = self.globals[self.text(token)];
-                self.add_static(token, data, ty)?;
+                let (ty, data) = self.globals[name];
+                self.bind_external(token, data, ty)?;
             } else {
                 self.object(ast, Some(token), ty, token.start, persistent)?;
             }

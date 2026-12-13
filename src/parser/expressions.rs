@@ -708,22 +708,25 @@ impl Parser<'_, '_> {
                 {
                     let width = self.types[local.ty].width();
                     let expr = match local.data {
+                        Some(DataRef::Function(id)) => Expr::Function(id),
                         Some(data) => Expr::Global(data, width),
                         None => Expr::Local(local.slot, width),
                     };
                     Some((local.ty, expr))
+                } else if self.block_only.contains(name) {
+                    None
+                } else if let Some(&(ty, data)) = self.globals.get(name) {
+                    Some((ty, Expr::Global(data, self.types[ty].width())))
                 } else {
-                    self.globals
+                    self.func_ids
                         .get(name)
-                        .map(|&(ty, data)| (ty, Expr::Global(data, self.types[ty].width())))
+                        .map(|&id| (self.funcs[id.0 as usize].ty, Expr::Function(id)))
                 };
                 let value = if let Some((ty, expr)) = object {
+                    if let Expr::Function(id) = expr {
+                        self.funcs[id.0 as usize].called = true;
+                    }
                     self.node(ast, expr, ty, 0)?
-                } else if let Some(&func) = self.func_ids.get(name) {
-                    let info = &mut self.funcs[func.0 as usize];
-                    info.called = true;
-                    let ty = info.ty;
-                    self.node(ast, Expr::Function(func), ty, 0)?
                 } else if is_call {
                     return Err(Error::at(
                         tok.start,
