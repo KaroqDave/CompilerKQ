@@ -13,6 +13,7 @@ mod scan;
 mod stats;
 mod types;
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -101,11 +102,25 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+type InputFiles = HashSet<(u64, u64)>;
+
 fn build(opts: &Options) -> Result<(), String> {
-    let products = compile_all(opts)?;
+    let inputs = opts
+        .inputs
+        .iter()
+        .map(|input| {
+            fs::metadata(input)
+                .map(|file| (file.dev(), file.ino()))
+                .map_err(|e| format!("kqcc: error: cannot read '{input}': {e}"))
+        })
+        .collect::<Result<InputFiles, _>>();
+    // With an incomplete set, skip cache writes and let the workers
+    // report read and compilation errors in command-line order.
+    let products = compile_all(opts, inputs.as_ref().ok())?;
+    let inputs = inputs?;
     let write = |path: &Path, bytes: &[u8]| {
         Metric::Write
-            .time(|| write_output(&opts.inputs, path, bytes, opts.mode))
+            .time(|| write_output(&inputs, path, bytes, opts.mode))
             .map_err(|e| format!("kqcc: error: cannot write '{}': {e}", path.display()))
     };
     if opts.mode == Mode::Executable {
@@ -181,7 +196,12 @@ fn compile(
     })
 }
 
-fn process(input: &str, opts: &Options, warnings: &mut Vec<String>) -> Result<Product, String> {
+fn process(
+    input: &str,
+    opts: &Options,
+    inputs: Option<&InputFiles>,
+    warnings: &mut Vec<String>,
+) -> Result<Product, String> {
     let src = Metric::Read
         .time(|| fs::read(input))
         .map_err(|e| format!("kqcc: error: cannot read '{input}': {e}"))?;
@@ -194,9 +214,10 @@ fn process(input: &str, opts: &Options, warnings: &mut Vec<String>) -> Result<Pr
     if input.ends_with(".o") {
         return Ok(Product::Object(src));
     }
-    let Some(dir) = opts
+    let Some((dir, inputs)) = opts
         .incremental
         .as_deref()
+        .zip(inputs)
         .filter(|_| opts.mode != Mode::Preprocess)
     else {
         return translate(input, src, opts, warnings, None);
@@ -212,7 +233,7 @@ fn process(input: &str, opts: &Options, warnings: &mut Vec<String>) -> Result<Pr
             .recursive(true)
             .mode(0o700)
             .create(dir)
-            .and_then(|()| write_output(&opts.inputs, &path, &bytes, Mode::Object))
+            .and_then(|()| write_output(inputs, &path, &bytes, Mode::Object))
             .map_err(|e| {
                 format!(
                     "kqcc: error: cannot write function cache '{}': {e}",
@@ -245,7 +266,7 @@ fn translate(
     pp.with_tokens(|lexer| compile(lexer, object, cache))
 }
 
-fn compile_all(opts: &Options) -> Result<Vec<Product>, String> {
+fn compile_all(opts: &Options, inputs: Option<&InputFiles>) -> Result<Vec<Product>, String> {
     let count = opts.inputs.len();
     let next = AtomicUsize::new(0);
     thread::scope(|scope| {
@@ -262,7 +283,7 @@ fn compile_all(opts: &Options) -> Result<Vec<Product>, String> {
                                 break;
                             };
                             let mut warnings = Vec::new();
-                            let result = process(input, opts, &mut warnings);
+                            let result = process(input, opts, inputs, &mut warnings);
                             done.push((i, warnings, result));
                         }
                         done
@@ -369,7 +390,7 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
         }
     }
     if mode == Mode::Object && output.is_none() {
-        let mut paths = std::collections::HashSet::new();
+        let mut paths = HashSet::new();
         for input in &inputs {
             let path = object_path(input)?;
             if !paths.insert(path.clone()) {
@@ -399,14 +420,11 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
     })
 }
 
-fn write_output(inputs: &[String], output: &Path, bytes: &[u8], mode: Mode) -> io::Result<()> {
+fn write_output(inputs: &InputFiles, output: &Path, bytes: &[u8], mode: Mode) -> io::Result<()> {
     match fs::metadata(output) {
         Ok(dest) => {
-            for input in inputs {
-                let src = fs::metadata(input)?;
-                if (src.dev(), src.ino()) == (dest.dev(), dest.ino()) {
-                    return Err(io::Error::other("input and output are the same file"));
-                }
+            if inputs.contains(&(dest.dev(), dest.ino())) {
+                return Err(io::Error::other("input and output are the same file"));
             }
             if !dest.is_file() {
                 return Err(io::Error::other("output is not a regular file"));

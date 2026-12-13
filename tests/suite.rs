@@ -691,6 +691,35 @@ int main(void) { return read(&s) + size(); }",
 }
 
 #[test]
+fn incremental_replacement_preserves_inputs_and_read_errors() {
+    let dir = incremental_dir("incremental-inputs");
+    fs::write(dir.join("file.c"), "int main(void) { return 1; }").unwrap();
+    incremental_build(&dir, &["file.c"], 1, 0);
+    fs::write(dir.join("file.c"), "int main(void) { return 2; }").unwrap();
+    let failed = driver(&dir, &["--incremental", "cache", "file.c", "absent.c"]);
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(text(&failed.stderr).contains("cannot read 'absent.c'"));
+
+    // A snapshot can alias another worker's input through a hard link.
+    let snapshot = fs::read_dir(dir.join("cache"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::remove_file(&snapshot).unwrap();
+    fs::write(dir.join("other.c"), "int other;").unwrap();
+    fs::hard_link(dir.join("other.c"), &snapshot).unwrap();
+    let failed = driver(
+        &dir,
+        &["--incremental", "cache", "-j2", "file.c", "other.c"],
+    );
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(text(&failed.stderr).contains("input and output are the same file"));
+    assert_eq!(fs::read(snapshot).unwrap(), b"int other;");
+}
+
+#[test]
 fn incremental_ignores_damaged_snapshots_and_skips_preprocessing_only() {
     let dir = incremental_dir("incremental-cache");
     fs::write(dir.join("input.c"), "int main(void) { return 42; }").unwrap();
