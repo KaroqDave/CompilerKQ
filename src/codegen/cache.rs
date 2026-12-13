@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hasher};
-use std::os::unix::fs::MetadataExt;
+use std::io::Read;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -141,6 +142,21 @@ fn append(out: &mut Vec<u8>, value: &[u8]) {
     out.extend_from_slice(value);
 }
 
+// A concurrent writer may already have published a new update. Check
+// the trailer on the same open file before reading a possibly stale payload.
+fn read_changes(path: &Path, base_sum: &[u8], changes: &mut Vec<u8>) -> io::Result<()> {
+    let file = fs::File::open(path)?;
+    let Some(len) = file.metadata()?.len().checked_sub(8) else {
+        return Ok(());
+    };
+    let mut sum = [0; 8];
+    file.read_exact_at(&mut sum, len)?;
+    if sum == base_sum {
+        file.take(len).read_to_end(changes)?;
+    }
+    Ok(())
+}
+
 fn decode<'a>(bytes: &'a [u8], header: &[u8]) -> Option<HashMap<&'a [u8], Entry<'a>>> {
     let (mut bytes, sum) = bytes.strip_prefix(header)?.split_last_chunk()?;
     if checksum(bytes) != u64::from_le_bytes(*sum) {
@@ -181,13 +197,8 @@ impl<'a> Cache<'a> {
         let entries = decode(base, &pending).unwrap_or_default();
         let update = path.with_extension("changes");
         let changes = if !entries.is_empty() && update.is_file() {
-            *changes = fs::read(update)?;
-            // A concurrent writer may already have replaced either file.
-            // Only apply changes saved against this base checksum.
-            changes
-                .strip_suffix(&base[base.len() - 8..])
-                .and_then(|bytes| decode(bytes, &pending))
-                .unwrap_or_default()
+            read_changes(&update, &base[base.len() - 8..], changes)?;
+            decode(changes, &pending).unwrap_or_default()
         } else {
             HashMap::new()
         };
@@ -267,4 +278,23 @@ impl<'a> Cache<'a> {
         }
         Some((self.path, self.pending))
     }
+}
+
+#[test]
+fn only_matching_updates_load_the_payload() {
+    use std::io::Write;
+
+    let path = std::env::temp_dir().join(format!("kqcc-{}.changes", std::process::id()));
+    let mut file = fs::File::create_new(&path).unwrap();
+    file.write_all(b"payload").unwrap();
+    let mut changes = Vec::new();
+    read_changes(&path, b"snapshot", &mut changes).unwrap();
+    assert!(changes.is_empty());
+
+    file.write_all(b"snapshot").unwrap();
+    read_changes(&path, b"new-base", &mut changes).unwrap();
+    assert!(changes.is_empty());
+    read_changes(&path, b"snapshot", &mut changes).unwrap();
+    assert_eq!(changes, b"payload");
+    fs::remove_file(path).unwrap();
 }

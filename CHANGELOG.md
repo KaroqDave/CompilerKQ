@@ -34,6 +34,7 @@ All notable changes to this project are documented here. The format follows
   initialise variables such as `environ`.
 - Check input file identities once per build and preserve missing-source
   diagnostics during cache updates.
+- Skip obsolete cache update payloads after replacing a snapshot.
 - Reject a type name used as an expression when a typedef hides an outer
   variable with the same name.
 - Preserve bit-field values through assignments, increments and comma
