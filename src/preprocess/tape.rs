@@ -6,6 +6,7 @@ use super::{Failure, Group, Loc, Token};
 use crate::stats::Metric;
 use std::collections::HashMap;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -21,17 +22,24 @@ pub(super) enum Contents {
     Shared(Arc<Header>),
 }
 
-fn read(path: &Path) -> Result<String, String> {
-    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+fn read(path: &Path, options: &super::Options) -> Result<String, String> {
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let info = file.metadata().map_err(|e| e.to_string())?;
+    options
+        .headers
+        .lock()
+        .unwrap()
+        .insert((info.dev(), info.ino()));
+    let text = std::io::read_to_string(file).map_err(|e| e.to_string())?;
     Metric::Headers.add(1);
     Metric::HeaderBytes.add(text.len());
     Ok(text)
 }
 
 impl Contents {
-    pub fn read(path: &Path, cache: Option<&Cache>) -> Result<Self, String> {
-        let Some(cache) = cache else {
-            return read(path).map(Self::Local);
+    pub fn read(path: &Path, options: &super::Options) -> Result<Self, String> {
+        let Some(cache) = &options.cache else {
+            return read(path, options).map(Self::Local);
         };
         // Release the table lock before doing I/O. Unrelated headers can
         // load concurrently and nested includes never hold a cache lock.
@@ -47,7 +55,7 @@ impl Contents {
             }
         };
         entry
-            .get_or_init(|| read(path).map(|text| Arc::new(Header::new(text))))
+            .get_or_init(|| read(path, options).map(|text| Arc::new(Header::new(text))))
             .clone()
             .map(Self::Shared)
     }

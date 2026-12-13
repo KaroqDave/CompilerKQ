@@ -116,8 +116,18 @@ fn build(opts: &Options) -> Result<(), String> {
         .collect::<Result<InputFiles, _>>();
     // With an incomplete set, skip cache writes and let the workers
     // report read and compilation errors in command-line order.
-    let products = compile_all(opts, inputs.as_ref().ok())?;
-    let inputs = inputs?;
+    let compiled = compile_all(opts, inputs.is_ok())?;
+    let mut inputs = inputs?;
+    // Another worker may include the destination of a cache update.
+    // Wait until every translation unit has finished discovering headers.
+    inputs.extend(opts.pp.headers.lock().unwrap().drain());
+    let mut products = Vec::with_capacity(compiled.len());
+    for (product, update) in compiled {
+        if let Some((path, bytes)) = update {
+            Metric::Cache.time(|| write_cache(&inputs, &path, &bytes))?;
+        }
+        products.push(product);
+    }
     let write = |path: &Path, bytes: &[u8]| {
         Metric::Write
             .time(|| write_output(&inputs, path, bytes, opts.mode))
@@ -196,12 +206,14 @@ fn compile(
     })
 }
 
+type Compiled = (Product, Option<(PathBuf, Vec<u8>)>);
+
 fn process(
     input: &str,
     opts: &Options,
-    inputs: Option<&InputFiles>,
+    cache_enabled: bool,
     warnings: &mut Vec<String>,
-) -> Result<Product, String> {
+) -> Result<Compiled, String> {
     let src = Metric::Read
         .time(|| fs::read(input))
         .map_err(|e| format!("kqcc: error: cannot read '{input}': {e}"))?;
@@ -212,15 +224,14 @@ fn process(
         ));
     }
     if input.ends_with(".o") {
-        return Ok(Product::Object(src));
+        return Ok((Product::Object(src), None));
     }
-    let Some((dir, inputs)) = opts
+    let Some(dir) = opts
         .incremental
         .as_deref()
-        .zip(inputs)
-        .filter(|_| opts.mode != Mode::Preprocess)
+        .filter(|_| cache_enabled && opts.mode != Mode::Preprocess)
     else {
-        return translate(input, src, opts, warnings, None);
+        return translate(input, src, opts, warnings, None).map(|p| (p, None));
     };
     let mut bytes = Default::default();
     let mut cache = Metric::Cache
@@ -228,20 +239,21 @@ fn process(
         .map_err(|e| format!("kqcc: error: cannot read function cache for '{input}': {e}"))?;
     let result = translate(input, src, opts, warnings, Some(&mut cache))?;
     let _timer = Metric::Cache.start();
-    if let Some((path, bytes)) = cache.finish() {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .and_then(|()| write_output(inputs, &path, &bytes, Mode::Object))
-            .map_err(|e| {
-                format!(
-                    "kqcc: error: cannot write function cache '{}': {e}",
-                    path.display()
-                )
-            })?;
-    }
-    Ok(result)
+    Ok((result, cache.finish()))
+}
+
+fn write_cache(inputs: &InputFiles, path: &Path, bytes: &[u8]) -> Result<(), String> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path.parent().expect("cache file has a directory"))
+        .and_then(|()| write_output(inputs, path, bytes, Mode::Object))
+        .map_err(|e| {
+            format!(
+                "kqcc: error: cannot write function cache '{}': {e}",
+                path.display()
+            )
+        })
 }
 
 fn translate(
@@ -266,7 +278,7 @@ fn translate(
     pp.with_tokens(|lexer| compile(lexer, object, cache))
 }
 
-fn compile_all(opts: &Options, inputs: Option<&InputFiles>) -> Result<Vec<Product>, String> {
+fn compile_all(opts: &Options, cache_enabled: bool) -> Result<Vec<Compiled>, String> {
     let count = opts.inputs.len();
     let next = AtomicUsize::new(0);
     thread::scope(|scope| {
@@ -283,7 +295,7 @@ fn compile_all(opts: &Options, inputs: Option<&InputFiles>) -> Result<Vec<Produc
                                 break;
                             };
                             let mut warnings = Vec::new();
-                            let result = process(input, opts, inputs, &mut warnings);
+                            let result = process(input, opts, cache_enabled, &mut warnings);
                             done.push((i, warnings, result));
                         }
                         done

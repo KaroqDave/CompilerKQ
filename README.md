@@ -260,7 +260,8 @@ as `gcc -no-pie main.o helper.o -o program`.
 The exit status is 0 on success, 1 for compilation, linking or file errors,
 and 2 when the command line is wrong.
 
-Outputs must be different files from all inputs. An existing executable is
+Outputs and cache writes must be different files from all inputs, including
+headers read during preprocessing. An existing executable is
 replaced only after the new one has been written successfully.
 
 ## How it works

@@ -30,6 +30,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Protect included headers from output and incremental cache writes.
+
 - Keep directives together across multiline block comments.
 
 - Respect block scope and shadowing for external objects and functions.

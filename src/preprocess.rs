@@ -26,6 +26,7 @@ pub struct Options {
     pub includes: Vec<PathBuf>,
     pub definitions: Vec<(bool, String)>,
     pub cache: Option<tape::Cache>,
+    pub headers: std::sync::Mutex<crate::InputFiles>,
 }
 
 #[derive(Clone, Debug)]
@@ -733,7 +734,7 @@ impl<'a> Preprocessor<'a> {
                     return Err(Failure::at(loc, "include nesting exceeds 128 files"));
                 }
                 let included = Metric::HeaderRead
-                    .time(|| Contents::read(&target, self.options.cache.as_ref()))
+                    .time(|| Contents::read(&target, self.options))
                     .map_err(|e| {
                         Failure::at(loc, format!("cannot read '{}': {e}", target.display()))
                     })?;

@@ -466,6 +466,44 @@ fn link_failure_preserves_previous_output() {
 }
 
 #[test]
+fn protect_included_headers_from_output_and_cache_writes() {
+    let dir = incremental_dir("header-output");
+    let source = "#define VALUE 42\n";
+    fs::write(dir.join("value.h"), source).unwrap();
+    fs::write(dir.join("nested.h"), "#include \"value.h\"\n").unwrap();
+    fs::write(
+        dir.join("unit.c"),
+        "#include \"nested.h\"\nint main(void) {return VALUE;}",
+    )
+    .unwrap();
+    for mode in [vec![], vec!["-c"], vec!["-E"]] {
+        let mut args = mode;
+        args.extend(["unit.c", "-o", "value.h"]);
+        let result = driver(&dir, &args);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(text(&result.stderr).contains("input and output are the same file"));
+        assert_eq!(fs::read_to_string(dir.join("value.h")).unwrap(), source);
+    }
+
+    fs::write(dir.join("other.c"), "int other(void){return 1;}").unwrap();
+    incremental_build(&dir, &["-c", "other.c"], 1, 0);
+    let path = fs::read_dir(dir.join("cache"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::remove_file(&path).unwrap();
+    fs::hard_link(dir.join("value.h"), &path).unwrap();
+    for jobs in ["-j1", "-j2"] {
+        let result = driver(&dir, &["--incremental", "cache", jobs, "other.c", "unit.c"]);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(text(&result.stderr).contains("input and output are the same file"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    }
+}
+
+#[test]
 fn output_cannot_replace_source() {
     let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let src = tmp.join("collision.c");
