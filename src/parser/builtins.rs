@@ -42,14 +42,16 @@ impl Parser<'_, '_> {
             choices.push(key);
             self.expect(Colon, "':'")?;
             let expr = self.assignment(ast)?;
-            match key {
-                None => default = Some(expr),
-                Some(k) if ty.is_some_and(|t| self.types.composite(k, t).is_some()) => {
-                    if selected.replace(expr).is_some() {
-                        return Err(Error::at(start, "multiple matching generic associations"));
-                    }
+            if key.is_none() {
+                default = Some(expr);
+            } else if key
+                .zip(ty)
+                .is_some_and(|(k, t)| self.types.composite(k, t).is_some())
+            {
+                if selected.is_some() {
+                    return Err(Error::at(start, "multiple matching generic associations"));
                 }
-                _ => {}
+                selected = Some(expr);
             }
             if self.eat(RParen)? {
                 break;
