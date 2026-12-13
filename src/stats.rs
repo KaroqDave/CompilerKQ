@@ -10,6 +10,7 @@ use std::time::Instant;
 pub enum Metric {
     Read,
     Preprocess,
+    Refill,
     Lookup,
     HeaderRead,
     Tokenize,
@@ -109,7 +110,12 @@ pub fn report(start: Instant) {
         (Link, "linking"),
         (Write, "output write"),
     ] {
-        eprintln!("    {label}: {:.3}", metric.total() as f64 / 1e6);
+        let nanos = match metric {
+            Preprocess => metric.total() + Refill.total(),
+            Parse => metric.total().saturating_sub(Refill.total()),
+            _ => metric.total(),
+        };
+        eprintln!("    {label}: {:.3}", nanos as f64 / 1e6);
     }
     for (metric, label) in [
         (InputBytes, "input bytes"),

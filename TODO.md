@@ -26,7 +26,8 @@ found in earlier versions and the tests that cover them.
       investigate parsing supported system declarations only once.
 - [x] **12. KQ Atoms.** Evaluate compact tokens and interned identifiers for
       macro and symbol lookup. [Measurements](CONTRIBUTING.md#identifier-lookup).
-- [ ] **13. KQ Flow.** Stream tokens to the parser and expand macros on demand.
+- [x] **13. KQ Flow.** Stream tokens to the parser and expand macros on demand.
+      [Measurements](CONTRIBUTING.md#streaming-preprocessing).
 - [ ] **14. KQ Header Tape.** Reuse scanned headers across translation units
       while evaluating directives in each file's own macro environment.
 - [ ] **15. Faster lexical scanning.** Compare word-at-a-time and SIMD scanning

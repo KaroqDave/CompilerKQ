@@ -1,8 +1,9 @@
 //! Supply tokens to the parser, either by scanning source bytes on demand
-//! or by advancing through a preprocessed token slice. Both borrow token
-//! spellings by offset and length.
+//! or by pulling from the preprocessor. Both borrow spellings by offset
+//! and length.
 
-use crate::diag::{Error, Loc};
+use crate::diag::Error;
+use crate::preprocess::Stream;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TokenKind {
@@ -114,12 +115,6 @@ pub struct Token {
     pub len: u32,
 }
 
-#[derive(Clone, Copy)]
-pub struct LocatedToken {
-    pub token: Token,
-    pub loc: Loc,
-}
-
 pub fn word_kind(text: &[u8]) -> TokenKind {
     keyword(text).unwrap_or(TokenKind::Ident)
 }
@@ -132,65 +127,109 @@ pub fn literal_kind(quote: u8) -> TokenKind {
     }
 }
 
-#[derive(Clone)]
-pub struct Lexer<'a> {
+pub struct Lexer<'a, 'input> {
     src: &'a [u8],
     pos: usize,
-    tokens: Option<&'a [LocatedToken]>,
+    input: Input<'a, 'input>,
 }
 
-impl<'a> Lexer<'a> {
-    /// `src` must be shorter than 4 GiB so that positions fit in a `u32`.
-    pub fn new(src: &'a [u8], tokens: Option<&'a [LocatedToken]>) -> Self {
+enum Input<'a, 'input> {
+    Source,
+    Stream(&'input mut Stream<'a>),
+    Declaration(&'input [Token], u32),
+}
+
+impl<'a, 'input> Lexer<'a, 'input> {
+    pub fn new(src: &'a [u8]) -> Self {
         assert!(src.len() < u32::MAX as usize);
-        Lexer {
+        Self {
             src,
             pos: 0,
-            tokens,
+            input: Input::Source,
         }
     }
 
+    pub fn stream(stream: &'input mut Stream<'a>) -> Self {
+        Self {
+            src: &[],
+            pos: 0,
+            input: Input::Stream(stream),
+        }
+    }
+
+    pub fn declaration(src: &'a [u8], base: u32, tokens: &'input [Token]) -> Self {
+        Self {
+            src,
+            pos: 0,
+            input: Input::Declaration(tokens, base),
+        }
+    }
+
+    pub fn bytes(&self, token: Token) -> &'a [u8] {
+        let start = match &self.input {
+            Input::Source => token.start,
+            Input::Stream(stream) => return stream.bytes(token),
+            Input::Declaration(_, base) => token.start - base,
+        };
+        &self.src[start as usize..][..token.len as usize]
+    }
+
+    pub fn peek(&mut self) -> Result<Token, Error> {
+        let pos = self.pos;
+        let token = self.read(false);
+        self.pos = pos;
+        token
+    }
+
     pub fn next_token(&mut self) -> Result<Token, Error> {
-        if let Some(tokens) = self.tokens {
-            let Some(t) = tokens.get(self.pos) else {
-                // A system declaration probe ends at the end of its slice.
-                return Ok(Token {
+        self.read(true)
+    }
+
+    #[inline]
+    fn read(&mut self, advance: bool) -> Result<Token, Error> {
+        let token = match &mut self.input {
+            Input::Source => {
+                let token = self.next_source_token()?;
+                if token.kind != TokenKind::Eof {
+                    crate::stats::Metric::Tokens.add(1);
+                }
+                return Ok(token);
+            }
+            Input::Stream(stream) => stream.read(advance)?,
+            Input::Declaration(tokens, base) => {
+                let token = tokens.get(self.pos).copied().unwrap_or(Token {
                     kind: TokenKind::Eof,
-                    start: self.src.len() as u32,
+                    start: *base + self.src.len() as u32,
                     len: 0,
                 });
-            };
-            self.pos += 1;
-            let token = t.token;
-            let start = token.start as usize;
-            match token.kind {
-                // An unsupported system declaration may be discarded, so
-                // report lexical errors only when the token is consumed.
-                TokenKind::Invalid => {
-                    let c = self.src[start];
-                    if c.is_ascii_alphabetic() {
-                        return Err(Error::at(
-                            token.start,
-                            "prefixed literals are not supported yet",
-                        ));
-                    }
-                    return Err(unexpected(token.start, c));
-                }
-                TokenKind::StringLiteral | TokenKind::CharLiteral => {
-                    // Stringification can produce an escaped closing quote.
-                    // Never let validation run into the next token.
-                    let end = start + token.len as usize;
-                    if literal_end(&self.src[..end], start)? != end {
-                        return Err(Error::at(token.start, "invalid string literal"));
-                    }
-                }
-                _ => {}
+                self.pos += 1;
+                token
             }
-            return Ok(token);
-        }
-        let token = self.next_source_token()?;
-        if token.kind != TokenKind::Eof {
-            crate::stats::Metric::Tokens.add(1);
+        };
+        match token.kind {
+            // Validate only on consumption. A system declaration containing
+            // an unsupported literal can still be discarded by its probe.
+            TokenKind::Invalid => {
+                let c = self.bytes(token)[0];
+                if c.is_ascii_alphabetic() {
+                    return Err(Error::at(
+                        token.start,
+                        "prefixed literals are not supported yet",
+                    ));
+                }
+                return Err(unexpected(token.start, c));
+            }
+            TokenKind::StringLiteral | TokenKind::CharLiteral => {
+                let bytes = self.bytes(token);
+                let end = literal_end(bytes, 0).map_err(|mut e| {
+                    e.pos = e.pos.map(|p| p + token.start);
+                    e
+                })?;
+                if end != bytes.len() {
+                    return Err(Error::at(token.start, "invalid string literal"));
+                }
+            }
+            _ => {}
         }
         Ok(token)
     }
@@ -379,9 +418,13 @@ fn unexpected(pos: u32, c: u8) -> Error {
 
 /// Decode one quoted token. Adjacent strings share a single terminator,
 /// which the parser adds after concatenation.
-pub fn decode_literal(src: &[u8], token: Token, mut emit: impl FnMut(u8)) -> Result<(), Error> {
+pub fn decode_literal(
+    spelling: &[u8],
+    token: Token,
+    mut emit: impl FnMut(u8),
+) -> Result<(), Error> {
     let start = token.start as usize;
-    let body = &src[start + 1..start + token.len as usize - 1];
+    let body = &spelling[1..spelling.len() - 1];
     let mut count = 0;
     let mut i = 0;
     while i < body.len() {

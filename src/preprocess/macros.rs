@@ -10,6 +10,7 @@ use crate::stats::Metric;
 pub(super) struct Macros {
     definitions: HashMap<Spelling, (usize, Definition)>,
     next_id: usize,
+    empty: Hidden,
     undefined_builtins: HashSet<String>,
 }
 
@@ -131,7 +132,7 @@ impl Macros {
         self.builtin(name) || self.definitions.contains_key(name.as_bytes())
     }
 
-    fn expandable(&self, token: &Token) -> bool {
+    pub(super) fn expandable(&self, token: &Token) -> bool {
         if token.kind != TokenKind::Ident {
             return false;
         }
@@ -146,14 +147,12 @@ impl Macros {
         tokens: Vec<Token>,
         builtins: &Builtins<'_>,
     ) -> Result<Vec<Token>, Failure> {
-        let _timer = Metric::Expand.start();
         if !tokens.iter().any(|t| self.expandable(t)) {
             return Ok(tokens);
         }
-        let empty = Rc::new(HideSet::EMPTY);
         let source = tokens.into_iter().map(|token| Item {
             token,
-            hidden: empty.clone(),
+            hidden: self.empty.clone(),
         });
         Expansion {
             macros: self,
@@ -236,12 +235,16 @@ impl std::ops::Deref for HideSet {
     }
 }
 
-impl HideSet {
-    const EMPTY: Self = Self::Inline {
-        ids: [0; 3],
-        len: 0,
-    };
+impl Default for HideSet {
+    fn default() -> Self {
+        Self::Inline {
+            ids: [0; 3],
+            len: 0,
+        }
+    }
+}
 
+impl HideSet {
     fn push(&mut self, id: usize) {
         match self {
             Self::Inline { ids, len } if (*len as usize) < ids.len() => {
@@ -298,6 +301,56 @@ struct Argument {
 const MAX_DEPTH: usize = 256;
 const MAX_WORK: usize = 64 << 20;
 
+// Keep the replacement stack across requests. A function-like macro can
+// consume tokens from both the stack and subsequent logical lines.
+#[derive(Default)]
+pub(super) struct Rescan {
+    pending: Vec<Item>,
+    lookahead: Option<Item>,
+    space: bool,
+    remaining: usize,
+}
+
+impl Rescan {
+    pub fn idle(&self) -> bool {
+        self.pending.is_empty() && self.lookahead.is_none()
+    }
+
+    pub fn defer(&mut self, token: Token, macros: &Macros) {
+        debug_assert!(self.idle());
+        self.lookahead = Some(Item {
+            token,
+            hidden: macros.empty.clone(),
+        });
+    }
+
+    #[inline(always)]
+    pub fn next(
+        &mut self,
+        macros: &Macros,
+        builtins: &Builtins<'_>,
+        mut source: impl FnMut() -> Result<Option<Token>, Failure>,
+    ) -> Result<Option<Token>, Failure> {
+        let mut expansion = Expansion {
+            macros,
+            builtins,
+            remaining: self.remaining,
+        };
+        let item = expansion.next(
+            self,
+            &mut || {
+                Ok(source()?.map(|token| Item {
+                    token,
+                    hidden: macros.empty.clone(),
+                }))
+            },
+            0,
+        )?;
+        self.remaining = expansion.remaining;
+        Ok(item.map(Token::from))
+    }
+}
+
 struct Expansion<'a> {
     macros: &'a Macros,
     builtins: &'a Builtins<'a>,
@@ -320,27 +373,49 @@ impl Expansion<'_> {
         source: impl Iterator<Item = Item>,
         depth: usize,
     ) -> Result<Vec<T>, Failure> {
-        let mut source = source.peekable();
-        let mut pending = Vec::new();
+        let mut state = Rescan::default();
         let mut output = Vec::with_capacity(source.size_hint().0);
-        let mut space = false;
-        while let Some(mut item) = pending.pop().or_else(|| {
-            // Only a fresh source token starts a new budget. Replacement
-            // tokens and recursive argument prescans share the caller's.
-            if depth == 0 {
-                self.remaining = MAX_WORK;
-            }
-            source.next()
-        }) {
-            item.token.space |= std::mem::take(&mut space);
+        let mut source = source;
+        while let Some(item) = self.next(&mut state, &mut || Ok(source.next()), depth)? {
+            output.push(item.into());
+        }
+        Ok(output)
+    }
+
+    #[inline(always)]
+    fn next(
+        &mut self,
+        state: &mut Rescan,
+        source: &mut impl FnMut() -> Result<Option<Item>, Failure>,
+        depth: usize,
+    ) -> Result<Option<Item>, Failure> {
+        let pending = &mut state.pending;
+        loop {
+            let mut item = if let Some(item) = pending.pop() {
+                item
+            } else {
+                // Argument prescans and all replacements share the budget
+                // of the invocation that read the original source token.
+                if depth == 0 {
+                    self.remaining = MAX_WORK;
+                }
+                match state.lookahead.take() {
+                    Some(item) => item,
+                    None => match source()? {
+                        Some(item) => item,
+                        None => return Ok(None),
+                    },
+                }
+            };
+            item.token.space |= std::mem::take(&mut state.space);
             let name = &item.token.text;
             if item.token.kind != TokenKind::Ident {
-                output.push(item.into());
-                continue;
+                return Ok(Some(item));
             }
             let loc = item.token.loc;
             Metric::Lookups.add(1);
             if name.as_bytes().starts_with(b"__") && self.macros.builtin(name) {
+                let _timer = (depth == 0).then(|| Metric::Expand.start());
                 Metric::Expansions.add(1);
                 let b = self.builtins;
                 let value = match name.as_ref() {
@@ -357,23 +432,27 @@ impl Expansion<'_> {
                     TokenKind::StringLiteral
                 };
                 item.token.text = value.into();
-                output.push(item.into());
-                continue;
+                return Ok(Some(item));
             }
             let Some((id, def)) = self.macros.definitions.get(name) else {
-                output.push(item.into());
-                continue;
+                return Ok(Some(item));
             };
-            if item.hidden.contains(id)
-                || (def.parameters.is_some()
-                    && pending
-                        .last()
-                        .or_else(|| source.peek())
-                        .is_none_or(|t| t.token.kind != TokenKind::LParen))
-            {
-                output.push(item.into());
-                continue;
+            if item.hidden.contains(id) {
+                return Ok(Some(item));
             }
+            if def.parameters.is_some() {
+                if pending.is_empty() && state.lookahead.is_none() {
+                    state.lookahead = source()?;
+                }
+                if pending
+                    .last()
+                    .or(state.lookahead.as_ref())
+                    .is_none_or(|t| t.token.kind != TokenKind::LParen)
+                {
+                    return Ok(Some(item));
+                }
+            }
+            let _timer = (depth == 0).then(|| Metric::Expand.start());
             Metric::Expansions.add(1);
             if depth >= MAX_DEPTH || item.hidden.len() >= MAX_DEPTH {
                 return Err(Failure::at(loc, "macro expansion is nested too deeply"));
@@ -383,8 +462,11 @@ impl Expansion<'_> {
                 size_of::<Item>() * (1 + def.body.len() + item.hidden.len()),
             )?;
             let arguments = if let Some(params) = &def.parameters {
-                let mut input = std::iter::from_fn(|| pending.pop().or_else(|| source.next()));
-                input.next(); // '('
+                pending.pop().or_else(|| state.lookahead.take()); // '('
+                let input = || match pending.pop() {
+                    Some(item) => Ok(Some(item)),
+                    None => source(),
+                };
                 let (args, closing) = self.arguments(input, params, &item.token)?;
                 // Only expansions enclosing *both* ends of the invocation
                 // remain disabled when it straddles a replacement boundary.
@@ -395,21 +477,20 @@ impl Expansion<'_> {
             };
             Rc::make_mut(&mut item.hidden).push(*id);
             let start = pending.len();
-            self.substitute(def, arguments, &item, depth, &mut pending)?;
+            self.substitute(def, arguments, &item, depth, pending)?;
             let replacement = &mut pending[start..];
             if let Some(first) = replacement.first_mut() {
                 first.token.space = item.token.space;
                 replacement.reverse();
             } else {
-                space = item.token.space;
+                state.space = item.token.space;
             }
         }
-        Ok(output)
     }
 
     fn arguments(
         &mut self,
-        input: impl Iterator<Item = Item>,
+        mut input: impl FnMut() -> Result<Option<Item>, Failure>,
         params: &Parameters,
         name: &Token,
     ) -> Result<(Vec<Argument>, Hidden), Failure> {
@@ -417,7 +498,7 @@ impl Expansion<'_> {
         let mut args = Vec::new();
         let mut current = Argument::default();
         let mut nesting = 0;
-        for item in input {
+        while let Some(item) = input()? {
             self.charge(
                 name.loc,
                 size_of::<Item>() + item.token.text.as_bytes().len(),

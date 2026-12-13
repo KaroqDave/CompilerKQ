@@ -41,7 +41,7 @@ impl Initializer {
     }
 }
 
-impl Parser<'_> {
+impl Parser<'_, '_> {
     pub(super) fn compound_literal(
         &mut self,
         ast: &mut Ast,
@@ -399,18 +399,10 @@ impl Parser<'_> {
         string_root: Option<Object>,
     ) -> Result<Store, Error> {
         let pos = self.tok.start;
-        let mut token = self.tok.kind;
-        let mut lexer = self.lexer.clone();
+        // A parenthesised string still initialises the entire array. Carry
+        // this through parsing so we never have to rewind the token stream.
         let value = self.assignment(ast)?;
-        let literal = if self.char_array(value.ty) && matches!(ast.expr(value.id), Expr::Global(..))
-        {
-            while token == TokenKind::LParen {
-                token = lexer.next_token()?.kind;
-            }
-            token == TokenKind::StringLiteral
-        } else {
-            false
-        };
+        let literal = value.string_literal;
         if let (true, Some(root)) = (literal, string_root) {
             list.path.pop();
             target = root;

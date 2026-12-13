@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl Parser<'_> {
+impl Parser<'_, '_> {
     pub(super) fn generic(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         use TokenKind::*;
         let pos = self.bump()?.start;

@@ -198,8 +198,8 @@ fn tokenize_into(line: &str, loc: Loc, out: &mut Vec<Token>) -> Result<(), Failu
     Ok(())
 }
 
-pub(super) struct Lines<'a> {
-    rest: &'a str,
+pub(super) struct Lines {
+    pos: usize,
     file: u32,
     pub line: u32,
     block: Option<Loc>,
@@ -208,10 +208,10 @@ pub(super) struct Lines<'a> {
     runs: Vec<(usize, u32)>,
 }
 
-impl<'a> Lines<'a> {
-    pub fn new(rest: &'a str, file: u32) -> Self {
+impl Lines {
+    pub fn new(rest: &str, file: u32) -> Self {
         Self {
-            rest,
+            pos: 0,
             file,
             line: 1,
             block: None,
@@ -233,11 +233,13 @@ impl<'a> Lines<'a> {
 
     pub fn next(
         &mut self,
+        text: &str,
         group: Option<&Group>,
         tokens: &mut Vec<Token>,
     ) -> Result<bool, Failure> {
         tokens.clear();
-        if self.rest.is_empty() {
+        let mut rest = &text[self.pos..];
+        if rest.is_empty() {
             if let Some(loc) = self.block {
                 return Err(Failure::at(loc, "unterminated comment"));
             }
@@ -245,24 +247,24 @@ impl<'a> Lines<'a> {
         }
         self.buffer.clear();
         self.runs.clear();
-        while !self.rest.is_empty() {
+        while !rest.is_empty() {
             self.runs.push((self.buffer.len(), self.line));
             let end = if self.cr {
-                self.rest
-                    .as_bytes()
+                rest.as_bytes()
                     .iter()
                     .position(|&b| matches!(b, b'\n' | b'\r'))
             } else {
-                self.rest.find('\n')
+                rest.find('\n')
             }
-            .unwrap_or(self.rest.len());
-            let (part, tail) = self.rest.split_at(end);
+            .unwrap_or(rest.len());
+            let (part, tail) = rest.split_at(end);
             self.line += 1;
-            self.rest = if tail.is_empty() {
+            rest = if tail.is_empty() {
                 tail
             } else {
                 tail.strip_prefix("\r\n").unwrap_or(&tail[1..])
             };
+            self.pos = text.len() - rest.len();
             if !tail.is_empty() && part.ends_with('\\') {
                 self.buffer
                     .extend_from_slice(&part.as_bytes()[..part.len() - 1]);

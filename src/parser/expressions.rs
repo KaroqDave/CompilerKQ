@@ -3,7 +3,7 @@
 
 use super::*;
 
-impl Parser<'_> {
+impl Parser<'_, '_> {
     pub(super) fn node(
         &self,
         ast: &mut Ast,
@@ -20,6 +20,7 @@ impl Parser<'_> {
             place,
             bitfield: None,
             null_cast: false,
+            string_literal: false,
         })
     }
 
@@ -87,6 +88,7 @@ impl Parser<'_> {
                 place: false,
                 bitfield: None,
                 null_cast: false,
+                string_literal: false,
                 ..value
             });
         }
@@ -379,9 +381,12 @@ impl Parser<'_> {
         self.field_result(ast, value, result_field)
     }
 
-    fn parenthesized_type(&self) -> Result<bool, Error> {
-        Ok(self.tok.kind == TokenKind::LParen
-            && self.is_type_token(self.lexer.clone().next_token()?))
+    fn parenthesized_type(&mut self) -> Result<bool, Error> {
+        if self.tok.kind != TokenKind::LParen {
+            return Ok(false);
+        }
+        let next = self.lexer.peek()?;
+        Ok(self.is_type_token(next))
     }
 
     fn unary(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
@@ -636,16 +641,22 @@ impl Parser<'_> {
             TokenKind::CharLiteral => {
                 self.bump()?;
                 let mut value = 0;
-                decode_literal(self.src, tok, |byte| value = byte as i8 as i32)?;
+                decode_literal(self.lexer.bytes(tok), tok, |byte| value = byte as i8 as i32)?;
                 self.node(ast, Expr::Int(value), Ty::INT, 0)
             }
             TokenKind::StringLiteral => {
                 let (data, len) = self.string(0)?;
                 let ty = self.types.array(Ty::CHAR, len, tok.start)?;
-                self.node(ast, Expr::Global(data, Width::Block(len)), ty, 0)
+                let mut value = self.node(ast, Expr::Global(data, Width::Block(len)), ty, 0)?;
+                value.string_literal = true;
+                Ok(value)
             }
             TokenKind::LParen => self.paren_expr(ast),
-            TokenKind::KwGeneric => self.generic(ast),
+            TokenKind::KwGeneric => {
+                let mut value = self.generic(ast)?;
+                value.string_literal = false;
+                Ok(value)
+            }
             TokenKind::Ident => {
                 self.bump()?;
                 let name = self.text(tok);

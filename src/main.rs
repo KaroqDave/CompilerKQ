@@ -150,12 +150,8 @@ fn object_path(input: &str) -> Result<PathBuf, String> {
     Ok(Path::new(name).with_extension("o"))
 }
 
-fn compile(
-    src: &[u8],
-    tokens: Option<&[lexer::LocatedToken]>,
-    object: bool,
-) -> Result<Product, Error> {
-    let mut parser = Metric::Parse.time(|| Parser::new(src, tokens))?;
+fn compile(lexer: lexer::Lexer<'_, '_>, object: bool) -> Result<Product, Error> {
+    let mut parser = Metric::Parse.time(|| Parser::new(lexer))?;
     let mut codegen = Codegen::new();
     // One tree, reused: each function is parsed, turned into code and
     // forgotten before the next one is read.
@@ -196,14 +192,14 @@ fn process(input: &str, opts: &Options, warnings: &mut Vec<String>) -> Result<Pr
     let timer = Metric::Preprocess.start();
     if !raw && !preprocess::needed(&src, &opts.pp) {
         drop(timer);
-        return compile(&src, None, object).map_err(|e| e.render(input, &src));
+        return compile(lexer::Lexer::new(&src), object).map_err(|e| e.render(input, &src));
     }
-    let output = preprocess::run(input, src, &opts.pp, raw, warnings)?;
-    drop(timer);
+    let pp = preprocess::Preprocessor::new(input, src, &opts.pp, warnings)?;
     if raw {
-        return Ok(Product::Output(output.bytes));
+        return pp.text().map(Product::Output);
     }
-    compile(&output.bytes, Some(&output.tokens), object).map_err(|e| output.render(&e))
+    drop(timer);
+    pp.with_tokens(|lexer| compile(lexer, object))
 }
 
 fn compile_all(opts: &Options) -> Result<Vec<Product>, String> {

@@ -194,9 +194,12 @@ with `-E`. Wall time runs from argument parsing's end through output writing.
 Stage times sum elapsed work across threads, so can exceed wall time. The
 indented stages are **part of** preprocessing, not extra time. Other work
 there includes deciding whether to preprocess, handling directives and
-preparing parser input. System declarations include filtering and trial
-parsing. Files that bypass preprocessing are lexed on demand during parsing;
-there is no clock read per token.
+preparing parser input. Time spent refilling the parser's token buffer
+counts towards preprocessing and is excluded from parsing. Macro expansion
+covers substitutions and argument prescans, which can include scanning
+further lines of a call. System declarations include collecting candidates
+and trial parsing. Files that bypass preprocessing are lexed on demand
+during parsing.
 
 Tokens scanned count source and header tokens before expansion, including
 directives and repeated on-demand lookahead, not replacement tokens. Macro
@@ -308,6 +311,36 @@ raised allocations for `sqlite3.c` from 187,071 to 238,516. Caching IDs
 for names in macro bodies slowed the macro input. Interning local variable
 names also slowed the generated input. We kept the original token layout
 and the linear search through a function's locals.
+
+#### Streaming preprocessing
+
+In step 13 the parser pulls batches of up to 256 ordinary C tokens.
+The preprocessor can pause in a replacement list and resume on the next
+request. A system declaration stays together until the parser can check
+it. Consumed token records are reused. The original source, spelling
+bytes and source locations remain available for names and diagnostics.
+A logical line or a macro argument can still be larger than a batch.
+
+| Input | Step 12 (ms) | Step 13 (ms) | Step 12 peak RSS (KiB) | Step 13 peak RSS (KiB) |
+|-------|-------------:|-------------:|-----------------------:|-----------------------:|
+| stdio | 1.527 | 1.612 | 3,696 | 3,620 |
+| Macros | 3.102 | 3.703 | 5,068 | 4,304 |
+| Array with 100,000 macro calls | 51.929 | 71.191 | 75,152 | 35,696 |
+| SQLite 3.50.4 engine | 84.951 | 91.526 | 39,400 | 28,760 |
+
+These are medians for `-c` on logical CPU 4 of the README machine,
+comparing release builds from `6f4fa1a` and step 13. After one warm-up,
+the two builds alternated starting order for 12 timed rounds. Peak RSS
+uses five separate runs with `--stats`. All four objects matched byte for
+byte. The first two inputs are from [release tuning](#release-tuning).
+The SQLite input is `sqlite3.c` alone.
+
+To reproduce the array input, put `#define F(x) ((x) + 1)` on the first
+line, then `int a[] = {`, then 100,000 lines of `F(41),` and finally `};`.
+With `int main(void) { return missing; }` added before the first line,
+both compilers reported the undeclared name. Time to reject the file fell
+from 28.946 ms to 0.515 ms. Successful builds used less memory but took
+longer, particularly when each macro call produced only a few tokens.
 
 ## Code style
 

@@ -10,6 +10,8 @@ mod initializers;
 mod numbers;
 mod specifiers;
 
+pub use declarations::HeaderTypes;
+
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
@@ -17,7 +19,7 @@ use crate::ast::{
     Slot, Stmt, StmtId, StmtList, UnaryOp, Width,
 };
 use crate::diag::Error;
-use crate::lexer::{Lexer, LocatedToken, Token, TokenKind, decode_literal};
+use crate::lexer::{Lexer, Token, TokenKind, decode_literal};
 use crate::types::{Field, Kind, Ty, Types};
 
 /// How deep expressions and statements may nest, counting each operator in a
@@ -28,9 +30,8 @@ pub const MAX_DEPTH: u32 = 10_000;
 /// Largest stack frame a function may have, in bytes.
 const MAX_FRAME: u32 = 1 << 30;
 
-pub struct Parser<'a> {
-    src: &'a [u8],
-    lexer: Lexer<'a>,
+pub struct Parser<'a, 'input> {
+    lexer: Lexer<'a, 'input>,
     /// The token being looked at; not consumed yet.
     tok: Token,
 
@@ -97,6 +98,7 @@ struct ParsedExpr {
     place: bool,
     bitfield: Option<BitField>,
     null_cast: bool,
+    string_literal: bool,
 }
 
 struct FuncInfo {
@@ -135,16 +137,14 @@ pub enum TranslationUnit<'a> {
     },
 }
 
-impl<'a> Parser<'a> {
-    pub fn new(src: &'a [u8], tokens: Option<&'a [LocatedToken]>) -> Result<Self, Error> {
-        let mut lexer = Lexer::new(src, tokens);
+impl<'a, 'input> Parser<'a, 'input> {
+    pub fn new(mut lexer: Lexer<'a, 'input>) -> Result<Self, Error> {
         let tok = lexer.next_token()?;
-        Ok(Self::with_types(src, lexer, tok, Types::new()))
+        Ok(Self::with_types(lexer, tok, Types::new()))
     }
 
-    fn with_types(src: &'a [u8], lexer: Lexer<'a>, tok: Token, types: Types<'a>) -> Self {
+    fn with_types(lexer: Lexer<'a, 'input>, tok: Token, types: Types<'a>) -> Self {
         Parser {
-            src,
             lexer,
             tok,
             funcs: Vec::new(),
@@ -314,8 +314,8 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn peek_kind(&self) -> Result<TokenKind, Error> {
-        Ok(self.lexer.clone().next_token()?.kind)
+    fn peek_kind(&mut self) -> Result<TokenKind, Error> {
+        Ok(self.lexer.peek()?.kind)
     }
 
     // Statements
@@ -436,7 +436,8 @@ impl<'a> Parser<'a> {
     fn block_items(&mut self, ast: &mut Ast) -> Result<StmtList, Error> {
         let base = self.pending_stmts.len();
         while !self.eat(TokenKind::RBrace)? {
-            let item = match self.tok.kind {
+            let kind = self.tok.kind;
+            let item = match kind {
                 TokenKind::Eof => return Err(self.unexpected("'}'")),
                 TokenKind::KwStaticAssert => {
                     self.static_assert(ast)?;
@@ -686,7 +687,7 @@ impl<'a> Parser<'a> {
     }
 
     fn text(&self, tok: Token) -> &'a str {
-        let bytes = &self.src[tok.start as usize..][..tok.len as usize];
+        let bytes = self.lexer.bytes(tok);
         // The lexer only builds tokens out of ASCII bytes.
         std::str::from_utf8(bytes).expect("token text is ASCII")
     }

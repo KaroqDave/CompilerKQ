@@ -3,7 +3,9 @@
 //! Neither those nor this filtering affect the raw output of -E.
 
 use super::{Failure, Output, Token, TokenKind};
-use crate::parser::Parser;
+use crate::lexer;
+use crate::parser::HeaderTypes;
+use crate::stats::Metric;
 use std::ops::Range;
 
 #[derive(Default)]
@@ -15,51 +17,48 @@ pub(super) struct Declarations {
 }
 
 impl Declarations {
-    pub fn feed(
-        &mut self,
-        tokens: impl Iterator<Item = Token>,
-        out: &mut Output,
-    ) -> Result<(), Failure> {
-        for token in tokens {
-            match token.kind {
-                TokenKind::LBrace => {
-                    if self.braces == 0 {
-                        self.function = self
-                            .current
-                            .last()
-                            .is_some_and(|t| t.kind == TokenKind::RParen);
-                    }
-                    self.braces += 1;
+    pub fn feed(&mut self, token: Token, out: &mut Output) -> Result<(), Failure> {
+        match token.kind {
+            TokenKind::LBrace => {
+                if self.braces == 0 {
+                    self.function = self
+                        .current
+                        .last()
+                        .is_some_and(|t| t.kind == TokenKind::RParen);
                 }
-                TokenKind::RBrace => {
-                    self.braces = self.braces.saturating_sub(1);
-                    if self.braces == 0 && self.function {
-                        self.current.clear();
-                        continue;
-                    }
-                }
-                TokenKind::Semi if self.braces == 0 => {
-                    self.current.push(token);
-                    if self.candidate() {
-                        let start = out.tokens.len();
-                        out.emit(&self.current, false)?;
-                        self.ranges.push(start..out.tokens.len());
-                    }
-                    self.current.clear();
-                    continue;
-                }
-                TokenKind::Ident
-                    if matches!(
-                        token.text.as_bytes(),
-                        b"__extension__" | b"__restrict" | b"__restrict__"
-                    ) =>
-                {
-                    continue;
-                }
-                _ => {}
+                self.braces += 1;
             }
-            self.current.push(token);
+            TokenKind::RBrace => {
+                self.braces = self.braces.saturating_sub(1);
+                if self.braces == 0 && self.function {
+                    self.current.clear();
+                    return Ok(());
+                }
+            }
+            TokenKind::Semi if self.braces == 0 => {
+                self.current.push(token);
+                let _timer = Metric::Filter.start();
+                if self.candidate() {
+                    let start = out.tokens.len();
+                    for t in &self.current {
+                        out.emit(t, false)?;
+                    }
+                    self.ranges.push(start..out.tokens.len());
+                }
+                self.current.clear();
+                return Ok(());
+            }
+            TokenKind::Ident
+                if matches!(
+                    token.text.as_bytes(),
+                    b"__extension__" | b"__restrict" | b"__restrict__"
+                ) =>
+            {
+                return Ok(());
+            }
+            _ => {}
         }
+        self.current.push(token);
         Ok(())
     }
 
@@ -70,19 +69,31 @@ impl Declarations {
         )
     }
 
-    pub fn filter(self, out: &mut Output) {
-        let skip = Parser::unsupported_declarations(&out.bytes, &out.tokens, self.ranges);
-        // Keep the spelling offsets stable, compact only the token stream.
+    pub fn filter<'a>(
+        &mut self,
+        types: &mut HeaderTypes<'a>,
+        src: &'a [u8],
+        base: u32,
+        tokens: &mut Vec<lexer::Token>,
+    ) {
+        if self.ranges.is_empty() {
+            return;
+        }
+        let _timer = Metric::Filter.start();
+        // Keep spelling offsets stable as we remove rejected declarations.
         let mut read = 0;
         let mut write = 0;
-        for range in skip {
-            out.tokens.copy_within(read..range.start, write);
+        for range in self.ranges.drain(..) {
+            if types.accepts(src, base, &tokens[range.clone()]) {
+                continue;
+            }
+            tokens.copy_within(read..range.start, write);
             write += range.start - read;
             read = range.end;
         }
         if read != 0 {
-            out.tokens.copy_within(read.., write);
-            out.tokens.truncate(write + out.tokens.len() - read);
+            tokens.copy_within(read.., write);
+            tokens.truncate(write + tokens.len() - read);
         }
     }
 }

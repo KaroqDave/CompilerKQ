@@ -61,7 +61,7 @@ impl<'a> Names<'a> {
     }
 }
 
-impl<'a> Parser<'a> {
+impl<'a> Parser<'a, '_> {
     pub(super) fn visible_name(&self, name: &str) -> Option<Meaning> {
         let binding = self.names.get(name)?;
         let first = self

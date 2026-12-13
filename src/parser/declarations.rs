@@ -2,7 +2,6 @@
 
 use super::specifiers::Storage;
 use super::*;
-use std::ops::Range;
 
 // Read from the name outwards, then apply in reverse: *a[3] is an array
 // of pointers, whereas (*a)[3] is a pointer to an array.
@@ -28,57 +27,53 @@ struct Parameters {
     last: Option<Token>,
 }
 
-impl<'a> Parser<'a> {
-    pub fn unsupported_declarations(
-        src: &'a [u8],
-        tokens: &'a [LocatedToken],
-        ranges: Vec<Range<usize>>,
-    ) -> Vec<Range<usize>> {
-        let mut skip = Vec::new();
-        if ranges.is_empty() {
-            return skip;
-        }
-        let mut ast = Ast::default();
-        let mut types = Types::new();
-        let mut incomplete = Vec::new();
-        let mut tags = Vec::new();
-        let mut names = specifiers::Names::default();
-        for range in ranges {
-            let input = &tokens[range.clone()];
-            let mut lexer = Lexer::new(src, Some(input));
-            let Ok(tok) = lexer.next_token() else {
-                skip.push(range);
-                continue;
-            };
-            // Share type names across probes, but discard all names added
-            // by a failed declaration. Only a definition can change an
-            // existing layout (by completing a forward-declared record).
-            let before = (tags.len(), names.len());
-            let checkpoint = types.checkpoint();
-            incomplete.clear();
-            if input.iter().any(|t| t.token.kind == TokenKind::LBrace) {
-                incomplete.extend(tags.iter().filter_map(|&(_, ty)| {
+// A probe borrows only one declaration's tokens. Names and layouts from
+// accepted declarations survive the next refill of the preprocessor.
+#[derive(Default)]
+pub struct HeaderTypes<'a> {
+    ast: Ast,
+    types: Option<Types<'a>>,
+    incomplete: Vec<Ty>,
+    tags: Vec<(&'a str, Ty)>,
+    names: specifiers::Names<'a>,
+}
+
+impl<'a> HeaderTypes<'a> {
+    pub fn accepts(&mut self, src: &'a [u8], base: u32, input: &[Token]) -> bool {
+        let mut lexer = Lexer::declaration(src, base, input);
+        let Ok(tok) = lexer.next_token() else {
+            return false;
+        };
+        let before = (self.tags.len(), self.names.len());
+        let types = self.types.take().unwrap_or_else(Types::new);
+        let checkpoint = types.checkpoint();
+        // Only a definition can change an existing layout by completing
+        // a forward-declared record.
+        self.incomplete.clear();
+        if input.iter().any(|t| t.kind == TokenKind::LBrace) {
+            self.incomplete
+                .extend(self.tags.iter().filter_map(|&(_, ty)| {
                     let layout = types[ty];
                     (layout.size == 0 && matches!(layout.kind, Kind::Struct(_))).then_some(ty)
                 }));
-            }
-            let mut parser = Self::with_types(src, lexer, tok, types);
-            parser.tags = tags;
-            parser.names = names;
-            let accepted = matches!(parser.next_function(&mut ast), Ok(None));
-            types = parser.types;
-            tags = parser.tags;
-            names = parser.names;
-            if !accepted {
-                skip.push(range);
-                tags.truncate(before.0);
-                names.truncate(before.1);
-                types.rollback(checkpoint, &incomplete);
-            }
         }
-        skip
+        let mut parser = Parser::with_types(lexer, tok, types);
+        parser.tags = std::mem::take(&mut self.tags);
+        parser.names = std::mem::take(&mut self.names);
+        let accepted = matches!(parser.next_function(&mut self.ast), Ok(None));
+        if !accepted {
+            parser.tags.truncate(before.0);
+            parser.names.truncate(before.1);
+            parser.types.rollback(checkpoint, &self.incomplete);
+        }
+        self.types = Some(parser.types);
+        self.tags = parser.tags;
+        self.names = parser.names;
+        accepted
     }
+}
 
+impl<'a> Parser<'a, '_> {
     pub fn next_function(&mut self, ast: &mut Ast) -> Result<Option<Function>, Error> {
         loop {
             ast.clear();
@@ -666,7 +661,9 @@ impl<'a> Parser<'a> {
         let start = self.data.bytes.len();
         while self.tok.kind == TokenKind::StringLiteral {
             let token = self.bump()?;
-            decode_literal(self.src, token, |byte| self.data.bytes.push(byte))?;
+            decode_literal(self.lexer.bytes(token), token, |byte| {
+                self.data.bytes.push(byte)
+            })?;
         }
         let len = self.data.bytes.len() - start;
         // An explicitly sized char array may omit just the trailing NUL.

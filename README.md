@@ -127,6 +127,9 @@ syscall
   continuations, `__FILE__`, `__LINE__`, `__DATE__` and `__TIME__`. Within one
   translation unit, kqcc skips rereading a header enclosed by a matching
   `#ifndef`, `#define` and `#endif` while the guard macro remains defined.
+  The parser requests tokens in batches. Macro expansion and inclusion
+  stop when parsing fails, so later directives may go unread. Use `-E`
+  to preprocess the entire input without parsing it.
 - **External declarations and calls:** `extern` objects and functions,
   including mixed integer, pointer and floating-point arguments.
 - **System headers:** kqcc reads the installed headers and imports external
@@ -239,8 +242,8 @@ replaced only after the new one has been written successfully.
 
 | Stage | File | What it does |
 |-------|------|--------------|
-| Preprocessor | [`src/preprocess.rs`](src/preprocess.rs), [`src/preprocess/`](src/preprocess/) | Expands macros and includes into tokens with original source locations. Writes text for `-E`. |
-| Lexer | [`src/lexer.rs`](src/lexer.rs) | Reads expanded tokens or scans source bytes on demand when preprocessing is unnecessary. |
+| Preprocessor | [`src/preprocess.rs`](src/preprocess.rs), [`src/preprocess/`](src/preprocess/) | Expands macros and includes on demand, retaining original source locations. Writes text for `-E`. |
+| Lexer | [`src/lexer.rs`](src/lexer.rs) | Pulls batches of expanded tokens or scans source bytes directly when preprocessing is unnecessary. |
 | Parser | [`src/parser.rs`](src/parser.rs), [`src/parser/`](src/parser/) | Recursive descent. Checks names, declarations, conversions and constant expressions as it goes. |
 | Types | [`src/types.rs`](src/types.rs) | Tracks object sizes, alignment, array bounds and struct members. |
 | Syntax tree | [`src/ast.rs`](src/ast.rs) | The tree of one function, as flat arrays that are reused for the next function. |
@@ -329,7 +332,8 @@ headers, macro expansion and native multi-file builds separately.
       investigate parsing supported system declarations only once.
 - [x] **12. KQ Atoms.** Evaluate compact tokens and interned identifiers for
       macro and symbol lookup. [Measurements](CONTRIBUTING.md#identifier-lookup).
-- [ ] **13. KQ Flow.** Stream tokens to the parser and expand macros on demand.
+- [x] **13. KQ Flow.** Stream tokens to the parser and expand macros on demand.
+      [Measurements](CONTRIBUTING.md#streaming-preprocessing).
 - [ ] **14. KQ Header Tape.** Reuse scanned headers across translation units
       while evaluating directives in each file's own macro environment.
 - [ ] **15. Faster lexical scanning.** Compare word-at-a-time and SIMD scanning

@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Stream preprocessed tokens to the parser and expand macros on demand.
+  This reduces peak memory on large inputs and lets an early C error
+  surface before a later preprocessing error. Full builds can take longer.
+
 - Speed up name lookup for typedefs and enumerators. Track disabled macros
   by definition ID during expansion and store up to three IDs inline.
 - Use ThinLTO for release builds and reduce allocations when compiling

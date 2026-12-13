@@ -4,16 +4,18 @@
 mod condition;
 mod headers;
 mod macros;
+mod stream;
 mod tokens;
 
+pub use stream::Stream;
+
 use crate::diag::{Error, Loc};
-use crate::lexer::{self, LocatedToken, TokenKind};
+use crate::lexer::{self, TokenKind};
 use crate::stats::Metric;
 use macros::Macros;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokens::{Lines, Spelling, is_ident, tokenize};
 
@@ -64,68 +66,78 @@ struct Builtins<'a> {
 
 struct Source {
     name: String,
-    text: Rc<String>,
+    text: String,
     // First physical line affected, replacement line number and filename.
     remaps: Vec<(u32, u32, String)>,
 }
 
 #[derive(Default)]
-pub struct Output {
-    pub bytes: Vec<u8>,
-    files: Vec<Source>,
-    pub tokens: Vec<LocatedToken>,
+struct Output {
+    bytes: Vec<u8>,
+    base: u32,
+    tokens: Vec<lexer::Token>,
+    locations: Vec<(u32, Loc)>,
+    last_line: Option<u32>,
 }
 
 impl Output {
-    fn emit(&mut self, tokens: &[Token], raw: bool) -> Result<(), Failure> {
-        if !raw {
-            self.tokens.reserve(tokens.len());
-        }
-        let mut last = None;
-        for token in tokens {
-            let loc = token.loc;
-            if self.bytes.len() + token.text.as_bytes().len() + 2 >= u32::MAX as usize {
-                return Err(Failure::at(loc, "preprocessed file is too large"));
-            }
-            let spelling: &[u8] = match token.text.as_bytes() {
-                b"<:" => b"[",
-                b":>" => b"]",
-                b"<%" => b"{",
-                b"%>" => b"}",
-                text => text,
-            };
-            if raw {
-                // Keep replacement tokens separate when -E output is read back.
-                if let Some(line) = last {
-                    self.bytes.push(if line == loc.line { b' ' } else { b'\n' });
-                }
-                last = Some(loc.line);
-            } else {
-                // The parser borrows spellings from one compact buffer. Token
-                // boundaries and physical positions travel with the tokens.
-                // Keywords remain eligible macro names until expansion ends.
-                let kind = if token.kind == TokenKind::Ident {
-                    lexer::word_kind(spelling)
-                } else {
-                    token.kind
-                };
-                self.tokens.push(LocatedToken {
-                    token: lexer::Token {
-                        kind,
-                        start: self.bytes.len() as u32,
-                        len: spelling.len() as u32,
-                    },
-                    loc,
-                });
-            }
-            self.bytes.extend_from_slice(spelling);
-        }
-        if last.is_some() {
-            self.bytes.push(b'\n');
-        }
-        Ok(())
+    fn position(&self) -> u32 {
+        self.base + self.bytes.len() as u32
     }
 
+    // Adjacent spellings with adjacent source columns need only one
+    // mapping. Saved parser offsets can outlive the current token batch.
+    fn mark(&mut self, loc: Loc) {
+        let start = self.position();
+        if let Some(&(prev, origin)) = self.locations.last() {
+            if origin.file == loc.file
+                && origin.line == loc.line
+                && origin.column.checked_add(start - prev) == Some(loc.column)
+            {
+                return;
+            }
+        }
+        self.locations.push((start, loc));
+    }
+
+    #[inline]
+    fn emit(&mut self, token: &Token, raw: bool) -> Result<(), Failure> {
+        let loc = token.loc;
+        let bytes = token.text.as_bytes();
+        if self.position() as usize + bytes.len() + 2 >= u32::MAX as usize {
+            return Err(Failure::at(loc, "preprocessed file is too large"));
+        }
+        let spelling: &[u8] = match bytes {
+            b"<:" => b"[",
+            b":>" => b"]",
+            b"<%" => b"{",
+            b"%>" => b"}",
+            text => text,
+        };
+        if raw {
+            if let Some(line) = self.last_line.replace(loc.line) {
+                self.bytes.push(if line == loc.line { b' ' } else { b'\n' });
+            }
+        } else {
+            self.mark(loc);
+            // Keywords remain eligible macro names until expansion ends.
+            let kind = if token.kind == TokenKind::Ident {
+                lexer::word_kind(spelling)
+            } else {
+                token.kind
+            };
+            self.tokens.push(lexer::Token {
+                kind,
+                start: self.position(),
+                len: spelling.len() as u32,
+            });
+        }
+        self.bytes.extend_from_slice(spelling);
+        Ok(())
+    }
+}
+
+impl Preprocessor<'_> {
     fn diagnostic(&self, loc: Loc, msg: &str) -> String {
         let src = &self.files[loc.file as usize];
         let (file, line) = src
@@ -150,16 +162,17 @@ impl Output {
         )
     }
 
-    pub fn render(&self, error: &Error) -> String {
+    fn render(&self, error: &Error) -> String {
         if let Some(pos) = error.pos {
-            let i = self.tokens.partition_point(|t| t.token.start <= pos);
+            let origins = &self.output.locations;
+            let i = origins.partition_point(|&(start, _)| start <= pos);
             if i > 0 {
-                let LocatedToken { token, mut loc } = self.tokens[i - 1];
-                loc.column = loc.column.saturating_add(pos - token.start);
+                let (start, mut loc) = origins[i - 1];
+                loc.column = loc.column.saturating_add(pos - start);
                 return self.diagnostic(loc, &error.msg);
             }
         }
-        error.render(&self.files[0].name, &self.bytes)
+        error.render(&self.files[0].name, self.files[0].text.as_bytes())
     }
 }
 
@@ -206,11 +219,70 @@ impl Guard {
     }
 }
 
-struct Preprocessor<'a> {
+struct Frame {
+    path: PathBuf,
+    filename: String,
+    delta: i64,
+    system: bool,
+    input: FileInput,
+}
+
+struct FileInput {
+    file: u32,
+    lines: Lines,
+    guard: Guard,
+    groups: Vec<Group>,
+    line: Vec<Token>,
+    boundary: bool,
+}
+
+impl FileInput {
+    // A directive ends the current rescan. Leave it for the driver so it
+    // cannot change the macro environment underneath a pending replacement.
+    #[inline(always)]
+    fn next(&mut self, text: &str) -> Result<Option<Token>, Failure> {
+        if self.boundary {
+            return Ok(None);
+        }
+        if self.line.is_empty() {
+            self.scan(text)?;
+        }
+        Ok(if self.boundary { None } else { self.line.pop() })
+    }
+
+    fn scan(&mut self, text: &str) -> Result<(), Failure> {
+        while self.line.is_empty() {
+            if !Metric::Tokenize
+                .time(|| self.lines.next(text, self.groups.last(), &mut self.line))?
+            {
+                self.boundary = true;
+                return Ok(());
+            }
+            Metric::Tokens.add(self.line.len());
+            if self.line.is_empty() {
+                continue;
+            }
+            if !matches!(self.guard, Guard::None) {
+                self.guard.observe(&self.line, self.groups.len());
+            }
+            if matches!(self.line[0].text.as_bytes(), b"#" | b"%:") {
+                self.boundary = true;
+                return Ok(());
+            }
+            self.line[0].space = true;
+            self.line.reverse();
+        }
+        Ok(())
+    }
+}
+
+pub struct Preprocessor<'a> {
     options: &'a Options,
     warnings: &'a mut Vec<String>,
-    raw: bool,
     output: Output,
+    files: Vec<Source>,
+    stack: Vec<Frame>,
+    rescan: macros::Rescan,
     macros: Macros,
     once: HashSet<PathBuf>,
     guards: HashMap<PathBuf, String>,
@@ -279,52 +351,52 @@ pub fn needed(src: &[u8], options: &Options) -> bool {
         })
 }
 
-pub fn run(
-    path: &str,
-    src: Vec<u8>,
-    options: &Options,
-    raw: bool,
-    warnings: &mut Vec<String>,
-) -> Result<Output, String> {
-    let (date, time) = timestamp();
-    let mut pp = Preprocessor {
-        options,
-        warnings,
-        raw,
-        output: Output::default(),
-        macros: Macros::default(),
-        once: HashSet::new(),
-        guards: HashMap::new(),
-        headers: headers::Declarations::default(),
-        date,
-        time,
-    };
-    let text = String::from_utf8(src).map_err(|e| {
-        Error::at(
-            e.utf8_error().valid_up_to() as u32,
-            "invalid UTF-8 in preprocessor input",
-        )
-        .render(path, e.as_bytes())
-    })?;
-    let start = Loc {
-        file: 0,
-        line: 1,
-        column: 1,
-    };
-    let result = pp
-        .setup(start)
-        .and_then(|()| pp.file(Path::new(path), Rc::new(text), false, 0));
-    match result {
-        Ok(()) => {
-            Metric::Filter.time(|| pp.headers.filter(&mut pp.output));
-            Ok(pp.output)
-        }
-        Err(e) if pp.output.files.is_empty() => Err(format!("kqcc: error: {}\n", e.msg)),
-        Err(e) => Err(pp.output.diagnostic(e.loc, &e.msg)),
+impl<'a> Preprocessor<'a> {
+    pub fn new(
+        path: &str,
+        src: Vec<u8>,
+        options: &'a Options,
+        warnings: &'a mut Vec<String>,
+    ) -> Result<Self, String> {
+        let text = String::from_utf8(src).map_err(|e| {
+            Error::at(
+                e.utf8_error().valid_up_to() as u32,
+                "invalid UTF-8 in preprocessor input",
+            )
+            .render(path, e.as_bytes())
+        })?;
+        let (date, time) = timestamp();
+        let mut pp = Self {
+            options,
+            warnings,
+            output: Output::default(),
+            files: Vec::new(),
+            stack: Vec::new(),
+            rescan: macros::Rescan::default(),
+            macros: Macros::default(),
+            once: HashSet::new(),
+            guards: HashMap::new(),
+            headers: headers::Declarations::default(),
+            date,
+            time,
+        };
+        pp.setup(Loc {
+            file: 0,
+            line: 1,
+            column: 1,
+        })
+        .map_err(|e| format!("kqcc: error: {}\n", e.msg))?;
+        let main = pp.open(PathBuf::from(path), text, false);
+        pp.stack.push(main);
+        Ok(pp)
     }
-}
 
-impl Preprocessor<'_> {
+    pub fn text(mut self) -> Result<Vec<u8>, String> {
+        self.fill(true)
+            .map_err(|e| self.diagnostic(e.loc, &e.msg))?;
+        Ok(self.output.bytes)
+    }
+
     fn setup(&mut self, loc: Loc) -> Result<(), Failure> {
         for def in [
             "__STDC__ 1",
@@ -408,7 +480,7 @@ impl Preprocessor<'_> {
         let name = tokens::first_word(text);
         match name {
             "once" => {
-                let path = PathBuf::from(&self.output.files[loc.file as usize].name);
+                let path = PathBuf::from(&self.files[loc.file as usize].name);
                 self.once.insert(path.canonicalize().unwrap_or(path));
             }
             "pack" | "ms_struct" | "scalar_storage_order" => {
@@ -419,262 +491,302 @@ impl Preprocessor<'_> {
         Ok(())
     }
 
-    fn flush(
-        &mut self,
-        pending: &mut Vec<Token>,
-        builtins: &Builtins<'_>,
-        system: bool,
-    ) -> Result<(), Failure> {
-        if pending.is_empty() {
-            return Ok(());
+    fn open(&mut self, path: PathBuf, text: String, system: bool) -> Frame {
+        let filename = path.to_string_lossy().into_owned();
+        let file = self.files.len() as u32;
+        let lines = Lines::new(&text, file);
+        self.files.push(Source {
+            name: filename.clone(),
+            text,
+            remaps: Vec::new(),
+        });
+        Frame {
+            path,
+            filename,
+            delta: 0,
+            system,
+            input: FileInput {
+                file,
+                lines,
+                guard: if file == 0 { Guard::None } else { Guard::Start },
+                groups: Vec::new(),
+                line: Vec::new(),
+                boundary: false,
+            },
         }
-        let mut expanded = self.macros.expand(std::mem::take(pending), builtins)?;
-        if expanded.iter().any(|t| t.text.as_bytes() == b"_Pragma") {
-            let mut input = expanded.into_iter();
-            expanded = Vec::new();
-            while let Some(t) = input.next() {
-                if t.text.as_ref() != "_Pragma" {
-                    expanded.push(t);
-                    continue;
+    }
+
+    fn fill(&mut self, raw: bool) -> Result<(), Failure> {
+        const BATCH: usize = 256;
+        debug_assert!(self.output.tokens.is_empty());
+        while let Some(frame) = self.stack.last_mut() {
+            let input = &mut frame.input;
+            let source = &self.files[input.file as usize];
+            // Most ordinary C tokens pass through unchanged. Copy that
+            // prefix straight to parser input without constructing hide sets.
+            if !raw && !frame.system && self.rescan.idle() && !input.boundary {
+                if input.line.is_empty() {
+                    input.scan(&source.text)?;
                 }
-                let invalid = || Failure::at(t.loc, "expected _Pragma(\"...\")");
-                let open = input.next().ok_or_else(invalid)?;
-                let arg = input.next().ok_or_else(invalid)?;
-                let close = input.next().ok_or_else(invalid)?;
+                if !input.boundary {
+                    while let Some(t) = input.line.last() {
+                        if t.kind == TokenKind::Ident
+                            && (t.text.as_bytes() == b"_Pragma" || self.macros.expandable(t))
+                        {
+                            // Wait for the parser to reach this invocation.
+                            if !self.output.tokens.is_empty() {
+                                self.rescan.defer(input.line.pop().unwrap(), &self.macros);
+                                return Ok(());
+                            }
+                            break;
+                        }
+                        self.output.emit(t, false)?;
+                        input.line.pop();
+                        if self.output.tokens.len() >= BATCH {
+                            return Ok(());
+                        }
+                    }
+                    if input.line.is_empty() {
+                        continue;
+                    }
+                }
+            }
+            let builtins = Builtins {
+                file: &frame.filename,
+                line_delta: frame.delta,
+                date: &self.date,
+                time: &self.time,
+            };
+            let mut next = || {
+                self.rescan
+                    .next(&self.macros, &builtins, || input.next(&source.text))
+            };
+            let Some(token) = next()? else {
+                if self.output.last_line.take().is_some() {
+                    self.output.bytes.push(b'\n');
+                }
+                if !frame.system && !self.output.tokens.is_empty() {
+                    return Ok(());
+                }
+                self.boundary(raw)?;
+                continue;
+            };
+            if token.text.as_bytes() == b"_Pragma" {
+                let invalid = || Failure::at(token.loc, "expected _Pragma(\"...\")");
+                let open = next()?.ok_or_else(invalid)?;
+                let arg = next()?.ok_or_else(invalid)?;
+                let close = next()?.ok_or_else(invalid)?;
                 let value = quoted_string(&arg.text).ok_or_else(invalid)?;
-                if open.text.as_ref() != "(" || close.text.as_ref() != ")" {
+                if open.kind != TokenKind::LParen || close.kind != TokenKind::RParen {
                     return Err(invalid());
                 }
-                self.pragma(value, t.loc)?;
+                self.pragma(value, token.loc)?;
+            } else if frame.system && !raw {
+                self.headers.feed(token, &mut self.output)?;
+            } else {
+                self.output.emit(&token, raw)?;
+            }
+            if self.output.tokens.len() >= BATCH {
+                break;
             }
         }
-        if system && !self.raw {
-            Metric::Filter.time(|| self.headers.feed(expanded.drain(..), &mut self.output))?;
-        } else {
-            self.output.emit(&expanded, self.raw)?;
-            expanded.clear();
-        }
-        *pending = expanded;
         Ok(())
     }
 
-    fn file(
-        &mut self,
-        path: &Path,
-        text: Rc<String>,
-        system: bool,
-        depth: usize,
-    ) -> Result<(), Failure> {
-        let name = path.to_string_lossy().into_owned();
-        let file = self.output.files.len() as u32;
-        self.output.files.push(Source {
-            name: name.clone(),
-            text: text.clone(),
-            remaps: Vec::new(),
-        });
-        let mut lines = Lines::new(&text, file);
-        let mut guard = if depth == 0 {
-            Guard::None
-        } else {
-            Guard::Start
-        };
-        let mut groups: Vec<Group> = Vec::new();
-        let mut pending = Vec::new();
-        let mut line = Vec::new();
-        let mut filename = name;
-        let mut delta = 0;
-        let date = self.date.clone();
-        let time = self.time.clone();
-        loop {
-            let active = groups.last().is_none_or(|g| g.active);
-            let builtins = Builtins {
-                file: &filename,
-                line_delta: delta,
-                date: &date,
-                time: &time,
-            };
-            if !Metric::Tokenize.time(|| lines.next(groups.last(), &mut line))? {
-                self.flush(&mut pending, &builtins, system)?;
-                break;
-            };
-            Metric::Tokens.add(line.len());
-            if line.is_empty() {
-                continue;
+    fn boundary(&mut self, raw: bool) -> Result<(), Failure> {
+        let mut frame = self.stack.pop().unwrap();
+        let input = &mut frame.input;
+        if !input.line.is_empty() {
+            let include = self.directive(&mut frame)?;
+            frame.input.line.clear();
+            frame.input.boundary = false;
+            self.stack.push(frame);
+            if let Some(child) = include {
+                self.stack.push(child);
             }
-            if !matches!(guard, Guard::None) {
-                guard.observe(&line, groups.len());
-            }
-            if !matches!(line[0].text.as_bytes(), b"#" | b"%:") {
-                if active {
-                    if !pending.is_empty() {
-                        line[0].space = true;
-                    }
-                    pending.append(&mut line);
-                }
-                continue;
-            }
-            self.flush(&mut pending, &builtins, system)?;
-            if line.len() == 1 {
-                continue;
-            }
-            let loc = line[0].loc;
-            let directive = line[1].text.as_ref();
-            let args = &line[2..];
-            let identifier = || match args {
-                [name] if is_ident(&name.text) => Ok(name.text.as_ref()),
-                _ => Err(Failure::at(
-                    loc,
-                    format!("expected one identifier after #{directive}"),
-                )),
-            };
-            let empty = || {
-                if args.is_empty() {
-                    Ok(())
-                } else {
-                    Err(Failure::at(
-                        args[0].loc,
-                        format!("unexpected tokens after #{directive}"),
-                    ))
-                }
-            };
-            match directive {
-                "if" | "ifdef" | "ifndef" => {
-                    let yes = active
-                        && if directive == "if" {
-                            self.test(args, &builtins, loc, path)?
-                        } else {
-                            self.macros.defined(identifier()?) != (directive == "ifndef")
-                        };
-                    groups.push(Group {
-                        parent: active,
-                        taken: yes,
-                        active: yes,
-                        seen_else: false,
-                        loc,
-                    });
-                }
-                "elif" | "else" => {
-                    let g = groups
-                        .last_mut()
-                        .ok_or_else(|| Failure::at(loc, format!("#{directive} without #if")))?;
-                    if g.seen_else {
-                        return Err(Failure::at(loc, format!("#{directive} after #else")));
-                    }
-                    if directive == "else" {
-                        empty()?;
-                        g.seen_else = true;
-                    }
-                    g.active = g.parent
-                        && !g.taken
-                        && (g.seen_else || self.test(args, &builtins, loc, path)?);
-                    g.taken |= g.active;
-                }
-                "endif" => {
-                    empty()?;
-                    groups
-                        .pop()
-                        .ok_or_else(|| Failure::at(loc, "#endif without #if"))?;
-                }
-                _ if !active => {}
-                "define" => self.macros.define(args, loc)?,
-                "undef" => self.macros.undef(identifier()?),
-                "include" | "include_next" => {
-                    let (name, quoted) = self.header(args, &builtins, loc)?;
-                    let (target, installed) = self
-                        .find(path, &name, quoted, system, directive == "include_next")
-                        .ok_or_else(|| Failure::at(loc, format!("header '{name}' not found")))?;
-                    if self
-                        .guards
-                        .get(&target)
-                        .is_some_and(|name| self.macros.defined(name))
-                    {
-                        continue;
-                    }
-                    if !self.once.is_empty()
-                        && self
-                            .once
-                            .contains(&target.canonicalize().unwrap_or_else(|_| target.clone()))
-                    {
-                        continue;
-                    }
-                    if depth >= 128 {
-                        return Err(Failure::at(loc, "include nesting exceeds 128 files"));
-                    }
-                    let included = Metric::HeaderRead
-                        .time(|| fs::read_to_string(&target))
-                        .map_err(|e| {
-                            Failure::at(loc, format!("cannot read '{}': {e}", target.display()))
-                        })?;
-                    Metric::Headers.add(1);
-                    Metric::HeaderBytes.add(included.len());
-                    self.file(&target, Rc::new(included), installed, depth + 1)?;
-                }
-                "error" => return Err(Failure::at(loc, format!("#error {}", spell(args)))),
-                "warning" => self.warnings.push(format!(
-                    "{filename}:{}: warning: {}",
-                    i64::from(loc.line) + delta,
-                    spell(args)
-                )),
-                "pragma" => self.pragma(&spell(args), loc)?,
-                "line" => {
-                    let args = self.macros.expand(args.to_vec(), &builtins)?;
-                    let number = args
-                        .first()
-                        .and_then(|t| t.text.parse::<u32>().ok())
-                        .filter(|&n| n > 0 && n <= i32::MAX as u32)
-                        .ok_or_else(|| {
-                            Failure::at(loc, "expected a positive line number after #line")
-                        })?;
-                    if let [_, name] = &args[..] {
-                        filename = quoted_string(&name.text)
-                            .ok_or_else(|| {
-                                Failure::at(name.loc, "expected a filename after line number")
-                            })?
-                            .to_owned();
-                    } else if args.len() != 1 {
-                        return Err(Failure::at(loc, "invalid #line directive"));
-                    }
-                    delta = i64::from(number) - i64::from(lines.line);
-                    self.output.files[file as usize].remaps.push((
-                        lines.line,
-                        number,
-                        filename.clone(),
-                    ));
-                }
-                _ => {
-                    return Err(Failure::at(
-                        loc,
-                        format!("unknown preprocessor directive '#{directive}'"),
-                    ));
-                }
-            }
+            return Ok(());
         }
-        if let Some(g) = groups.last() {
+        if let Some(g) = input.groups.last() {
             return Err(Failure::at(g.loc, "unterminated conditional directive"));
         }
-        if let Guard::Closed(name) = guard {
-            self.guards.insert(path.to_owned(), name);
+        if let Guard::Closed(name) = std::mem::replace(&mut input.guard, Guard::None) {
+            self.guards.insert(frame.path, name);
         }
-        if depth == 0 && !self.raw {
-            let eof = Loc {
-                file,
-                line: lines.line - u32::from(!text.is_empty() && !text.ends_with(['\n', '\r'])),
+        if self.stack.is_empty() && !raw {
+            let text = &self.files[0].text;
+            self.output.mark(Loc {
+                file: 0,
+                line: input.lines.line
+                    - u32::from(!text.is_empty() && !text.ends_with(['\n', '\r'])),
                 column: text.rsplit(['\n', '\r']).next().unwrap().len() as u32 + 1,
-            };
-            self.output.tokens.push(LocatedToken {
-                token: lexer::Token {
-                    kind: lexer::TokenKind::Eof,
-                    start: self.output.bytes.len() as u32,
-                    len: 0,
-                },
-                loc: eof,
+            });
+            self.output.tokens.push(lexer::Token {
+                kind: TokenKind::Eof,
+                start: self.output.position(),
+                len: 0,
             });
         }
         Ok(())
     }
 
+    fn directive(&mut self, frame: &mut Frame) -> Result<Option<Frame>, Failure> {
+        let path = &frame.path;
+        let line = &frame.input.line;
+        if line.len() == 1 {
+            return Ok(None);
+        }
+        let groups = &mut frame.input.groups;
+        let active = groups.last().is_none_or(|g| g.active);
+        let builtins = Builtins {
+            file: &frame.filename,
+            line_delta: frame.delta,
+            date: &self.date,
+            time: &self.time,
+        };
+        let loc = line[0].loc;
+        let directive = line[1].text.as_ref();
+        let args = &line[2..];
+        let identifier = || match args {
+            [name] if is_ident(&name.text) => Ok(name.text.as_ref()),
+            _ => Err(Failure::at(
+                loc,
+                format!("expected one identifier after #{directive}"),
+            )),
+        };
+        let empty = || {
+            if args.is_empty() {
+                Ok(())
+            } else {
+                Err(Failure::at(
+                    args[0].loc,
+                    format!("unexpected tokens after #{directive}"),
+                ))
+            }
+        };
+        match directive {
+            "if" | "ifdef" | "ifndef" => {
+                let yes = active
+                    && if directive == "if" {
+                        self.test(args, &builtins, loc, path)?
+                    } else {
+                        self.macros.defined(identifier()?) != (directive == "ifndef")
+                    };
+                groups.push(Group {
+                    parent: active,
+                    taken: yes,
+                    active: yes,
+                    seen_else: false,
+                    loc,
+                });
+            }
+            "elif" | "else" => {
+                let g = groups
+                    .last_mut()
+                    .ok_or_else(|| Failure::at(loc, format!("#{directive} without #if")))?;
+                if g.seen_else {
+                    return Err(Failure::at(loc, format!("#{directive} after #else")));
+                }
+                if directive == "else" {
+                    empty()?;
+                    g.seen_else = true;
+                }
+                g.active = g.parent
+                    && !g.taken
+                    && (g.seen_else || self.test(args, &builtins, loc, path)?);
+                g.taken |= g.active;
+            }
+            "endif" => {
+                empty()?;
+                groups
+                    .pop()
+                    .ok_or_else(|| Failure::at(loc, "#endif without #if"))?;
+            }
+            _ if !active => {}
+            "define" => self.macros.define(args, loc)?,
+            "undef" => self.macros.undef(identifier()?),
+            "include" | "include_next" => {
+                let (name, quoted) = self.header(args, &builtins, loc)?;
+                let (target, installed) = self
+                    .find(
+                        path,
+                        &name,
+                        quoted,
+                        frame.system,
+                        directive == "include_next",
+                    )
+                    .ok_or_else(|| Failure::at(loc, format!("header '{name}' not found")))?;
+                if self
+                    .guards
+                    .get(&target)
+                    .is_some_and(|name| self.macros.defined(name))
+                {
+                    return Ok(None);
+                }
+                if !self.once.is_empty()
+                    && self
+                        .once
+                        .contains(&target.canonicalize().unwrap_or_else(|_| target.clone()))
+                {
+                    return Ok(None);
+                }
+                if self.stack.len() >= 128 {
+                    return Err(Failure::at(loc, "include nesting exceeds 128 files"));
+                }
+                let included = Metric::HeaderRead
+                    .time(|| fs::read_to_string(&target))
+                    .map_err(|e| {
+                        Failure::at(loc, format!("cannot read '{}': {e}", target.display()))
+                    })?;
+                Metric::Headers.add(1);
+                Metric::HeaderBytes.add(included.len());
+                return Ok(Some(self.open(target, included, installed)));
+            }
+            "error" => return Err(Failure::at(loc, format!("#error {}", spell(args)))),
+            "warning" => self.warnings.push(format!(
+                "{}:{}: warning: {}",
+                frame.filename,
+                i64::from(loc.line) + frame.delta,
+                spell(args)
+            )),
+            "pragma" => self.pragma(&spell(args), loc)?,
+            "line" => {
+                let args = self.macros.expand(args.to_vec(), &builtins)?;
+                let number = args
+                    .first()
+                    .and_then(|t| t.text.parse::<u32>().ok())
+                    .filter(|&n| n > 0 && n <= i32::MAX as u32)
+                    .ok_or_else(|| {
+                        Failure::at(loc, "expected a positive line number after #line")
+                    })?;
+                if let [_, name] = &args[..] {
+                    frame.filename = quoted_string(&name.text)
+                        .ok_or_else(|| {
+                            Failure::at(name.loc, "expected a filename after line number")
+                        })?
+                        .to_owned();
+                } else if args.len() != 1 {
+                    return Err(Failure::at(loc, "invalid #line directive"));
+                }
+                let next = frame.input.lines.line;
+                frame.delta = i64::from(number) - i64::from(next);
+                self.files[frame.input.file as usize].remaps.push((
+                    next,
+                    number,
+                    frame.filename.clone(),
+                ));
+            }
+            _ => {
+                return Err(Failure::at(
+                    loc,
+                    format!("unknown preprocessor directive '#{directive}'"),
+                ));
+            }
+        }
+        Ok(None)
+    }
+
     fn test(
-        &mut self,
+        &self,
         args: &[Token],
         builtins: &Builtins<'_>,
         loc: Loc,
@@ -746,7 +858,7 @@ impl Preprocessor<'_> {
     }
 
     fn find(
-        &mut self,
+        &self,
         path: &Path,
         name: &str,
         quoted: bool,
@@ -858,6 +970,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_refill_stops_before_the_next_macro_invocation() {
+        let options = Options::default();
+        let mut warnings = Vec::new();
+        let src = b"#define F(x) x\nint x = F(42); F(1,2)\n#warning past the error\n";
+        let mut pp = Preprocessor::new("test.c", src.to_vec(), &options, &mut warnings).unwrap();
+        pp.fill(false).unwrap();
+        assert_eq!(pp.output.bytes, b"intx=");
+        pp.output.tokens.clear();
+        pp.fill(false).unwrap();
+        assert_eq!(pp.output.bytes, b"intx=42;");
+        pp.output.tokens.clear();
+        let err = pp.fill(false).unwrap_err();
+        assert_eq!(err.msg, "macro 'F' expects 1 argument, got 2");
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
     fn rejected_declaration_does_not_complete_a_forward_tag() {
         let loc = Loc {
             file: 0,
@@ -878,13 +1007,22 @@ mod tests {
             typedef int (*Callback)(int); \
             struct Box { _Static_assert(sizeof(Pair) == Width, \"stale array\"); \
                          Pair pair; Callback cb; };";
-        headers
-            .feed(tokenize(system, loc).unwrap().into_iter(), &mut out)
-            .unwrap();
+        for t in tokenize(system, loc).unwrap() {
+            headers.feed(t, &mut out).unwrap();
+        }
         let user = "_Static_assert(sizeof(struct Box) == 24, \"wrong layout\");";
-        out.emit(&tokenize(user, loc).unwrap(), false).unwrap();
-        headers.filter(&mut out);
-        let mut parser = crate::parser::Parser::new(&out.bytes, Some(&out.tokens)).unwrap();
+        for t in tokenize(user, loc).unwrap() {
+            out.emit(&t, false).unwrap();
+        }
+        headers.filter(
+            &mut crate::parser::HeaderTypes::default(),
+            &out.bytes,
+            0,
+            &mut out.tokens,
+        );
+        let mut parser =
+            crate::parser::Parser::new(lexer::Lexer::declaration(&out.bytes, 0, &out.tokens))
+                .unwrap();
         assert!(
             parser
                 .next_function(&mut crate::ast::Ast::default())
@@ -896,14 +1034,11 @@ mod tests {
     #[test]
     fn guarded_header_is_read_again_only_after_undef() {
         let path = "tests/run/pp_guard_undef.c";
-        let result = run(
-            path,
-            fs::read(path).unwrap(),
-            &Options::default(),
-            false,
-            &mut Vec::new(),
-        )
-        .unwrap();
+        let options = Options::default();
+        let mut warnings = Vec::new();
+        let mut result =
+            Preprocessor::new(path, fs::read(path).unwrap(), &options, &mut warnings).unwrap();
+        result.fill(true).unwrap();
         assert_eq!(result.files.len(), 3); // main file and two reads of guarded.h
     }
 }
