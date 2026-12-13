@@ -167,6 +167,48 @@ table header to accommodate overlapping entries in some tcc builds.
 Run `python3 tools/test_benchmark.py` to test the timing and output checks
 with Python and gcc alone.
 
+Add `--extended` to time a fresh process answering a version query, a
+nine-file build sharing system headers and a file with 1,024 nested macro
+calls. Startup includes printing the version to `/dev/null`; this is not a
+cold filesystem cache test. For multi-file inputs with identical flags
+(including Lua but not SQLite), compare the usual one-process-per-file
+`kqcc` row with one `kqcc -c` invocation at `-j1` and `-j4`. Set `--jobs N`
+to change the second limit. Leave multiple CPUs available for this comparison.
+All object builds go through the same program checks.
+
+```sh
+tools/benchmark.py --extended --jobs 4 --runs 5
+```
+
+#### Profiling kqcc
+
+```sh
+cargo build --release
+target/release/kqcc --stats -c tests/run/stdio.c -o target/stdio.o
+perf stat -e cycles,instructions,branches,branch-misses,cache-misses -- \
+    target/release/kqcc -c tests/run/stdio.c -o target/stdio.o
+```
+
+`--stats` prints one report to stderr after a successful build, including
+with `-E`. Wall time runs from argument parsing's end through output writing.
+Stage times sum elapsed work across threads, so can exceed wall time. The
+indented stages are **part of** preprocessing, not extra time. Other work
+there includes deciding whether to preprocess, handling directives and
+preparing parser input. System declarations include filtering and trial
+parsing. Files that bypass preprocessing are lexed on demand during parsing;
+there is no clock read per token.
+
+Tokens scanned count source and header tokens before expansion, including
+directives and repeated on-demand lookahead, not replacement tokens. Macro
+lookups count identifier probes during expansion (including the preliminary
+scan) and definedness tests. Allocations include zeroed requests, with
+reallocations reported separately. Peak RSS is the whole process's resident
+high-water mark from Linux `/proc`, not just the heap.
+
+Use `--stats` to locate work, not to compare compiler speeds: instrumentation
+adds overhead, particularly on short lines. Run the benchmark and `perf stat`
+without it. Hardware counters require permission to use Linux perf events.
+
 #### Preprocessor measurements
 
 Step 9 used the command above on the [README benchmark machine](README.md#compilation-benchmarks).

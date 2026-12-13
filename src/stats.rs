@@ -1,0 +1,158 @@
+//! Collect on the thread doing the work. Only merge at the end of a worker's
+//! lifetime: a shared counter per allocation or token would distort -j builds.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+#[derive(Clone, Copy)]
+pub enum Metric {
+    Read,
+    Preprocess,
+    Lookup,
+    HeaderRead,
+    Tokenize,
+    Expand,
+    Filter,
+    Parse,
+    Codegen,
+    Emit,
+    Link,
+    Write,
+    InputBytes,
+    Headers,
+    HeaderBytes,
+    Tokens,
+    Lookups,
+    Expansions,
+    Functions,
+    Allocations,
+    Reallocations,
+}
+use Metric::*;
+
+const N: usize = Reallocations as usize + 1;
+thread_local! {
+    static ENABLED: Cell<bool> = const { Cell::new(false) };
+    static LOCAL: [Cell<u64>; N] = const { [const { Cell::new(0) }; N] };
+}
+static TOTAL: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
+
+pub fn collect<T>(enabled: bool, work: impl FnOnce() -> T) -> T {
+    if !enabled {
+        return work();
+    }
+    ENABLED.set(true);
+    let result = work();
+    ENABLED.set(false);
+    LOCAL.with(|local| {
+        for (sum, value) in TOTAL.iter().zip(local) {
+            sum.fetch_add(value.take(), Ordering::Relaxed);
+        }
+    });
+    result
+}
+
+pub struct Timer(Metric, Option<Instant>);
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        if let Some(start) = self.1 {
+            self.0.add(start.elapsed().as_nanos() as usize);
+        }
+    }
+}
+
+impl Metric {
+    #[inline]
+    pub fn add(self, amount: usize) {
+        if ENABLED.get() {
+            LOCAL.with(|local| {
+                let counter = &local[self as usize];
+                counter.set(counter.get().wrapping_add(amount as u64));
+            });
+        }
+    }
+
+    #[inline]
+    pub fn start(self) -> Timer {
+        Timer(self, ENABLED.get().then(Instant::now))
+    }
+
+    #[inline]
+    pub fn time<T>(self, work: impl FnOnce() -> T) -> T {
+        let _timer = self.start();
+        work()
+    }
+
+    fn total(self) -> u64 {
+        TOTAL[self as usize].load(Ordering::Relaxed)
+    }
+}
+
+pub fn report(start: Instant) {
+    let wall = start.elapsed().as_secs_f64() * 1e3;
+    eprintln!("kqcc: stats (wall {wall:.3} ms)");
+    eprintln!("  summed stage times (ms):");
+    for (metric, label) in [
+        (Read, "input read"),
+        (Preprocess, "preprocessing"),
+        (Lookup, "  header lookup"),
+        (HeaderRead, "  header read"),
+        (Tokenize, "  line scanning and tokenisation"),
+        (Expand, "  macro expansion"),
+        (Filter, "  system declarations"),
+        (Parse, "parsing (includes on-demand lexing)"),
+        (Codegen, "machine code"),
+        (Emit, "object/ELF generation"),
+        (Link, "linking"),
+        (Write, "output write"),
+    ] {
+        eprintln!("    {label}: {:.3}", metric.total() as f64 / 1e6);
+    }
+    for (metric, label) in [
+        (InputBytes, "input bytes"),
+        (Headers, "headers read"),
+        (HeaderBytes, "header bytes"),
+        (Tokens, "tokens scanned"),
+        (Lookups, "macro lookups"),
+        (Expansions, "macro expansions"),
+        (Functions, "functions emitted"),
+        (Allocations, "allocations"),
+        (Reallocations, "reallocations"),
+    ] {
+        eprintln!("  {label}: {}", metric.total());
+    }
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let peak = status.lines().find_map(|s| s.strip_prefix("VmHWM:"));
+    eprintln!("  peak RSS: {}", peak.map_or("unavailable", str::trim));
+}
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
+struct CountingAllocator;
+
+// SAFETY: forward each request unchanged to System, including zeroing and
+// alignment. The counters use only const-initialised, destructor-free native
+// TLS on x86-64 Linux. They cannot allocate, unwind or re-enter the allocator.
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        Allocations.add(1);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        Allocations.add(1);
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        Reallocations.add(1);
+        unsafe { System.realloc(ptr, layout, size) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}

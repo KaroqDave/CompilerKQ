@@ -137,6 +137,8 @@ syscall
   [Build and compare them locally](CONTRIBUTING.md#real-programs).
 - [Compilation benchmarks](#compilation-benchmarks) compare kqcc with
   gcc, clang and tcc on small files, generated C, Lua and SQLite.
+- [Compilation statistics](CONTRIBUTING.md#profiling-kqcc) with `--stats`:
+  stage timings, token and macro counts, allocations and peak resident memory.
 - **Parallel compilation** of independent source files with a shared job
   limit. Each file has its own preprocessor, parser and code generator.
 - **Built-in linker** for x86-64 ELF objects. Combine C sources and object
@@ -194,6 +196,7 @@ kqcc [options] <file.c|file.o> ...
   -I <dir>       search <dir> before system headers
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
+  --stats        report compilation times and counters on stderr
   -h, --help     show this help
   -V, --version  show the version
 ```
@@ -296,6 +299,9 @@ gcc and clang used `-std=c11 -O0`. The three reference compilers used
 [Reproduce the measurements](CONTRIBUTING.md#compilation-benchmarks) or
 [compare the preprocessing changes](CONTRIBUTING.md#preprocessor-measurements).
 
+Use `tools/benchmark.py --extended` to measure startup, repeated system
+headers, macro expansion and native multi-file builds separately.
+
 ## Roadmap
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
@@ -313,6 +319,19 @@ gcc and clang used `-std=c11 -O0`. The three reference compilers used
 - [x] **8. Built-in linker and parallel compilation.**
 - [x] **9. Faster preprocessing.** Recognise header guards, store short
       tokens inline and pass expanded tokens directly to the parser.
+- [x] **10. Performance observatory.** Measure compiler stages, memory and
+      work done. Compare startup, header-heavy, macro-heavy and parallel builds.
+- [ ] **11. Release tuning and redundant work.** Compare release profiles and
+      investigate parsing supported system declarations only once.
+- [ ] **12. KQ Atoms.** Evaluate compact tokens and interned identifiers for
+      macro and symbol lookup.
+- [ ] **13. KQ Flow.** Stream tokens to the parser and expand macros on demand.
+- [ ] **14. KQ Header Tape.** Reuse scanned headers across translation units
+      while evaluating directives in each file's own macro environment.
+- [ ] **15. Faster lexical scanning.** Compare word-at-a-time and SIMD scanning
+      with the baseline x86-64 implementation.
+- [ ] **16. Incremental compilation.** Reuse machine code for unchanged
+      functions after validating their dependencies.
 
 ### Not planned
 

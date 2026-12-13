@@ -36,6 +36,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Report compilation times, work counters and memory use with `--stats`.
+  Run `tools/benchmark.py --extended` to compare startup, header-heavy and
+  macro-heavy inputs, and serial and parallel multi-file builds.
+
 - Compile multiple C sources in parallel. Use `-j N` to limit the number
   of workers and `-c` to write a separate object for each source.
 - Link C sources and x86-64 ELF objects directly in kqcc, including

@@ -188,7 +188,11 @@ impl<'a> Lexer<'a> {
             }
             return Ok(token);
         }
-        self.next_source_token()
+        let token = self.next_source_token()?;
+        if token.kind != TokenKind::Eof {
+            crate::stats::Metric::Tokens.add(1);
+        }
+        Ok(token)
     }
 
     fn next_source_token(&mut self) -> Result<Token, Error> {

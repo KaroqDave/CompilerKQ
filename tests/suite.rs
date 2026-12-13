@@ -588,6 +588,61 @@ fn driver(dir: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn stats_combine_workers_without_changing_output() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stats");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("value.h"), "#define VALUE 42\n").unwrap();
+    fs::write(
+        dir.join("value.c"),
+        "#include \"value.h\"\nint value(void) { return VALUE; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("main.c"),
+        "int value(void); int main(void) { return value(); }\n",
+    )
+    .unwrap();
+
+    let plain = driver(&dir, &["-E", "value.c"]);
+    let profiled = driver(&dir, &["--stats", "-E", "value.c"]);
+    assert!(plain.status.success() && plain.stderr.is_empty());
+    assert!(profiled.status.success(), "{}", text(&profiled.stderr));
+    assert_eq!(profiled.stdout, plain.stdout);
+    assert!(text(&profiled.stderr).contains("functions emitted: 0\n"));
+
+    for jobs in ["-j1", "-j2"] {
+        let build = driver(&dir, &[jobs, "value.c", "main.c", "--stats"]);
+        let stats = text(&build.stderr);
+        assert!(build.status.success(), "{stats}");
+        assert!(build.stdout.is_empty());
+        assert_eq!(stats.matches("kqcc: stats").count(), 1);
+        for counter in [
+            "headers read: 1",
+            "macro expansions: 1",
+            "functions emitted: 2",
+        ] {
+            assert!(stats.contains(&format!("{counter}\n")), "{stats}");
+        }
+        let count = |label: &str| {
+            stats
+                .lines()
+                .find_map(|s| s.trim().strip_prefix(label))
+                .unwrap()
+                .parse::<usize>()
+                .unwrap()
+        };
+        assert!(count("allocations: ") > 0);
+        assert!(count("tokens scanned: ") > 20);
+        assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(42));
+    }
+
+    let failed = driver(&dir, &["--stats", "-c", "missing.c"]);
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(text(&failed.stderr).contains("cannot read 'missing.c'"));
+    assert!(!text(&failed.stderr).contains("kqcc: stats"));
+}
+
+#[test]
 fn parallel_and_serial_builds_agree() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("parallel");
     fs::create_dir_all(&dir).unwrap();

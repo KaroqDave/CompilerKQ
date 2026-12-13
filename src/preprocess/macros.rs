@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::{Builtins, Failure, Loc, Spelling, Token, TokenKind, is_ident, tokenize};
+use crate::stats::Metric;
 
 #[derive(Default)]
 pub(super) struct Macros {
@@ -124,14 +125,18 @@ impl Macros {
     }
 
     pub(super) fn defined(&self, name: &str) -> bool {
+        Metric::Lookups.add(1);
         self.builtin(name) || self.definitions.contains_key(name.as_bytes())
     }
 
     fn expandable(&self, token: &Token) -> bool {
+        if token.kind != TokenKind::Ident {
+            return false;
+        }
+        Metric::Lookups.add(1);
         let text = &token.text;
-        token.kind == TokenKind::Ident
-            && (self.definitions.contains_key(text)
-                || (text.as_bytes().starts_with(b"__") && self.builtin(text)))
+        self.definitions.contains_key(text)
+            || (text.as_bytes().starts_with(b"__") && self.builtin(text))
     }
 
     pub(super) fn expand(
@@ -139,6 +144,7 @@ impl Macros {
         tokens: Vec<Token>,
         builtins: &Builtins<'_>,
     ) -> Result<Vec<Token>, Failure> {
+        let _timer = Metric::Expand.start();
         if !tokens.iter().any(|t| self.expandable(t)) {
             return Ok(tokens);
         }
@@ -272,7 +278,9 @@ impl Expansion<'_> {
                 continue;
             }
             let loc = item.token.loc;
+            Metric::Lookups.add(1);
             if name.as_bytes().starts_with(b"__") && self.macros.builtin(name) {
+                Metric::Expansions.add(1);
                 let b = self.builtins;
                 let value = match name.as_ref() {
                     "__LINE__" => (i64::from(loc.line) + b.line_delta).to_string(),
@@ -305,6 +313,7 @@ impl Expansion<'_> {
                 output.push(item.into());
                 continue;
             }
+            Metric::Expansions.add(1);
             if depth >= MAX_DEPTH || item.hidden.len() >= MAX_DEPTH {
                 return Err(Failure::at(loc, "macro expansion is nested too deeply"));
             }

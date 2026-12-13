@@ -8,6 +8,7 @@ mod tokens;
 
 use crate::diag::{Error, Loc};
 use crate::lexer::{self, LocatedToken, TokenKind};
+use crate::stats::Metric;
 use macros::Macros;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -315,7 +316,7 @@ pub fn run(
         .and_then(|()| pp.file(Path::new(path), Rc::new(text), false, 0));
     match result {
         Ok(()) => {
-            pp.headers.filter(&mut pp.output);
+            Metric::Filter.time(|| pp.headers.filter(&mut pp.output));
             Ok(pp.output)
         }
         Err(e) if pp.output.files.is_empty() => Err(format!("kqcc: error: {}\n", e.msg)),
@@ -448,7 +449,7 @@ impl Preprocessor<'_> {
             }
         }
         if system && !self.raw {
-            self.headers.feed(expanded.drain(..), &mut self.output)?;
+            Metric::Filter.time(|| self.headers.feed(expanded.drain(..), &mut self.output))?;
         } else {
             self.output.emit(&expanded, self.raw)?;
             expanded.clear();
@@ -492,10 +493,11 @@ impl Preprocessor<'_> {
                 date: &date,
                 time: &time,
             };
-            if !lines.next(groups.last(), &mut line)? {
+            if !Metric::Tokenize.time(|| lines.next(groups.last(), &mut line))? {
                 self.flush(&mut pending, &builtins, system)?;
                 break;
             };
+            Metric::Tokens.add(line.len());
             if line.is_empty() {
                 continue;
             }
@@ -598,9 +600,13 @@ impl Preprocessor<'_> {
                     if depth >= 128 {
                         return Err(Failure::at(loc, "include nesting exceeds 128 files"));
                     }
-                    let included = fs::read_to_string(&target).map_err(|e| {
-                        Failure::at(loc, format!("cannot read '{}': {e}", target.display()))
-                    })?;
+                    let included = Metric::HeaderRead
+                        .time(|| fs::read_to_string(&target))
+                        .map_err(|e| {
+                            Failure::at(loc, format!("cannot read '{}': {e}", target.display()))
+                        })?;
+                    Metric::Headers.add(1);
+                    Metric::HeaderBytes.add(included.len());
                     self.file(&target, Rc::new(included), installed, depth + 1)?;
                 }
                 "error" => return Err(Failure::at(loc, format!("#error {}", spell(args)))),
@@ -747,6 +753,7 @@ impl Preprocessor<'_> {
         system: bool,
         next: bool,
     ) -> Option<(PathBuf, bool)> {
+        let _timer = Metric::Lookup.start();
         let name = Path::new(name);
         if name.is_absolute() {
             return name.is_file().then(|| (name.to_owned(), false));

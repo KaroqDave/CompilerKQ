@@ -20,6 +20,19 @@ found in earlier versions and the tests that cover them.
 - [x] **8. Built-in linker and parallel compilation.**
 - [x] **9. Faster preprocessing.** Recognise header guards, store short
       tokens inline and pass expanded tokens directly to the parser.
+- [x] **10. Performance observatory.** Measure compiler stages, memory and
+      work done. Compare startup, header-heavy, macro-heavy and parallel builds.
+- [ ] **11. Release tuning and redundant work.** Compare release profiles and
+      investigate parsing supported system declarations only once.
+- [ ] **12. KQ Atoms.** Evaluate compact tokens and interned identifiers for
+      macro and symbol lookup.
+- [ ] **13. KQ Flow.** Stream tokens to the parser and expand macros on demand.
+- [ ] **14. KQ Header Tape.** Reuse scanned headers across translation units
+      while evaluating directives in each file's own macro environment.
+- [ ] **15. Faster lexical scanning.** Compare word-at-a-time and SIMD scanning
+      with the baseline x86-64 implementation.
+- [ ] **16. Incremental compilation.** Reuse machine code for unchanged
+      functions after validating their dependencies.
 
 Not planned: optimisation, other operating systems or processors, and C++.
 

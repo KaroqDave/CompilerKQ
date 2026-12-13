@@ -9,6 +9,7 @@ mod linker;
 mod object;
 mod parser;
 mod preprocess;
+mod stats;
 mod types;
 
 use std::fs;
@@ -22,6 +23,7 @@ use std::thread;
 use codegen::Codegen;
 use diag::Error;
 use parser::{Parser, TranslationUnit};
+use stats::Metric;
 
 const USAGE: &str = "\
 usage: kqcc [options] <file.c|file.o> ...
@@ -35,6 +37,7 @@ options:
   -I <dir>       search <dir> before system headers
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
+  --stats        report compilation times and counters on stderr
   -h, --help     show this help
   -V, --version  show the version";
 
@@ -55,6 +58,7 @@ struct Options {
     inputs: Vec<String>,
     jobs: usize,
     math: bool,
+    stats: bool,
     output: Option<PathBuf>,
     mode: Mode,
     pp: preprocess::Options,
@@ -83,9 +87,13 @@ fn main() -> ExitCode {
         }
     };
 
-    if let Err(message) = build(&opts) {
+    let start = opts.stats.then(std::time::Instant::now);
+    if let Err(message) = stats::collect(opts.stats, || build(&opts)) {
         eprintln!("{}", message.trim_end());
         return ExitCode::FAILURE;
+    }
+    if let Some(start) = start {
+        stats::report(start);
     }
     ExitCode::SUCCESS
 }
@@ -93,7 +101,8 @@ fn main() -> ExitCode {
 fn build(opts: &Options) -> Result<(), String> {
     let products = compile_all(opts)?;
     let write = |path: &Path, bytes: &[u8]| {
-        write_output(&opts.inputs, path, bytes, opts.mode)
+        Metric::Write
+            .time(|| write_output(&opts.inputs, path, bytes, opts.mode))
             .map_err(|e| format!("kqcc: error: cannot write '{}': {e}", path.display()))
     };
     if opts.mode == Mode::Executable {
@@ -106,7 +115,8 @@ fn build(opts: &Options) -> Result<(), String> {
             .iter()
             .zip(&products)
             .map(|(name, product)| (name.as_str(), product.bytes()));
-        let bytes = linker::link(objects, opts.math)
+        let bytes = Metric::Link
+            .time(|| linker::link(objects, opts.math))
             .map_err(|e| format!("kqcc: error: link failed: {e}"))?;
         return write(path, &bytes);
     }
@@ -117,9 +127,8 @@ fn build(opts: &Options) -> Result<(), String> {
         } else if opts.mode == Mode::Object {
             write(&object_path(input)?, bytes)?;
         } else {
-            io::stdout()
-                .lock()
-                .write_all(bytes)
+            Metric::Write
+                .time(|| io::stdout().lock().write_all(bytes))
                 .map_err(|e| format!("kqcc: error: cannot write stdout: {e}"))?;
         }
     }
@@ -146,15 +155,17 @@ fn compile(
     tokens: Option<&[lexer::LocatedToken]>,
     object: bool,
 ) -> Result<Product, Error> {
-    let mut parser = Parser::new(src, tokens)?;
+    let mut parser = Metric::Parse.time(|| Parser::new(src, tokens))?;
     let mut codegen = Codegen::new();
     // One tree, reused: each function is parsed, turned into code and
     // forgotten before the next one is read.
     let mut ast = ast::Ast::default();
-    while let Some(func) = parser.next_function(&mut ast)? {
-        codegen.function(&func, &ast);
+    while let Some(func) = Metric::Parse.time(|| parser.next_function(&mut ast))? {
+        Metric::Codegen.time(|| codegen.function(&func, &ast));
+        Metric::Functions.add(1);
     }
-    match parser.finish(object)? {
+    let unit = Metric::Parse.time(|| parser.finish(object))?;
+    Metric::Emit.time(|| match unit {
         TranslationUnit::Direct(main, data, symbols) => Ok(Product::Output(elf::executable(
             codegen.finish(main, data)?,
             &symbols,
@@ -164,11 +175,14 @@ fn compile(
             globals,
             data,
         } => codegen.object(data, &names, &globals).map(Product::Object),
-    }
+    })
 }
 
 fn process(input: &str, opts: &Options, warnings: &mut Vec<String>) -> Result<Product, String> {
-    let src = fs::read(input).map_err(|e| format!("kqcc: error: cannot read '{input}': {e}"))?;
+    let src = Metric::Read
+        .time(|| fs::read(input))
+        .map_err(|e| format!("kqcc: error: cannot read '{input}': {e}"))?;
+    Metric::InputBytes.add(src.len());
     if src.len() >= u32::MAX as usize {
         return Err(format!(
             "kqcc: error: '{input}' is too large (4 GiB or more)"
@@ -179,10 +193,13 @@ fn process(input: &str, opts: &Options, warnings: &mut Vec<String>) -> Result<Pr
     }
     let raw = opts.mode == Mode::Preprocess;
     let object = opts.mode == Mode::Object || opts.inputs.len() > 1;
+    let timer = Metric::Preprocess.start();
     if !raw && !preprocess::needed(&src, &opts.pp) {
+        drop(timer);
         return compile(&src, None, object).map_err(|e| e.render(input, &src));
     }
     let output = preprocess::run(input, src, &opts.pp, raw, warnings)?;
+    drop(timer);
     if raw {
         return Ok(Product::Output(output.bytes));
     }
@@ -198,17 +215,19 @@ fn compile_all(opts: &Options) -> Result<Vec<Product>, String> {
             let worker = thread::Builder::new()
                 .stack_size(COMPILE_STACK_SIZE)
                 .spawn_scoped(scope, || {
-                    let mut done = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(input) = opts.inputs.get(i) else {
-                            break;
-                        };
-                        let mut warnings = Vec::new();
-                        let result = process(input, opts, &mut warnings);
-                        done.push((i, warnings, result));
-                    }
-                    done
+                    stats::collect(opts.stats, || {
+                        let mut done = Vec::new();
+                        loop {
+                            let i = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(input) = opts.inputs.get(i) else {
+                                break;
+                            };
+                            let mut warnings = Vec::new();
+                            let result = process(input, opts, &mut warnings);
+                            done.push((i, warnings, result));
+                        }
+                        done
+                    })
                 })
                 .map_err(|e| format!("kqcc: error: cannot start the compiler thread: {e}"))?;
             workers.push(worker);
@@ -239,6 +258,7 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
     let mut inputs = Vec::new();
     let mut jobs = None;
     let mut math = false;
+    let mut stats = false;
     let mut output = None;
     let mut mode = Mode::Executable;
     let mut pp = preprocess::Options::default();
@@ -256,6 +276,8 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
             mode = next;
         } else if arg == "-lm" {
             math = true;
+        } else if arg == "--stats" {
+            stats = true;
         } else if arg.starts_with("-j")
             || arg.starts_with("-I")
             || arg.starts_with("-D")
@@ -320,6 +342,7 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
         inputs,
         jobs,
         math,
+        stats,
         output,
         mode,
         pp,

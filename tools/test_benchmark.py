@@ -36,7 +36,18 @@ class BenchmarkTests(unittest.TestCase):
         output = self.root / "stale.o"
         output.write_bytes(b"previous run")
         with self.assertRaisesRegex(SystemExit, "missing or empty object"):
-            benchmark.measure({output: ["true"]})
+            benchmark.measure([output], [["true"]])
+
+    def test_partial_batch(self):
+        sources = []
+        for name in ("left", "right"):
+            source = self.root / f"{name}.c"
+            source.write_text(f"int {name};\n")
+            sources.append(source)
+        objects = [source.with_suffix(".o") for source in sources]
+        benchmark.measure(objects, [["gcc", "-c", *sources]], self.root)
+        with self.assertRaisesRegex(SystemExit, "missing or empty object: .*right.o"):
+            benchmark.measure(objects, [["gcc", "-c", sources[0]]], self.root)
 
     def test_check_exit_and_stdout(self):
         builds = {}
@@ -44,7 +55,8 @@ class BenchmarkTests(unittest.TestCase):
             work = self.root / case
             work.mkdir()
             source = benchmark.REPO / f"tests/run/{case}.c"
-            benchmark.measure({work / "test.o": ["gcc", "-c", source, "-o", work / "test.o"]})
+            obj = work / "test.o"
+            benchmark.measure([obj], [["gcc", "-c", source, "-o", obj]])
             builds[case] = work
         for other in ("return_0", "printf_count"):
             with self.subTest(other=other), self.assertRaisesRegex(SystemExit, "expected"):
