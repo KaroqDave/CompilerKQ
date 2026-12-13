@@ -1,3 +1,3 @@
-// expect-error: 3:10: error: passing structs by value is not supported yet
-struct A { int x; };
+// expect-error: 3:10: error: unsupported record parameter layout
+struct A { double x; };
 int read(struct A a) { return a.x; }

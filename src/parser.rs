@@ -13,8 +13,8 @@ mod specifiers;
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    Ast, BinaryOp, BitField, Data, DataRef, Expr, ExprId, FuncId, Function, REGISTER_ARGS, Slot,
-    Stmt, StmtId, StmtList, UnaryOp, Width,
+    Argument, Ast, BinaryOp, BitField, Data, DataRef, Expr, ExprId, FuncId, Function, Registers,
+    Slot, Stmt, StmtId, StmtList, UnaryOp, Width,
 };
 use crate::diag::Error;
 use crate::lexer::{Lexer, Token, TokenKind, decode_literal};
@@ -43,6 +43,7 @@ pub struct Parser<'a> {
     defining: Vec<Ty>,
     types: Types<'a>,
     data: Data,
+    function_name: Option<(&'a str, Option<DataRef>)>,
     return_ty: Ty,
     hosted_main: bool,
     enum_specifier: bool,
@@ -70,7 +71,7 @@ pub struct Parser<'a> {
     depth: u32,
 
     // Lists under construction, shared by all nesting levels.
-    pending_exprs: Vec<(ExprId, Width)>,
+    pending_exprs: Vec<Argument>,
     pending_stmts: Vec<StmtId>,
 }
 
@@ -153,6 +154,7 @@ impl<'a> Parser<'a> {
             defining: Vec::new(),
             types: Types::new(),
             data: Data::default(),
+            function_name: None,
             return_ty: Ty::INT,
             hosted_main: false,
             enum_specifier: false,

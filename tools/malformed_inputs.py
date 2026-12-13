@@ -38,6 +38,8 @@ TOKENS = [
     b"__builtin_va_end(", b"__builtin_offsetof(", b"#include <stdarg.h>", b"(int[]){1,2}",
     b"(", b")", b"{", b"}", b"[", b"]", b".", b"->", b";", b",", b"?", b":",
     b"'a'", b"'\\n'", b"''", b'"abc"', b'"\\x41"', b'"\\x"', b"\\", b"\\777",
+    b"__func__", b"struct S { int n; char a[]; };", b"union { int a; long b; };",
+    b"int f(struct S x)", b"#include <setjmp.h>", b"#include <ctype.h>", b"HUGE_VAL",
     b"struct S { int x; };", b"struct S *p;", b'char a[4] = "abc";', b"&a[0]",
     b"=", b"+", b"-", b"*", b"/", b"%", b"++", b"--", b"<<", b">>=", b"<", b"==", b"!", b"~",
     b"&&", b"||", b"&", b"|", b"^", b"+=",

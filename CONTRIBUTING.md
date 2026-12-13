@@ -68,7 +68,7 @@ Keep each test to one behaviour and name the file after it.
 
 ## Tools beyond the test suite
 
-Three scripts in [`tools`](tools) look for bugs the test suite cannot see.
+The scripts in [`tools`](tools) look for bugs the test suite cannot see.
 They need Python 3 and a release build (`cargo build --release`), and are run
 by hand; CI does not run them. Run them after changing the parser or the code
 generator.
@@ -90,12 +90,36 @@ Each exits with status 1 when it finds a problem and keeps the input that
 showed it in `kqcc-failures/`. Once the bug is fixed, reduce that input to a
 small program and add it to `tests/run` or `tests/errors`.
 
-The first and the last only know the C that kqcc supported when they were
-last updated. A change that adds syntax should teach it to
-`random_programs.py`, and add its tokens to the list in `malformed_inputs.py`.
+When adding syntax, teach `random_programs.py` to generate it and add its
+tokens to the list in `malformed_inputs.py`.
 
 `random_programs.py --emit 1 --functions 3000` prints one large program, which
 is useful for timing the compiler.
+
+### Real programs
+
+[`tools/real_programs.py`](tools/real_programs.py) builds the Lua interpreter,
+Lua bytecode compiler, SQLite engine and SQLite shell with both kqcc and
+`gcc -std=c11 -O0`. It links each build with `gcc -no-pie`. The two interpreters
+run the same script and read bytecode from both compilers. Both shells read
+each other's databases after inserts, indexing and a rollback. The script
+compares query results and runs `PRAGMA integrity_check`.
+
+Use the unpacked [Lua 5.4.8 source](https://www.lua.org/ftp/lua-5.4.8.tar.gz)
+and [SQLite 3.50.4 amalgamation](https://www.sqlite.org/2025/sqlite-amalgamation-3500400.zip).
+Pass the directories containing `lua.c` and `sqlite3.c`, respectively.
+
+```sh
+cargo build --release
+tools/real_programs.py lua-5.4.8/src sqlite-amalgamation-3500400
+```
+
+The script uses a temporary build directory and leaves the sources untouched.
+Lua uses `LUA_USE_LINUX` and `LUA_COMPAT_5_3`. The SQLite engine uses its
+defaults. The shell uses `-D_DEFAULT_SOURCE` for POSIX declarations and
+`-DSQLITE_DISABLE_LFS` to use native 64-bit file offsets on x86-64 Linux.
+Without the latter flag, glibc can redirect `readdir` to `readdir64` and
+change the result type to a pointer to a different struct tag.
 
 ## Code style
 

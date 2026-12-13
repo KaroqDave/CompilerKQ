@@ -15,7 +15,7 @@ found in earlier versions and the tests that cover them.
 - [x] **5. The rest of C11.** The other integer types, unions, bitfields,
       floating point, `switch`, `goto`, variadic functions, function pointers,
       initialisers.
-- [ ] **6. Real programs.** Lua, then SQLite.
+- [x] **6. Real programs.** Lua 5.4.8 and SQLite 3.50.4.
 - [ ] **7. Benchmarks** against `gcc -O0`, `clang -O0` and `tcc`.
 - [ ] **8. Built-in linker and parallel compilation.**
 

@@ -270,6 +270,53 @@ int main(void) {
 }
 
 #[test]
+fn record_arguments_interoperate_with_gcc() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("record_args");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("record.h"),
+        r#"struct Token { const char *text; unsigned length; };
+struct Blob { char bytes[17]; };
+union Small { int n; char bytes[4]; };
+int inspect(struct Token a, double v, struct Token b, int c, struct Token d,
+            union Small e, struct Blob f, int last, ...);
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("library.c"),
+        r#"#include "record.h"
+#include <stdarg.h>
+int inspect(struct Token a, double v, struct Token b, int c, struct Token d,
+            union Small e, struct Blob f, int last, ...) {
+    va_list ap;
+    va_start(ap, last);
+    int n = va_arg(ap, int);
+    double x = va_arg(ap, double);
+    va_end(ap);
+    if (v != 2.5 || x != 3.5 || n != 99 || last != 8) return 1;
+    if (a.text[0] != 'a' || b.text[0] != 'b' || d.text[0] != 'd') return 2;
+    return a.length + b.length + c + d.length + e.n + f.bytes[16];
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("caller.c"),
+        r#"#include "record.h"
+int main(void) {
+    struct Token t[] = {{"a", 1}, {"bb", 2}, {"dddd", 4}};
+    union Small e = {.n = 5};
+    struct Blob f = {{[16] = 27}};
+    return inspect(t[0], 2.5, t[1], 3, t[2], e, f, 8, 99, 3.5);
+}
+"#,
+    )
+    .unwrap();
+    check_objects(&dir, 42, b"");
+}
+
+#[test]
 fn mixed_calls_and_va_lists_interoperate_with_gcc() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mixed_abi");
     fs::create_dir_all(&dir).unwrap();

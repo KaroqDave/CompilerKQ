@@ -649,6 +649,23 @@ impl Parser<'_> {
             TokenKind::Ident => {
                 self.bump()?;
                 let name = self.text(tok);
+                // C11 6.4.2.2 gives __func__ a single static array per body.
+                if name == "__func__" {
+                    if let Some((function, data)) = &mut self.function_name {
+                        let size = function.len() + 1;
+                        if self.data.bytes.len() + size > i32::MAX as usize {
+                            return Err(Error::at(tok.start, "static storage is too large"));
+                        }
+                        let data = *data.get_or_insert_with(|| {
+                            let start = self.data.bytes.len();
+                            self.data.bytes.extend_from_slice(function.as_bytes());
+                            self.data.bytes.push(0);
+                            DataRef::Bytes(start as u32)
+                        });
+                        let ty = self.types.array(Ty::CHAR, size as u32, tok.start)?;
+                        return self.node(ast, Expr::Global(data, self.types[ty].width()), ty, 0);
+                    }
+                }
                 let is_call = self.tok.kind == TokenKind::LParen;
                 if is_call && name == "__builtin_offsetof" {
                     return self.offsetof(ast, tok.start);
@@ -731,6 +748,7 @@ impl Parser<'_> {
         }
         self.bump()?;
         let base = self.pending_exprs.len();
+        let mut regs = Registers::default();
         let mut height = callee.height + 1;
         let sig = self.types.signature(ty);
         let (required, result, variadic) = (sig.params.len(), sig.result, sig.variadic);
@@ -753,8 +771,12 @@ impl Parser<'_> {
                     arg = self.cast(ast, promoted, arg)?;
                 }
                 height = height.max(1 + arg.height);
-                self.pending_exprs
-                    .push((arg.id, self.types[arg.ty].width()));
+                let width = self.types[arg.ty].width();
+                self.pending_exprs.push(Argument {
+                    id: arg.id,
+                    width,
+                    register: regs.allocate(width),
+                });
                 if !self.eat(TokenKind::Comma)? {
                     break;
                 }

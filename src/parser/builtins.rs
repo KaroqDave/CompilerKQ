@@ -73,7 +73,7 @@ impl Parser<'_> {
                 let index = self.assignment(ast)?;
                 let i = constants::integer(ast, index.id)
                     .and_then(|i| u32::try_from(i).ok())
-                    .filter(|&i| i < count)
+                    .filter(|&i| count == 0 || i < count)
                     .ok_or_else(|| Error::at(pos, "invalid array index in offsetof"))?;
                 offset += u64::from(self.types[element].size) * u64::from(i);
                 ty = element;

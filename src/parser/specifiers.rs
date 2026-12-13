@@ -329,6 +329,7 @@ impl<'a> Parser<'a> {
             return Err(Error::at(pos, "redefinition of struct"));
         }
         self.defining.push(ty);
+        let mut names = HashSet::new();
         let mut fields: Vec<Field<'a>> = Vec::new();
         let mut end = 0u64;
         let mut align = 1;
@@ -337,12 +338,37 @@ impl<'a> Parser<'a> {
                 self.static_assert(ast)?;
                 continue;
             }
+            let inline_record =
+                matches!(self.tok.kind, KwStruct | KwUnion) && self.peek_kind()? == LBrace;
             let base = self.specifier(ast)?;
+            let anonymous = inline_record && self.tok.kind == Semi;
             loop {
                 let start = self.tok.start;
                 let (member, field_ty) = self.declarator(ast, base)?;
+                if !union && self.types.flexible(field_ty) {
+                    return Err(Error::at(
+                        start,
+                        "struct member contains a flexible array member",
+                    ));
+                }
                 let layout = self.types[field_ty];
-                let size = layout.complete_size(start)?;
+                let size = if matches!(layout.kind, Kind::Array(_, 0)) {
+                    if union
+                        || fields.is_empty()
+                        || self.tok.kind != Semi
+                        || self.peek_kind()? != RBrace
+                    {
+                        return Err(Error::at(
+                            start,
+                            "flexible array must be the last member of a nonempty struct",
+                        ));
+                    }
+                    // C11 6.7.2.1: align the flexible member as usual, but
+                    // reserve no space for its elements in the fixed part.
+                    0
+                } else {
+                    layout.complete_size(start)?
+                };
                 let unit = u64::from(size) * 8;
                 let mut at = if union { 0 } else { end };
                 let mut bits = None;
@@ -375,7 +401,7 @@ impl<'a> Parser<'a> {
                     });
                     at += u64::from(n);
                 } else {
-                    if member.is_none() {
+                    if member.is_none() && !anonymous {
                         return Err(self.unexpected("a variable name"));
                     }
                     at = at.next_multiple_of(u64::from(layout.align) * 8);
@@ -383,14 +409,14 @@ impl<'a> Parser<'a> {
                     at += unit;
                 }
                 end = end.max(at);
-                if let Some(member) = member {
+                if anonymous || member.is_some() {
                     align = align.max(layout.align);
-                    let name = self.text(member);
-                    if fields.iter().any(|f| f.name == name) {
-                        return Err(Error::at(
-                            member.start,
-                            format!("duplicate member '{name}'"),
-                        ));
+                    let name = member.map_or("", |t| self.text(t));
+                    let pos = member.map_or(start, |m| m.start);
+                    if anonymous {
+                        self.types.add_member_names(field_ty, &mut names, pos)?;
+                    } else if !names.insert(name) {
+                        return Err(Error::at(pos, format!("duplicate member '{name}'")));
                     }
                     fields.push(Field {
                         name,

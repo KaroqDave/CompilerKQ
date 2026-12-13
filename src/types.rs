@@ -1,7 +1,7 @@
 //! Object and function types for one translation unit. Interning keeps
 //! compatibility checks constant-time even for recursive declarations.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Index;
 
 use crate::ast::{BitField, Width};
@@ -103,6 +103,7 @@ impl Layout {
 
 #[derive(Clone, Copy)]
 pub struct Field<'a> {
+    /// Empty only for an anonymous struct or union member.
     pub name: &'a str,
     pub ty: Ty,
     pub offset: u32,
@@ -116,17 +117,22 @@ impl Field<'_> {
     }
 }
 
+#[derive(Clone)]
 struct Record<'a> {
     union: bool,
+    flexible: bool,
+    has_float: bool,
     fields: Vec<Field<'a>>,
 }
 
+#[derive(Clone)]
 pub struct Signature {
     pub params: Vec<Ty>,
     pub result: Ty,
     pub variadic: bool,
 }
 
+#[derive(Clone)]
 pub struct Types<'a> {
     layouts: Vec<Layout>,
     derived: HashMap<Kind, Ty>,
@@ -196,6 +202,12 @@ impl<'a> Types<'a> {
     }
 
     pub fn array(&mut self, element: Ty, count: u32, pos: u32) -> Result<Ty, Error> {
+        if self.flexible(element) {
+            return Err(Error::at(
+                pos,
+                "array element contains a flexible array member",
+            ));
+        }
         let layout = self[element];
         let size = layout
             .complete_size(pos)?
@@ -245,6 +257,8 @@ impl<'a> Types<'a> {
         });
         self.records.push(Record {
             union,
+            flexible: false,
+            has_float: false,
             fields: Vec::new(),
         });
         id
@@ -254,9 +268,35 @@ impl<'a> Types<'a> {
         let Kind::Struct(index) = self[ty].kind else {
             unreachable!()
         };
+        self.records[index].flexible = fields
+            .iter()
+            .any(|f| matches!(self[f.ty].kind, Kind::Array(_, 0)) || self.flexible(f.ty));
+        self.records[index].has_float = fields.iter().any(|f| {
+            let mut ty = f.ty;
+            while let Kind::Array(element, _) = self[ty].kind {
+                ty = element;
+            }
+            ty.floating() || matches!(self[ty].kind, Kind::Struct(i) if self.records[i].has_float)
+        });
         self.records[index].fields = fields;
         self.layouts[ty.0].size = size;
         self.layouts[ty.0].align = align;
+    }
+
+    pub fn flexible(&self, ty: Ty) -> bool {
+        matches!(self[ty].kind, Kind::Struct(i) if self.records[i].flexible)
+    }
+
+    pub fn check_parameter(&self, ty: Ty, pos: u32) -> Result<(), Error> {
+        if let Kind::Struct(i) = self[ty].kind {
+            let size = self[ty].complete_size(pos)?;
+            // Larger records always use MEMORY. Small floating records can
+            // need SSE or mixed register classes, which we don't lower yet.
+            if self.flexible(ty) || (size <= 16 && self.records[i].has_float) {
+                return Err(Error::at(pos, "unsupported record parameter layout"));
+            }
+        }
+        Ok(())
     }
 
     pub fn is_union(&self, ty: Ty) -> bool {
@@ -270,15 +310,47 @@ impl<'a> Types<'a> {
         &self.records[index].fields
     }
 
+    pub fn add_member_names(
+        &self,
+        ty: Ty,
+        names: &mut HashSet<&'a str>,
+        pos: u32,
+    ) -> Result<(), Error> {
+        for field in self.fields(ty) {
+            if field.name.is_empty() {
+                self.add_member_names(field.ty, names, pos)?;
+            } else if !names.insert(field.name) {
+                return Err(Error::at(pos, format!("duplicate member '{}'", field.name)));
+            }
+        }
+        Ok(())
+    }
+
+    // Anonymous members expose their names in the enclosing record, but
+    // initializers must still visit each containing union in the path.
+    pub fn find_field(&self, ty: Ty, name: &str, visit: &mut impl FnMut(u32)) -> Option<Field<'a>> {
+        for (i, &field) in self.fields(ty).iter().enumerate() {
+            if field.name == name {
+                visit(i as u32);
+                return Some(field);
+            }
+            if field.name.is_empty() {
+                if let Some(mut nested) = self.find_field(field.ty, name, visit) {
+                    nested.offset += field.offset;
+                    visit(i as u32);
+                    return Some(nested);
+                }
+            }
+        }
+        None
+    }
+
     pub fn field(&self, ty: Ty, name: &str, pos: u32) -> Result<Field<'a>, Error> {
         if !matches!(self[ty].kind, Kind::Struct(_)) {
             return Err(Error::at(pos, "member access requires a struct"));
         }
         self[ty].complete_size(pos)?;
-        self.fields(ty)
-            .iter()
-            .find(|f| f.name == name)
-            .copied()
+        self.find_field(ty, name, &mut |_| {})
             .ok_or_else(|| Error::at(pos, format!("no member named '{name}'")))
     }
 }

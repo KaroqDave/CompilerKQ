@@ -478,12 +478,14 @@ impl Parser<'_> {
                         "member designator requires a struct or union",
                     ));
                 }
+                let mut path = Vec::new();
                 self.types
-                    .fields(target.ty)
-                    .iter()
-                    .position(|f| f.name == name)
-                    .ok_or_else(|| Error::at(token.start, format!("no member named '{name}'")))?
-                    as u32
+                    .find_field(target.ty, name, &mut |i| path.push(i))
+                    .ok_or_else(|| Error::at(token.start, format!("no member named '{name}'")))?;
+                for index in path.into_iter().rev() {
+                    target = self.child(list, target, index, pos)?.unwrap();
+                }
+                continue;
             } else if self.eat(TokenKind::LBracket)? {
                 if !matches!(self.types[target.ty].kind, Kind::Array(..)) {
                     return Err(Error::at(pos, "index designator requires an array"));
@@ -541,6 +543,9 @@ impl Parser<'_> {
                 let Some(field) = self.types.fields(parent.ty).get(index as usize) else {
                     return Ok(None);
                 };
+                if matches!(self.types[field.ty].kind, Kind::Array(_, 0)) {
+                    return Err(Error::at(pos, "cannot initialize a flexible array member"));
+                }
                 if self.types.is_union(parent.ty)
                     && list.unions.insert((parent.ty, parent.offset), index) != Some(index)
                 {

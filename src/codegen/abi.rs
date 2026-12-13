@@ -1,50 +1,36 @@
-//! System V AMD64 scalar arguments and return values. Integer and vector
+//! System V AMD64 arguments and return values. Integer and vector
 //! registers run out independently; the remaining arguments share one stack.
 
 use super::{
     ARG_REGS, Asm, Ast, Codegen, Cond, Expr, ExprId, Function, Mem, Reg, Slot, Width, is_simple,
 };
+use crate::ast::{Argument, Registers, XMM_ARGS};
 
-const XMM_ARGS: usize = 8;
 const FP_BASE: i32 = ARG_REGS.len() as i32 * 8;
 const SAVE_END: i32 = FP_BASE + XMM_ARGS as i32 * 16;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ArgReg {
-    Gp(Reg),
+    Gp(u8),
+    Callee,
     Xmm(u8),
 }
 
 impl ArgReg {
-    fn at(width: Width, index: usize) -> Option<Self> {
+    fn at(width: Width, index: u8) -> Self {
         if width.floating() {
-            (index < XMM_ARGS).then_some(Self::Xmm(index as u8))
+            Self::Xmm(index)
         } else {
-            ARG_REGS.get(index).copied().map(Self::Gp)
-        }
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-struct Counts {
-    gp: usize,
-    fp: usize,
-}
-
-impl Counts {
-    fn count(&mut self, width: Width) -> &mut usize {
-        if width.floating() {
-            &mut self.fp
-        } else {
-            &mut self.gp
+            Self::Gp(index)
         }
     }
 
-    fn next(&mut self, width: Width) -> Option<ArgReg> {
-        let count = self.count(width);
-        let reg = ArgReg::at(width, *count);
-        *count += 1;
-        reg
+    fn destination(self) -> Reg {
+        match self {
+            Self::Gp(i) => ARG_REGS[i as usize],
+            Self::Callee => Reg::R11,
+            Self::Xmm(_) => Reg::Rax,
+        }
     }
 }
 
@@ -65,30 +51,32 @@ impl Codegen {
         if func.frame_size > 0 {
             self.asm.sub_rsp(func.frame_size);
         }
-        let mut named = Counts::default();
+        let mut named = Registers::default();
         for &(slot, width) in &func.params {
-            match named
-                .next(width)
-                .expect("only register parameters need spilling")
-            {
-                ArgReg::Gp(reg) => self.asm.store(Mem::Slot(slot), width, reg),
-                ArgReg::Xmm(xmm) => self.asm.store_xmm(slot, xmm, width),
+            let index = named
+                .allocate(width)
+                .expect("only register parameters need spilling");
+            if width.floating() {
+                self.asm.store_xmm(slot, index, width);
+            } else {
+                self.asm
+                    .store(Mem::Slot(slot), width, ARG_REGS[index as usize]);
             }
         }
 
         self.va_start = func.va_save.map(|save| {
-            for (i, &reg) in ARG_REGS.iter().enumerate().skip(named.gp) {
+            for (i, &reg) in ARG_REGS.iter().enumerate().skip(named.gp as usize) {
                 self.asm
                     .store(Mem::Slot(save + i as i32 * 8), Width::ULong, reg);
             }
             // al is an upper bound on the number of vector arguments. Only
             // the low double of each 16-byte slot can hold a scalar vararg.
             if named.fp < XMM_ARGS {
-                self.asm.cmp_al(named.fp as u8);
+                self.asm.cmp_al(named.fp);
                 let skip = self.asm.jcc(Cond::BelowOrEqual);
                 for i in named.fp..XMM_ARGS {
                     self.asm
-                        .store_xmm(save + FP_BASE + i as i32 * 16, i as u8, Width::Double);
+                        .store_xmm(save + FP_BASE + i as i32 * 16, i, Width::Double);
                 }
                 self.patch(skip, self.asm.code.len());
             }
@@ -105,24 +93,15 @@ impl Codegen {
         &mut self,
         ast: &Ast,
         func: ExprId,
-        args: &[(ExprId, Width)],
+        args: &[Argument],
         width: Width,
         variadic: bool,
     ) {
-        let mut totals = Counts::default();
-        for &(_, width) in args {
-            *totals.count(width) += 1;
-        }
-        let stack = totals.gp.saturating_sub(ARG_REGS.len()) + totals.fp.saturating_sub(XMM_ARGS);
-        let reverse = || {
-            let mut left = totals;
-            args.iter().rev().map(move |&(id, width)| {
-                let index = left.count(width);
-                *index -= 1;
-                (id, ArgReg::at(width, *index))
-            })
-        };
-
+        let stack_args = args.iter().rev().filter(|a| a.register.is_none());
+        let stack = stack_args
+            .clone()
+            .map(|a| a.width.words() as usize)
+            .sum::<usize>();
         // The first stack argument must be at the lowest address, with rsp
         // aligned to 16 even inside another expression's temporary pushes.
         let padding = (self.pushed + stack) % 2;
@@ -130,44 +109,63 @@ impl Codegen {
             self.asm.sub_rsp(8);
             self.pushed += 1;
         }
-        for (arg, _) in reverse().filter(|(_, reg)| reg.is_none()).take(stack) {
-            self.expr(ast, arg);
-            self.push_rax();
+        for arg in stack_args {
+            self.expr(ast, arg.id);
+            if let Width::Block(size) = arg.width {
+                self.push_record(size);
+            } else {
+                self.push_rax();
+            }
         }
 
-        // An indirect callee is one more register argument. Compute all
-        // expressions that can clobber registers before filling any of them.
-        let indirect =
-            (!matches!(ast.expr(func), Expr::Function(_))).then_some((func, ArgReg::Gp(Reg::R11)));
+        // Evaluate each record just once and save the value, not its address.
+        // No register is filled until all nested calls and copies are done.
+        let indirect = (!matches!(ast.expr(func), Expr::Function(_))).then_some((
+            func,
+            ArgReg::Callee,
+            Width::Pointer,
+        ));
+        let registers = args
+            .iter()
+            .filter_map(|a| Some((a.id, ArgReg::at(a.width, a.register?), a.width)));
         let mut last = None;
-        let registers = reverse().filter_map(|(id, reg)| Some((id, reg?)));
-        for (arg, reg) in indirect.into_iter().chain(registers) {
-            if !is_simple(ast, arg) {
-                if last.is_some() {
+        for (arg, reg, width) in indirect.into_iter().chain(registers.clone().rev()) {
+            if matches!(width, Width::Block(_)) || !is_simple(ast, arg) {
+                if last.take().is_some() {
                     self.push_rax();
                 }
                 self.expr(ast, arg);
-                last = Some(reg);
+                if let Width::Block(size) = width {
+                    self.push_record(size);
+                } else {
+                    last = Some(reg);
+                }
             }
         }
         if let Some(reg) = last {
             match reg {
-                ArgReg::Gp(dst) => self.asm.mov64(dst, Reg::Rax),
                 ArgReg::Xmm(xmm) => self.asm.mov_to_xmm(xmm, Reg::Rax, true),
+                _ => self.asm.mov64(reg.destination(), Reg::Rax),
             }
         }
-        let mut next = Counts::default();
-        let registers = args
-            .iter()
-            .filter_map(|&(id, width)| Some((id, next.next(width)?)));
-        for (arg, reg) in registers.chain(indirect) {
+        let mut fp = 0;
+        for (arg, reg, width) in registers.chain(indirect) {
+            if width.floating() {
+                fp += 1;
+            }
+            if let Width::Block(_) = width {
+                let ArgReg::Gp(first) = reg else {
+                    unreachable!()
+                };
+                for i in 0..width.words() as usize {
+                    self.pop(ARG_REGS[first as usize + i]);
+                }
+                continue;
+            }
             if Some(reg) == last {
                 continue;
             }
-            let dst = match reg {
-                ArgReg::Gp(dst) => dst,
-                ArgReg::Xmm(_) => Reg::Rax,
-            };
+            let dst = reg.destination();
             if is_simple(ast, arg) {
                 self.load_simple(ast, dst, arg);
             } else {
@@ -179,10 +177,10 @@ impl Codegen {
         }
 
         if variadic {
-            if totals.fp == 0 {
+            if fp == 0 {
                 self.asm.xor(Reg::Rax, Reg::Rax);
             } else {
-                self.asm.mov_imm(Reg::Rax, totals.fp.min(XMM_ARGS) as i32);
+                self.asm.mov_imm(Reg::Rax, fp);
             }
         }
         if let Expr::Function(id) = ast.expr(func) {
@@ -205,6 +203,18 @@ impl Codegen {
             // The ABI leaves bits above the return type unspecified.
             self.asm.normalize(width);
         }
+    }
+
+    fn push_record(&mut self, size: u32) {
+        // Copy only the bytes in the object, even when the last word
+        // straddles the end of a readable page.
+        let bytes = size.next_multiple_of(8);
+        self.asm.sub_rsp(bytes);
+        self.pushed += bytes as usize / 8;
+        self.asm.mov64(Reg::Rsi, Reg::Rax);
+        self.asm.mov64(Reg::Rdi, Reg::Rsp);
+        self.asm.mov_imm(Reg::Rcx, size as i32);
+        self.asm.rep_movsb();
     }
 
     pub(super) fn va_expr(&mut self, ast: &Ast, expr: Expr) {

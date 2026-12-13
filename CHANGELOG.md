@@ -30,6 +30,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Build Lua 5.4.8 and SQLite 3.50.4 from unmodified release sources. Use
+  `tools/real_programs.py` to compare bytecode and database files with gcc.
+- Pass fixed-size integer and pointer records by value, including calls
+  that split the argument list between registers and the stack. Records
+  larger than 16 bytes can also contain floating-point fields.
+- Support flexible array members, anonymous structs and unions, `__func__`
+  and empty file-scope declarations.
+- Import supported system records, enums, array and callback typedefs.
+  Provide float and double limits for `<float.h>` and accept decimal overflow
+  to infinity as used by glibc's `HUGE_VAL` and `HUGE_VALF`.
+
 - Compile signed and unsigned integer types, `_Bool`, `float`, `double`,
   casts, `sizeof`, `_Alignof`, enums, typedefs, `_Generic` and `_Static_assert`.
 - Use unions, bit-fields, compound literals, brace and designated initialisers.

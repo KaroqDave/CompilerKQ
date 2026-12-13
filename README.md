@@ -89,9 +89,10 @@ syscall
   is signed; `short` is 16 bits, `int` 32, and `long` and `long long` 64.
   Enum objects use `unsigned int` unless an enumerator is negative. The
   enumerator constants themselves have type `int`.
-- **Functions** with scalar parameters and scalar or void results, recursion,
-  prototypes, array parameters, function pointers and variadic definitions
-  using `<stdarg.h>`. `main` takes no arguments or `(int, char **)`.
+- **Functions** with scalar or record parameters and scalar or void results,
+  recursion, prototypes, array parameters, function pointers and variadic
+  definitions using `<stdarg.h>`. `__func__` names the current function.
+  `main` takes no arguments or `(int, char **)`.
   For a plain `inline` definition in a header, supply an `extern inline`
   declaration in one source file. `static inline` functions stay local.
 - **Local and global variables**, block scope, shadowing and `static` storage.
@@ -102,9 +103,11 @@ syscall
   null pointer constants. Pointer differences have type `long`.
 - **Arrays** with positive constant bounds, including multidimensional arrays,
   arrays of pointers and pointers to arrays. Indexing uses `a[i]`.
-- **Structs and unions** with aligned members, bit-fields, nested records,
-  self-referential pointers, whole-object assignment, `.` and `->`.
-  Pass a pointer rather than a struct or union to a function.
+- **Structs and unions** with aligned members, bit-fields, anonymous and
+  nested records, flexible array members, self-referential pointers,
+  whole-object assignment, `.` and `->`. Fixed-size records can be passed
+  by value as named arguments. Records of 16 bytes or less containing
+  floating-point fields, record results and record varargs need pointers.
 - **Strings and character constants** with simple, octal and hexadecimal
   escapes. Adjacent strings concatenate. `char s[] = "abc";` includes the
   terminating zero; a larger array permits up to 64 MiB of zero padding.
@@ -123,9 +126,13 @@ syscall
 - **External declarations and calls:** `extern` objects and functions,
   including mixed integer, pointer and floating-point arguments.
 - **System headers:** kqcc reads the installed headers and imports external
-  declarations it can represent. This includes `puts`, `printf`, `putchar`,
-  `fputs`, `fprintf` and opaque `FILE` pointers on glibc. Declarations needing
-  unsupported types are unavailable. This is not general libc support.
+  declarations, typedefs, records and enums it can represent. This includes
+  glibc's `FILE` pointers, `jmp_buf`, `struct tm`, character classification
+  macros and signal handlers. Declarations needing unsupported types are
+  unavailable. This is not general libc support.
+- **Real programs** tested against gcc include the Lua 5.4.8 interpreter and
+  bytecode compiler and the SQLite 3.50.4 engine and shell.
+  [Build and compare them locally](CONTRIBUTING.md#real-programs).
 - **Output:** direct static executables, relocatable ELF objects, or executables
   linked against the system C library.
 
@@ -248,12 +255,12 @@ programs and check things the test suite cannot see.
 - [x] **5. The rest of C11.** The other integer types, unions, bitfields,
       floating point, `switch`, `goto`, variadic functions, function pointers,
       initialisers.
-- [ ] **6. Real programs.** Lua, then SQLite.
+- [x] **6. Real programs.** Lua 5.4.8 and SQLite 3.50.4.
 - [ ] **7. Benchmarks** against `gcc -O0`, `clang -O0` and `tcc`.
 - [ ] **8. Built-in linker and parallel compilation.**
 
-There are no speed figures yet. A fair comparison needs real programs, and
-kqcc cannot compile those yet.
+There are no speed figures yet. The real-program checks compare results.
+Compilation benchmarks are the next step.
 
 ### Not planned
 

@@ -2,6 +2,7 @@
 
 use super::specifiers::Storage;
 use super::*;
+use std::ops::Range;
 
 // Read from the name outwards, then apply in reverse: *a[3] is an array
 // of pointers, whereas (*a)[3] is a pointer to an array.
@@ -28,6 +29,47 @@ struct Parameters {
 }
 
 impl<'a> Parser<'a> {
+    pub fn unsupported_declarations(src: &'a [u8], ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
+        let mut skip = Vec::new();
+        if ranges.is_empty() {
+            return skip;
+        }
+        let mut ast = Ast::default();
+        let mut types = Types::new();
+        let (mut tags, mut aliases, mut enumerators) = (Vec::new(), Vec::new(), Vec::new());
+        for range in ranges {
+            let input = &src[range.clone()];
+            let Ok(mut parser) = Parser::new(input) else {
+                skip.push(range);
+                continue;
+            };
+            // Share type names across probes, but discard all names added
+            // by a failed declaration. Only a definition can change an
+            // existing layout (by completing a forward-declared record).
+            let before = (tags.len(), aliases.len(), enumerators.len());
+            let backup = input.contains(&b'{').then(|| types.clone());
+            parser.types = types;
+            parser.tags = tags;
+            parser.aliases = aliases;
+            parser.enumerators = enumerators;
+            let accepted = matches!(parser.next_function(&mut ast), Ok(None));
+            types = parser.types;
+            tags = parser.tags;
+            aliases = parser.aliases;
+            enumerators = parser.enumerators;
+            if !accepted {
+                skip.push(range);
+                tags.truncate(before.0);
+                aliases.truncate(before.1);
+                enumerators.truncate(before.2);
+                if let Some(old) = backup {
+                    types = old;
+                }
+            }
+        }
+        skip
+    }
+
     pub fn next_function(&mut self, ast: &mut Ast) -> Result<Option<Function>, Error> {
         loop {
             ast.clear();
@@ -43,6 +85,10 @@ impl<'a> Parser<'a> {
                     info.defined = false;
                 }
                 return Ok(None);
+            }
+            // An empty declaration often remains after macro expansion.
+            if self.eat(TokenKind::Semi)? {
+                continue;
             }
             if self.tok.kind == TokenKind::KwStaticAssert {
                 self.static_assert(ast)?;
@@ -293,9 +339,11 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        self.function_name = Some((name, None));
         self.begin_labels();
         let body = self.block_items(ast)?;
         self.finish_labels()?;
+        self.function_name = None;
         self.pop_scope();
         Ok(Function {
             id,
@@ -385,7 +433,7 @@ impl<'a> Parser<'a> {
         self.frame_used = 0;
         let mut params = Vec::new();
         let mut bindings = Parameters::default();
-        let (mut gp, mut fp) = (REGISTER_ARGS, 8);
+        let mut regs = Registers::default();
         let mut variadic = false;
         if self.tok.kind != TokenKind::RParen {
             loop {
@@ -405,29 +453,32 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 let ty = self.types.decay(ty);
-                if matches!(self.types[ty].kind, Kind::Struct(_)) {
-                    return Err(Error::at(
-                        pos,
-                        "passing structs by value is not supported yet",
-                    ));
-                }
-
-                // SysV has independent register banks. Only overflow arguments
-                // consume stack space, in parameter order across both banks.
+                self.types.check_parameter(ty, pos)?;
                 let width = self.types[ty].width();
-                let available = if width.floating() { &mut fp } else { &mut gp };
-                let slot = if *available != 0 {
-                    *available -= 1;
-                    let slot = self.new_slot(ty, pos)?;
-                    if definition {
+                let bytes = width.words() * 8;
+                let slot = if regs.allocate(width).is_some() {
+                    if matches!(width, Width::Block(_)) {
+                        // Spill full registers even for a short final word.
+                        let slot = self.reserve(bytes, 8, pos)?;
+                        for offset in (0..bytes).step_by(8) {
+                            bindings
+                                .registers
+                                .push((slot + offset as Slot, Width::ULong));
+                        }
+                        slot
+                    } else {
+                        let slot = self.new_slot(ty, pos)?;
                         bindings.registers.push((slot, width));
+                        slot
                     }
-                    slot
                 } else {
-                    let slot = Slot::try_from(16 + bindings.stack_args)
-                        .map_err(|_| Error::at(pos, "too many parameters"))?;
-                    bindings.stack_args += 8;
-                    slot
+                    let slot = 16 + bindings.stack_args;
+                    bindings.stack_args = bindings
+                        .stack_args
+                        .checked_add(bytes)
+                        .filter(|&n| n <= i32::MAX as u32 - 16)
+                        .ok_or_else(|| Error::at(pos, "too many parameters"))?;
+                    slot as Slot
                 };
                 if let Some(token) = param {
                     self.add_local(token, slot, ty)?;

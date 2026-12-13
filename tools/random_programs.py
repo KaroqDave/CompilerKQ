@@ -99,6 +99,24 @@ done:
 }}
 """
 
+    def record_function(self):
+        """Vary the number of free argument registers around a two-word record."""
+        count = self.rng.randrange(8)
+        params = "".join(f"int n{i}, " for i in range(count))
+        args = "".join(f"{self.rng.randrange(10)}, " for _ in range(count))
+        total = "".join(f"n{i} + " for i in range(count))
+        return f"""
+struct Packet {{ int n; Word data[]; }};
+struct Entry {{ union {{ Word key; int other; }}; int value; }};
+static int read_entry({params}struct Entry e, int tail) {{
+    return {total}e.value + (int)(e.key & 255) + tail + sizeof(struct Packet);
+}}
+static int records(int n) {{
+    struct Entry e = {{ .key = n, .value = {self.rng.randrange(100)} }};
+    return read_entry({args}e, sizeof(__func__));
+}}
+"""
+
     def fresh(self, prefix):
         self.counter += 1
         return f"{prefix}{self.counter}"
@@ -381,6 +399,7 @@ def program(seed, function_count=None):
     if not timing:
         source += generator.data_function()
         source += generator.scalar_function()
+        source += generator.record_function()
         seed_value = rng.randrange(1024)
         source += f"""
 #define VALUE {seed_value}
@@ -401,6 +420,7 @@ int JOIN(ad, just)(int n) {{
 """
         main += "    h = (h * 31 + mix(h % 1024) + adjust(h % 1024) + 66545) % 65521;\n"
         main += f"    h ^= fold(h, (Word)h + {rng.getrandbits(64)}ULL, (float)(h & 255));\n"
+        main += "    h ^= records(h);\n"
     return source + main + "    return h % 256 ^ h / 256;\n}\n"
 
 

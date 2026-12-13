@@ -736,6 +736,7 @@ enum Reg {
     Rdx = 2,
     Rsi = 6,
     Rdi = 7,
+    Rsp = 4,
     Rbp = 5,
     R8 = 8,
     R9 = 9,

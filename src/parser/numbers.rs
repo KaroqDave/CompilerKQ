@@ -53,7 +53,9 @@ fn floating(text: &str, hex: bool) -> Result<(Expr, Ty), String> {
         body.parse::<f64>().ok().map(f64::to_bits)
     }
     .ok_or_else(|| format!("invalid floating constant '{text}'"))?;
-    if bits >> fraction > (2 * bias) as u64 {
+    // Decimal conversion rounds to IEEE infinity on overflow. glibc's
+    // <math.h> relies on this for HUGE_VAL and HUGE_VALF (1e10000).
+    if hex && bits >> fraction > (2 * bias) as u64 {
         return Err("floating constant is too large".to_string());
     }
     Ok((Expr::Number(bits, width), ty))

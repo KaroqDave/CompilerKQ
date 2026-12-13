@@ -254,7 +254,10 @@ pub fn run(path: &str, src: &[u8], options: &Options, raw: bool) -> Result<Outpu
         .setup(start)
         .and_then(|()| pp.file(Path::new(path), Rc::from(text), false, 0));
     match result {
-        Ok(()) => Ok(pp.output),
+        Ok(()) => {
+            pp.headers.filter(&mut pp.output.bytes);
+            Ok(pp.output)
+        }
         Err(e) if pp.output.files.is_empty() => Err(format!("kqcc: error: {}\n", e.msg)),
         Err(e) => Err(pp.output.diagnostic(e.loc, &e.msg)),
     }
@@ -282,6 +285,25 @@ impl Preprocessor<'_> {
             "__SIZEOF_FLOAT__ 4",
             "__SIZEOF_DOUBLE__ 8",
             "__CHAR_BIT__ 8",
+            "__FLT_RADIX__ 2",
+            "__FLT_MANT_DIG__ 24",
+            "__DBL_MANT_DIG__ 53",
+            "__FLT_DIG__ 6",
+            "__DBL_DIG__ 15",
+            "__FLT_MAX_EXP__ 128",
+            "__DBL_MAX_EXP__ 1024",
+            "__FLT_MAX_10_EXP__ 38",
+            "__DBL_MAX_10_EXP__ 308",
+            "__FLT_MIN_10_EXP__ (-37)",
+            "__DBL_MIN_10_EXP__ (-307)",
+            "__FLT_MIN_EXP__ (-125)",
+            "__DBL_MIN_EXP__ (-1021)",
+            "__FLT_MAX__ 0x1.fffffep127F",
+            "__DBL_MAX__ 0x1.fffffffffffffp1023",
+            "__FLT_MIN__ 0x1p-126F",
+            "__DBL_MIN__ 0x1p-1022",
+            "__FLT_EPSILON__ 0x1p-23F",
+            "__DBL_EPSILON__ 0x1p-52",
             "__SCHAR_MAX__ 127",
             "__SHRT_MAX__ 32767",
             "__INT_MAX__ 2147483647",
@@ -369,9 +391,7 @@ impl Preprocessor<'_> {
             return self.output.emit(&expanded);
         }
         if system {
-            let mut declarations = Vec::new();
-            self.headers.feed(expanded, &mut declarations);
-            return self.output.emit(&declarations);
+            return self.headers.feed(expanded, &mut self.output);
         }
         self.output.emit(&expanded)
     }

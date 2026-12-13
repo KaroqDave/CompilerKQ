@@ -54,6 +54,13 @@ impl Width {
         }
     }
 
+    pub fn words(self) -> u32 {
+        match self {
+            Self::Block(n) => n.div_ceil(8),
+            _ => 1,
+        }
+    }
+
     pub fn floating(self) -> bool {
         matches!(self, Self::Float | Self::Double)
     }
@@ -94,6 +101,38 @@ pub struct Data {
     pub pointers: Vec<(u32, DataRef, i64)>,
     /// Internal-linkage names in the combined function/object symbol order.
     pub internal: std::collections::HashSet<usize>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Argument {
+    pub id: ExprId,
+    pub width: Width,
+    pub register: Option<u8>,
+}
+
+#[derive(Default)]
+pub struct Registers {
+    pub gp: u8,
+    pub fp: u8,
+}
+
+impl Registers {
+    // SysV assigns the entire argument to the stack if any of its
+    // eightbytes would run out of registers. Leave room for later scalars.
+    pub fn allocate(&mut self, width: Width) -> Option<u8> {
+        let (used, limit) = if width.floating() {
+            (&mut self.fp, XMM_ARGS)
+        } else {
+            (&mut self.gp, REGISTER_ARGS)
+        };
+        let first = *used;
+        let words = width.words();
+        if words > 2 || words > u32::from(limit - first) {
+            return None;
+        }
+        *used += words as u8;
+        Some(first)
+    }
 }
 
 /// A run of expressions, such as the arguments of a call.
@@ -231,7 +270,7 @@ pub struct Case {
 pub struct Ast {
     exprs: Vec<Expr>,
     stmts: Vec<Stmt>,
-    expr_lists: Vec<(ExprId, Width)>,
+    expr_lists: Vec<Argument>,
     stmt_lists: Vec<StmtId>,
     pub cases: Vec<Case>,
     pub label_count: u32,
@@ -264,7 +303,7 @@ impl Ast {
         StmtId(self.stmts.len() as u32 - 1)
     }
 
-    pub fn add_expr_list(&mut self, items: &[(ExprId, Width)]) -> ExprList {
+    pub fn add_expr_list(&mut self, items: &[Argument]) -> ExprList {
         let start = self.expr_lists.len() as u32;
         self.expr_lists.extend_from_slice(items);
         ExprList {
@@ -294,7 +333,7 @@ impl Ast {
         self.stmts[id.0 as usize]
     }
 
-    pub fn expr_list(&self, list: ExprList) -> &[(ExprId, Width)] {
+    pub fn expr_list(&self, list: ExprList) -> &[Argument] {
         &self.expr_lists[list.start as usize..][..list.len as usize]
     }
 
@@ -303,9 +342,9 @@ impl Ast {
     }
 }
 
-/// Number of arguments passed in registers. Any further ones are passed on
-/// the stack.
-pub const REGISTER_ARGS: u32 = 6;
+/// Sizes of the independent SysV argument register banks.
+pub const REGISTER_ARGS: u8 = 6;
+pub const XMM_ARGS: u8 = 8;
 
 /// A function definition, ready for code generation. Its nodes are in the
 /// `Ast` that was passed to the parser along with it.
