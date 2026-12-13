@@ -30,6 +30,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Discard storage and symbol references from unevaluated `sizeof` operands
+  and `_Generic` controlling expressions.
+
 - Match compatible array pointers in declarations, conversions and `_Generic`.
 
 - Restore outer tags and enumerators after control statements.

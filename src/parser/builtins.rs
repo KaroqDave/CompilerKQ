@@ -7,7 +7,7 @@ impl Parser<'_, '_> {
         use TokenKind::*;
         let pos = self.bump()?.start;
         self.expect(LParen, "'('")?;
-        let controlling = self.assignment(ast)?;
+        let controlling = self.unevaluated(|parser| parser.assignment(ast))?;
         // Match the field's precision without promoting it. A nonstandard
         // width has no corresponding named type in a generic association.
         let ty = match controlling.bitfield {

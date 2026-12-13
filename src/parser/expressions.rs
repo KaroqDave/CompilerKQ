@@ -395,6 +395,27 @@ impl Parser<'_, '_> {
         Ok(self.is_type_token(next))
     }
 
+    // Keep types and names introduced by the operand, but discard its
+    // literal storage, relocations and temporary stack slots. No VLA
+    // bounds need runtime evaluation in the supported language.
+    pub(super) fn unevaluated<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let outer = std::mem::replace(&mut self.unevaluated, true);
+        let frame = (self.frame_used, self.frame_max);
+        let name = self.function_name;
+        let bytes = self.data.bytes.len();
+        let pointers = self.data.pointers.len();
+        let result = parse(self);
+        self.data.bytes.truncate(bytes);
+        self.data.pointers.truncate(pointers);
+        self.function_name = name;
+        (self.frame_used, self.frame_max) = frame;
+        self.unevaluated = outer;
+        result
+    }
+
     fn unary(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         use TokenKind::*;
         if self.parenthesized_type()? {
@@ -434,23 +455,24 @@ impl Parser<'_, '_> {
         let tok = self.bump()?;
         self.enter()?;
         if matches!(tok.kind, KwSizeof | KwAlignof) {
-            let ty = if self.parenthesized_type()? {
-                self.bump()?;
-                let ty = self.type_name(ast)?;
-                self.expect(RParen, "')'")?;
-                if tok.kind == KwSizeof && self.tok.kind == LBrace {
-                    let value = self.compound_literal(ast, ty, tok.start)?;
-                    self.postfix(ast, value)?.sizeof_type(ast, tok.start)?
+            let ty = self.unevaluated(|parser| {
+                let v = if parser.parenthesized_type()? {
+                    parser.bump()?;
+                    let ty = parser.type_name(ast)?;
+                    parser.expect(RParen, "')'")?;
+                    if tok.kind != KwSizeof || parser.tok.kind != LBrace {
+                        return Ok(ty);
+                    }
+                    let value = parser.compound_literal(ast, ty, tok.start)?;
+                    parser.postfix(ast, value)?
                 } else {
-                    ty
-                }
-            } else {
-                if tok.kind == KwAlignof {
-                    return Err(self.unexpected("a parenthesized type"));
-                }
-                let v = self.unary(ast)?;
-                v.sizeof_type(ast, tok.start)?
-            };
+                    if tok.kind == KwAlignof {
+                        return Err(parser.unexpected("a parenthesized type"));
+                    }
+                    parser.unary(ast)?
+                };
+                v.sizeof_type(ast, tok.start)
+            })?;
             self.depth -= 1;
             let layout = self.types[ty];
             let size = layout.complete_size(tok.start)?;
@@ -730,7 +752,7 @@ impl Parser<'_, '_> {
                 };
                 let value = if let Some((ty, expr)) = object {
                     if let Expr::Function(id) = expr {
-                        self.funcs[id.0 as usize].called = true;
+                        self.funcs[id.0 as usize].called |= !self.unevaluated;
                     }
                     self.node(ast, expr, ty, 0)?
                 } else if is_call {
