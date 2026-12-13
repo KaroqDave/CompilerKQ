@@ -83,16 +83,9 @@ fn main() -> ExitCode {
         eprintln!("kqcc: error: command-line arguments must be valid UTF-8");
         return ExitCode::from(2);
     };
-    if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("{USAGE}");
-        return ExitCode::SUCCESS;
-    }
-    if args.iter().any(|a| a == "-V" || a == "--version") {
-        println!("kqcc {}", env!("CARGO_PKG_VERSION"));
-        return ExitCode::SUCCESS;
-    }
     let opts = match parse_args(args) {
-        Ok(opts) => opts,
+        Ok(Some(opts)) => opts,
+        Ok(None) => return ExitCode::SUCCESS,
         Err(msg) => {
             eprintln!("kqcc: error: {msg}\nTry 'kqcc --help'.");
             return ExitCode::from(2);
@@ -334,7 +327,7 @@ fn compile_all(opts: &Options, cache_enabled: bool) -> Result<Vec<Compiled>, Str
     })
 }
 
-fn parse_args(args: Vec<String>) -> Result<Options, String> {
+fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
     let mut inputs = Vec::new();
     let mut jobs = None;
     let mut math = false;
@@ -345,6 +338,14 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
     let mut pp = preprocess::Options::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
+        if matches!(arg.as_str(), "-h" | "--help") {
+            println!("{USAGE}");
+            return Ok(None);
+        }
+        if matches!(arg.as_str(), "-V" | "--version") {
+            println!("kqcc {}", env!("CARGO_PKG_VERSION"));
+            return Ok(None);
+        }
         if matches!(arg.as_str(), "-E" | "-c") {
             let next = if arg == "-E" {
                 Mode::Preprocess
@@ -428,7 +429,7 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
             thread::available_parallelism().map_or(1, usize::from)
         }
     });
-    Ok(Options {
+    Ok(Some(Options {
         inputs,
         jobs,
         math,
@@ -437,7 +438,7 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
         output,
         mode,
         pp,
-    })
+    }))
 }
 
 fn write_output(inputs: &InputFiles, output: &Path, bytes: &[u8], mode: Mode) -> io::Result<()> {

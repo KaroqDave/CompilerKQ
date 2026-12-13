@@ -504,6 +504,22 @@ fn protect_included_headers_from_output_and_cache_writes() {
 }
 
 #[test]
+fn option_values_can_look_like_help_or_version() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("option-values");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("input.c"), "int main(void) {return 42;}").unwrap();
+    for flag in ["--version", "--help", "-h", "-V"] {
+        let query = driver(&dir, &[flag]);
+        assert!(query.status.success() && !query.stdout.is_empty());
+        let build = driver(&dir, &["input.c", "-o", flag]);
+        assert!(build.status.success() && build.stdout.is_empty());
+        assert_eq!(run_program(&dir.join(flag)).status.code(), Some(42));
+    }
+    let invalid = driver(&dir, &["-j", "--help", "input.c"]);
+    assert_eq!(invalid.status.code(), Some(2));
+}
+
+#[test]
 fn non_utf8_arguments_report_a_command_line_error() {
     use std::os::unix::ffi::OsStrExt;
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("argument-encoding");
