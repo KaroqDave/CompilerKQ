@@ -379,7 +379,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             cases: None,
             default: None,
         });
-        let body = self.stmt(ast)?;
+        let body = self.substatement(ast)?;
         let switch = std::mem::replace(&mut self.switch, outer).expect("inside a switch");
         Ok(Stmt::Switch {
             value: value.id,
@@ -466,9 +466,30 @@ impl<'a, 'input> Parser<'a, 'input> {
         Ok(list)
     }
 
+    // Each controlled statement also has its own block scope, even
+    // without braces (C11 6.8.4 and 6.8.5).
+    fn substatement(&mut self, ast: &mut Ast) -> Result<StmtId, Error> {
+        self.push_scope();
+        let body = self.stmt(ast)?;
+        self.pop_scope();
+        Ok(body)
+    }
+
     fn stmt(&mut self, ast: &mut Ast) -> Result<StmtId, Error> {
         self.enter()?;
         let tok = self.tok;
+        let block = matches!(
+            tok.kind,
+            TokenKind::LBrace
+                | TokenKind::KwIf
+                | TokenKind::KwSwitch
+                | TokenKind::KwWhile
+                | TokenKind::KwDo
+                | TokenKind::KwFor
+        );
+        if block {
+            self.push_scope();
+        }
         let stmt = match tok.kind {
             TokenKind::Semi => {
                 self.bump()?;
@@ -476,10 +497,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             }
             TokenKind::LBrace => {
                 self.bump()?;
-                self.push_scope();
-                let items = self.block_items(ast)?;
-                self.pop_scope();
-                Stmt::Block(items)
+                Stmt::Block(self.block_items(ast)?)
             }
             TokenKind::KwReturn => {
                 self.bump()?;
@@ -508,9 +526,9 @@ impl<'a, 'input> Parser<'a, 'input> {
             TokenKind::KwIf => {
                 self.bump()?;
                 let cond = self.condition(ast)?;
-                let then = self.stmt(ast)?;
+                let then = self.substatement(ast)?;
                 let otherwise = match self.eat(TokenKind::KwElse)? {
-                    true => Some(self.stmt(ast)?),
+                    true => Some(self.substatement(ast)?),
                     false => None,
                 };
                 Stmt::If(cond.id, then, otherwise)
@@ -572,6 +590,9 @@ impl<'a, 'input> Parser<'a, 'input> {
                 Stmt::Expr(value.id)
             }
         };
+        if block {
+            self.pop_scope();
+        }
         self.depth -= 1;
         Ok(ast.add_stmt(stmt))
     }
@@ -580,8 +601,6 @@ impl<'a, 'input> Parser<'a, 'input> {
     fn for_stmt(&mut self, ast: &mut Ast) -> Result<Stmt, Error> {
         self.bump()?;
         self.expect(TokenKind::LParen, "'('")?;
-        // A variable declared in the first clause lives until the loop ends.
-        self.push_scope();
 
         let init = if self.starts_type() {
             Some(self.declaration(ast)?)
@@ -608,7 +627,6 @@ impl<'a, 'input> Parser<'a, 'input> {
         self.expect(TokenKind::RParen, "')'")?;
         let body = self.loop_body(ast)?;
 
-        self.pop_scope();
         Ok(Stmt::For {
             init,
             cond,
@@ -619,7 +637,7 @@ impl<'a, 'input> Parser<'a, 'input> {
 
     fn loop_body(&mut self, ast: &mut Ast) -> Result<StmtId, Error> {
         self.loop_depth += 1;
-        let body = self.stmt(ast)?;
+        let body = self.substatement(ast)?;
         self.loop_depth -= 1;
         Ok(body)
     }
