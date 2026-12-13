@@ -20,7 +20,7 @@ impl Parser<'_, '_> {
                 _ => None,
             },
         };
-        let mut choices = HashSet::new();
+        let mut choices = Vec::new();
         let mut selected = None;
         let mut default = None;
         loop {
@@ -33,14 +33,22 @@ impl Parser<'_, '_> {
                 self.types[key].complete_size(start)?;
                 Some(key)
             };
-            if !choices.insert(key) {
+            if choices.iter().any(|&old| match (old, key) {
+                (Some(a), Some(b)) => self.types.composite(a, b).is_some(),
+                _ => old == key,
+            }) {
                 return Err(Error::at(start, "duplicate generic association"));
             }
+            choices.push(key);
             self.expect(Colon, "':'")?;
             let expr = self.assignment(ast)?;
             match key {
                 None => default = Some(expr),
-                Some(k) if Some(k) == ty => selected = Some(expr),
+                Some(k) if ty.is_some_and(|t| self.types.composite(k, t).is_some()) => {
+                    if selected.replace(expr).is_some() {
+                        return Err(Error::at(start, "multiple matching generic associations"));
+                    }
+                }
                 _ => {}
             }
             if self.eat(RParen)? {

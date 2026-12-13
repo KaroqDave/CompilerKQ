@@ -242,6 +242,39 @@ impl<'a> Types<'a> {
         })
     }
 
+    // C11 6.2.7: an unspecified array bound is compatible with a known
+    // one. Carry the known bounds through pointers and prototypes, even
+    // when different declarations supply them for different parameters.
+    pub fn composite(&mut self, a: Ty, b: Ty) -> Option<Ty> {
+        if a == b {
+            return Some(a);
+        }
+        match (self[a].kind, self[b].kind) {
+            (Kind::Pointer(x), Kind::Pointer(y)) => {
+                let target = self.composite(x, y)?;
+                Some(self.pointer(target))
+            }
+            (Kind::Array(x, n), Kind::Array(y, m)) if n == m || n == 0 || m == 0 => {
+                let element = self.composite(x, y)?;
+                self.array(element, n.max(m), 0).ok()
+            }
+            (Kind::Function(i), Kind::Function(j)) => {
+                let (x, y) = (&self.signatures[i], &self.signatures[j]);
+                if x.variadic != y.variadic || x.params.len() != y.params.len() {
+                    return None;
+                }
+                let variadic = x.variadic;
+                let mut params = x.params.clone();
+                let result = self.composite(x.result, y.result)?;
+                for (n, param) in params.iter_mut().enumerate() {
+                    *param = self.composite(*param, self.signatures[j].params[n])?;
+                }
+                Some(self.function(&params, result, variadic))
+            }
+            _ => None,
+        }
+    }
+
     pub fn pointer(&mut self, target: Ty) -> Ty {
         self.intern(Kind::Pointer(target), 8, 8)
     }

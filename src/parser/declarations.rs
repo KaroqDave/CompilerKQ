@@ -191,7 +191,7 @@ impl<'a> Parser<'a, '_> {
         Ok(())
     }
 
-    fn object_type(&self, token: Token, ty: Ty) -> Result<Ty, Error> {
+    fn object_type(&mut self, token: Token, ty: Ty) -> Result<Ty, Error> {
         let name = self.text(token);
         if self.func_ids.contains_key(name) {
             return Err(Error::at(
@@ -203,18 +203,10 @@ impl<'a> Parser<'a, '_> {
             return Err(Error::at(token.start, "an object cannot have type 'void'"));
         }
         if let Some(&(old, _)) = self.globals.get(name) {
-            if old != ty {
-                match (self.types[old].kind, self.types[ty].kind) {
-                    (Kind::Array(a, 0), Kind::Array(b, _)) if a == b => {}
-                    (Kind::Array(a, _), Kind::Array(b, 0)) if a == b => return Ok(old),
-                    _ => {
-                        return Err(Error::at(
-                            token.start,
-                            format!("conflicting types for '{name}'"),
-                        ));
-                    }
-                }
-            }
+            return self
+                .types
+                .composite(old, ty)
+                .ok_or_else(|| Error::at(token.start, format!("conflicting types for '{name}'")));
         }
         Ok(ty)
     }
@@ -303,10 +295,9 @@ impl<'a> Parser<'a, '_> {
                         ),
                     ));
                 }
-                return Err(Error::at(
-                    token.start,
-                    format!("conflicting types for '{name}'"),
-                ));
+                self.funcs[id.0 as usize].ty = self.types.composite(old, ty).ok_or_else(|| {
+                    Error::at(token.start, format!("conflicting types for '{name}'"))
+                })?;
             }
             return Ok(id);
         }

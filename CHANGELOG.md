@@ -30,6 +30,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Match compatible array pointers in declarations, conversions and `_Generic`.
+
 - Restore outer tags and enumerators after control statements.
 
 - Protect included headers from output and incremental cache writes.

@@ -45,11 +45,11 @@ impl Parser<'_, '_> {
         }
     }
 
-    fn pointer_pair(&self, a: Ty, b: Ty) -> bool {
+    fn pointer_pair(&mut self, a: Ty, b: Ty) -> bool {
         let (Kind::Pointer(x), Kind::Pointer(y)) = (self.types[a].kind, self.types[b].kind) else {
             return false;
         };
-        x == y
+        self.types.composite(x, y).is_some()
             || (x == Ty::VOID && !matches!(self.types[y].kind, Kind::Function(_)))
             || (y == Ty::VOID && !matches!(self.types[x].kind, Kind::Function(_)))
     }
@@ -220,6 +220,8 @@ impl Parser<'_, '_> {
             (a, None)
         } else if matches!(self.types[b].kind, Kind::Pointer(_)) && then.is_null(ast) {
             (b, None)
+        } else if let Some(composite) = self.types.composite(a, b) {
+            (composite, None)
         } else if self.pointer_pair(a, b) {
             (self.types.pointer(Ty::VOID), None)
         } else {
@@ -327,11 +329,15 @@ impl Parser<'_, '_> {
                     Width::Pointer,
                 )
             }
-            (Kind::Pointer(target), Kind::Pointer(_))
-                if left.ty == right.ty && !matches!(self.types[target].kind, Kind::Function(_)) =>
+            (Kind::Pointer(target), Kind::Pointer(other))
+                if self.types.composite(left.ty, right.ty).is_some()
+                    && !matches!(self.types[target].kind, Kind::Function(_)) =>
             {
                 let op = match op {
-                    Sub => PtrDiff(self.types[target].complete_size(pos)?),
+                    Sub => {
+                        self.types[other].complete_size(pos)?;
+                        PtrDiff(self.types[target].complete_size(pos)?)
+                    }
                     Eq => PtrEq,
                     Ne => PtrNe,
                     Lt => PtrLt,
