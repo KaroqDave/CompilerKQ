@@ -1,5 +1,6 @@
 #pragma once
-#if MODE == 1
+#if MODE /* shared
+*/ == 1
 #define RESULT first
 #elif MODE == 2
 #define SECOND

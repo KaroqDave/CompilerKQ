@@ -234,63 +234,67 @@ impl Lines {
         let mut rest = &text[self.pos..];
         self.buffer.clear();
         self.runs.clear();
+        // A block comment is one space, even across physical newlines.
+        // Splice each successive line before searching it for the close.
         while !rest.is_empty() {
-            self.runs.push((self.buffer.len(), self.line));
-            let (end, has_slash) = scan::physical_line(rest.as_bytes());
-            let (part, tail) = rest.split_at(end);
-            self.line += 1;
-            rest = if tail.is_empty() {
-                tail
-            } else {
-                tail.strip_prefix("\r\n").unwrap_or(&tail[1..])
-            };
-            self.pos = text.len() - rest.len();
-            if !tail.is_empty() && part.ends_with('\\') {
-                self.buffer
-                    .extend_from_slice(&part.as_bytes()[..part.len() - 1]);
-            } else if self.runs.len() == 1 && !has_slash {
-                if self.block.is_some() || part.is_empty() {
-                    return self.logical("");
+            let mut i = self.buffer.len();
+            while !rest.is_empty() {
+                self.runs.push((self.buffer.len(), self.line));
+                let (end, has_slash) = scan::physical_line(rest.as_bytes());
+                let (part, tail) = rest.split_at(end);
+                self.line += 1;
+                rest = if tail.is_empty() {
+                    tail
+                } else {
+                    tail.strip_prefix("\r\n").unwrap_or(&tail[1..])
+                };
+                self.pos = text.len() - rest.len();
+                if !tail.is_empty() && part.ends_with('\\') {
+                    self.buffer
+                        .extend_from_slice(&part.as_bytes()[..part.len() - 1]);
+                } else if self.runs.len() == 1 && !has_slash {
+                    return self.logical(part);
+                } else {
+                    self.buffer.extend_from_slice(part.as_bytes());
+                    break;
                 }
-                return self.logical(part);
-            } else {
-                self.buffer.extend_from_slice(part.as_bytes());
-                break;
             }
-        }
-        // Replace comment bytes by spaces to retain columns and prevent
-        // adjacent preprocessing tokens from merging.
-        let mut i = 0;
-        let mut quote = None;
-        while i < self.buffer.len() {
-            let c = self.buffer[i];
-            let next = self.buffer.get(i + 1).copied();
-            if self.block.is_some() {
-                let Some(end) = scan::block_end(&self.buffer[i..]) else {
+            // Replace comment bytes by spaces to retain columns and prevent
+            // adjacent preprocessing tokens from merging.
+            let mut quote = None;
+            while i < self.buffer.len() {
+                let c = self.buffer[i];
+                let next = self.buffer.get(i + 1).copied();
+                if self.block.is_some() {
+                    let Some(end) = scan::block_end(&self.buffer[i..]) else {
+                        self.buffer.truncate(i);
+                        break;
+                    };
+                    self.block = None;
+                    self.buffer[i..i + end].fill(b' ');
+                    i += end;
+                    continue;
+                } else if let Some(q) = quote {
+                    if c == b'\\' {
+                        i += 1;
+                    } else if c == q {
+                        quote = None;
+                    }
+                } else if matches!(c, b'\'' | b'"') {
+                    quote = Some(c);
+                } else if c == b'/' && next == Some(b'/') {
                     self.buffer.truncate(i);
                     break;
-                };
-                self.block = None;
-                self.buffer[i..i + end].fill(b' ');
-                i += end;
-                continue;
-            } else if let Some(q) = quote {
-                if c == b'\\' {
+                } else if c == b'/' && next == Some(b'*') {
+                    self.block = Some(self.location(i));
+                    self.buffer[i..i + 2].fill(b' ');
                     i += 1;
-                } else if c == q {
-                    quote = None;
                 }
-            } else if matches!(c, b'\'' | b'"') {
-                quote = Some(c);
-            } else if c == b'/' && next == Some(b'/') {
-                self.buffer.truncate(i);
-                break;
-            } else if c == b'/' && next == Some(b'*') {
-                self.block = Some(self.location(i));
-                self.buffer[i..i + 2].fill(b' ');
                 i += 1;
             }
-            i += 1;
+            if self.block.is_none() {
+                break;
+            }
         }
         self.logical(std::str::from_utf8(&self.buffer).expect("comments replaced by ASCII spaces"))
     }

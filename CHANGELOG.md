@@ -30,6 +30,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Keep directives together across multiline block comments.
+
 - Respect block scope and shadowing for external objects and functions.
 
 - Align standalone arrays of 16 bytes or more for the x86-64 ABI.
