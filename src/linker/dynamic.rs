@@ -8,21 +8,28 @@ use std::ops::Range;
 use std::path::Path;
 
 #[derive(Default)]
-pub(super) struct Imports<'a> {
+pub(super) struct Imports {
     libraries: Vec<&'static str>,
     exports: HashMap<String, input::Export>,
+    objects: Vec<input::Object>,
     versions: Vec<input::Version>,
-    entries: Vec<Import<'a>>,
+    entries: Vec<Import>,
 }
 
-struct Import<'a> {
-    name: &'a str,
+struct Import {
+    name: String,
     slot: usize,
-    function: Option<u64>,
+    binding: Binding,
     size: usize,
 }
 
-impl<'a> Imports<'a> {
+enum Binding {
+    Function(u64),
+    Copy,
+    Alias,
+}
+
+impl Imports {
     pub(super) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -41,12 +48,18 @@ impl<'a> Imports<'a> {
         .find(|p| p.is_file())
         .ok_or_else(|| format!("cannot find {soname}"))?;
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        input::exports(&bytes, soname, &mut self.versions, &mut self.exports)?;
+        input::exports(
+            &bytes,
+            soname,
+            &mut self.versions,
+            &mut self.objects,
+            &mut self.exports,
+        )?;
         self.libraries.push(soname);
         Ok(())
     }
 
-    pub(super) fn add(
+    pub(super) fn add<'a>(
         &mut self,
         linker: &mut Linker<'a>,
         name: &'a str,
@@ -60,11 +73,14 @@ impl<'a> Imports<'a> {
         }
         let wrapper = name == "atexit";
         let symbol = if wrapper { "__cxa_atexit" } else { name };
-        let &input::Export { kind, size, .. } = self
+        let export = self
             .exports
             .get(symbol)
             .ok_or_else(|| format!("undefined reference to '{name}'"))?;
-        let address = if kind == 2 {
+        let (address, kind) = if let Some(index) = export.object {
+            let slot = self.copy_object(linker, index, symbol)?;
+            (Address::Data(slot), 1)
+        } else {
             let slot = linker.slot(8, 8);
             let stub = Address::Code(linker.code.len());
             linker.code.extend(codegen::import_stub(wrapper));
@@ -75,26 +91,12 @@ impl<'a> Imports<'a> {
                 addend: -4,
             });
             self.entries.push(Import {
-                name: symbol,
+                name: symbol.to_owned(),
                 slot,
-                function: Some(if wrapper { 0 } else { stub.value(0, 0) }),
+                binding: Binding::Function(if wrapper { 0 } else { stub.value(0, 0) }),
                 size: 0,
             });
-            stub
-        } else {
-            // R_X86_64_COPY gives the executable and the library a single
-            // address even for an absolute reference to a variable like stdout.
-            if size == 0 {
-                return Err(format!("unknown size of imported object '{name}'"));
-            }
-            let slot = linker.slot(size, 64);
-            self.entries.push(Import {
-                name: symbol,
-                slot,
-                function: None,
-                size,
-            });
-            Address::Data(slot)
+            (stub, 2)
         };
         linker.definitions.insert(
             name,
@@ -105,6 +107,44 @@ impl<'a> Imports<'a> {
             },
         );
         Ok(())
+    }
+
+    fn copy_object(
+        &mut self,
+        linker: &mut Linker<'_>,
+        index: usize,
+        symbol: &str,
+    ) -> Result<usize, String> {
+        let object = &mut self.objects[index];
+        if let Some(slot) = object.slot {
+            return Ok(slot);
+        }
+        let size = object.size;
+        if size == 0 {
+            return Err(format!("unknown size of imported object '{symbol}'"));
+        }
+        // libc may initialise a variable through an alias the program
+        // never names (e.g. __environ for environ). Publish every name
+        // at the same address, with just one R_X86_64_COPY.
+        let slot = linker.slot(size, 64);
+        object.slot = Some(slot);
+        for name in object.names.drain(..) {
+            if linker.definitions.contains_key(name.as_str()) {
+                continue;
+            }
+            let binding = if name == symbol {
+                Binding::Copy
+            } else {
+                Binding::Alias
+            };
+            self.entries.push(Import {
+                name,
+                slot,
+                binding,
+                size,
+            });
+        }
+        Ok(slot)
     }
 
     pub(super) fn write(self, data: &mut Vec<u8>, base: u64) -> Option<Range<usize>> {
@@ -129,13 +169,13 @@ impl<'a> Imports<'a> {
         for entry in &self.entries {
             // A nonzero value on an undefined function makes its PLT entry
             // the canonical address for function pointers across libraries.
-            let (info, section, value) = match entry.function {
-                Some(stub) => (0x12, 0, stub),
-                None => (0x11, 1, base + entry.slot as u64),
+            let (info, section, value) = match entry.binding {
+                Binding::Function(stub) => (0x12, 0, stub),
+                Binding::Copy | Binding::Alias => (0x11, 1, base + entry.slot as u64),
             };
             object::symbol(
                 data,
-                string(entry.name) as u32,
+                string(&entry.name) as u32,
                 info,
                 section,
                 value as usize,
@@ -144,7 +184,11 @@ impl<'a> Imports<'a> {
         }
         let rela = base + data.len() as u64;
         for (i, entry) in self.entries.iter().enumerate() {
-            let kind = if entry.function.is_some() { 7 } else { 5 }; // JUMP_SLOT or COPY
+            let kind = match entry.binding {
+                Binding::Function(_) => 7, // JUMP_SLOT
+                Binding::Copy => 5,        // COPY
+                Binding::Alias => continue,
+            };
             object::relocation(data, base as usize + entry.slot, i as u32 + 1, kind, 0);
         }
         let hash = base + data.len() as u64;
@@ -156,7 +200,7 @@ impl<'a> Imports<'a> {
         let indices: Vec<_> = self
             .entries
             .iter()
-            .map(|e| self.exports[e.name].version)
+            .map(|e| self.exports[&e.name].version)
             .collect();
         if indices.iter().any(|&v| v > 1) {
             tags.push((0x6fff_fff0, base + data.len() as u64)); // DT_VERSYM

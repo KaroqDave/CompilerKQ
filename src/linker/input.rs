@@ -265,9 +265,14 @@ pub(super) struct Version {
 }
 
 pub(super) struct Export {
-    pub kind: u8,
-    pub size: usize,
+    pub object: Option<usize>,
     pub version: u16,
+}
+
+pub(super) struct Object {
+    pub size: usize,
+    pub names: Vec<String>,
+    pub slot: Option<usize>,
 }
 
 /// An unversioned lookup can bind to a compatibility implementation.
@@ -276,6 +281,7 @@ pub(super) fn exports(
     bytes: &[u8],
     library: &'static str,
     versions: &mut Vec<Version>,
+    objects: &mut Vec<Object>,
     out: &mut HashMap<String, Export>,
 ) -> Result<(), String> {
     const SHT_GNU_VERDEF: u32 = 0x6fff_fffd;
@@ -322,6 +328,8 @@ pub(super) fn exports(
         .find(|s| word(s, 4) == SHT_GNU_VERSYM)
         .map(|s| elf.contents(s))
         .transpose()?;
+    // Addresses identify aliases only within one shared library.
+    let mut locations = HashMap::new();
     for (i, sym) in elf.table(table, 24)?.chunks_exact(24).enumerate() {
         if half(sym, 6) == 0 || !matches!(sym[4] >> 4, 1 | 2) || sym[5] & 3 != 0 {
             continue;
@@ -340,17 +348,34 @@ pub(super) fn exports(
         } else {
             1
         };
-        let kind = match sym[4] & 15 {
-            1 => 1,
-            2 | 10 => 2,
+        let symbol = name(strings, word(sym, 0))?;
+        let std::collections::hash_map::Entry::Vacant(entry) = out.entry(symbol.to_owned()) else {
+            continue;
+        };
+        let object = match sym[4] & 15 {
+            1 => {
+                let size = long(sym, 16) as usize;
+                let location = (half(sym, 6), long(sym, 8));
+                let index = *locations.entry(location).or_insert_with(|| {
+                    objects.push(Object {
+                        size,
+                        names: Vec::new(),
+                        slot: None,
+                    });
+                    objects.len() - 1
+                });
+                let object = &mut objects[index];
+                // A single copy can only represent aliases of the same size.
+                if object.size != size {
+                    object.size = 0;
+                }
+                object.names.push(symbol.to_owned());
+                Some(index)
+            }
+            2 | 10 => None,
             _ => continue,
         };
-        out.entry(name(strings, word(sym, 0))?.to_owned())
-            .or_insert(Export {
-                kind,
-                size: long(sym, 16) as usize,
-                version,
-            });
+        entry.insert(Export { object, version });
     }
     Ok(())
 }

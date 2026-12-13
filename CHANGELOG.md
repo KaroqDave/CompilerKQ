@@ -30,6 +30,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Keep aliases of imported library data at one address so glibc can
+  initialise variables such as `environ`.
 - Reject a type name used as an expression when a typedef hides an outer
   variable with the same name.
 - Preserve bit-field values through assignments, increments and comma
