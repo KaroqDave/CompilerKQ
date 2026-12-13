@@ -109,8 +109,9 @@ is useful for timing the compiler.
   Compare against the installed headers, not copies of them.
 - Parser code lives in `src/parser.rs` and `src/parser/`. The rules for
   object sizes, alignment and member lookup live in `src/types.rs`.
-- Every instruction the code generator emits gets a named method on `Asm`, so
-  that raw opcode bytes appear in one place only.
+- Every instruction the code generator emits gets a named method on `Asm`.
+  Changes to the calling convention need a mixed-object test in both
+  directions: gcc calling kqcc and kqcc calling gcc.
 
 ## Commits and pull requests
 

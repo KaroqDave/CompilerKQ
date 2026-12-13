@@ -30,6 +30,12 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOKENS = [
     b"int", b"return", b"void", b"main", b"if", b"else", b"while", b"do", b"for", b"break",
     b"continue", b"char", b"struct", b"switch", b"x", b"a", b"_a1", b"helper(",
+    b"case", b"default", b"goto", b"label:", b"typedef", b"enum", b"union", b"unsigned",
+    b"long", b"short", b"signed", b"float", b"double", b"0x1.fp-2", b".5f", b"1e+", b"1ULL",
+    b"sizeof", b"_Alignof", b"_Static_assert", b"_Generic", b"_Bool", b"static", b"const",
+    b"restrict", b"register", b"volatile", b"inline", b"auto", b"(*f)(int)", b": 3", b"[1] =",
+    b"__builtin_va_list", b"__builtin_va_start(", b"__builtin_va_arg(", b"__builtin_va_copy(",
+    b"__builtin_va_end(", b"__builtin_offsetof(", b"#include <stdarg.h>", b"(int[]){1,2}",
     b"(", b")", b"{", b"}", b"[", b"]", b".", b"->", b";", b",", b"?", b":",
     b"'a'", b"'\\n'", b"''", b'"abc"', b'"\\x41"', b'"\\x"', b"\\", b"\\777",
     b"struct S { int x; };", b"struct S *p;", b'char a[4] = "abc";', b"&a[0]",

@@ -13,10 +13,10 @@ is to compile as fast as possible; making the compiled program fast is left to
 gcc and clang.
 
 > [!NOTE]
-> **kqcc is at an early stage.** It compiles integer and pointer code, including
-> programs that use arrays, structs, strings and globals. You can now include
-> the system's `<stdio.h>` and print output, but only declarations using
-> supported types are available. The [roadmap](#roadmap) shows what comes next.
+> **kqcc is at an early stage.** It supports a growing subset of C11,
+> including floating point, callbacks, variadic functions and aggregate
+> initialisers. Only system declarations using supported types are available.
+> See [what works today](#what-works-today) and the [roadmap](#roadmap).
 
 ## Examples
 
@@ -84,36 +84,40 @@ syscall
 
 ## What works today
 
-- **Types:** 32-bit `int`, signed 8-bit `char` and 64-bit object pointers.
-- **Functions** with integer or pointer parameters and results, recursion,
-  prototypes and array parameters. `main` takes no arguments and returns `int`.
-- **Local and global variables**, block scope and shadowing. Globals start
-  at zero unless given a constant value, string or address.
+- **Types:** `_Bool`, signed and unsigned integers from `char` to `long long`,
+  `float`, `double`, `void`, enums, typedefs and 64-bit pointers. Plain `char`
+  is signed; `short` is 16 bits, `int` 32, and `long` and `long long` 64.
+- **Functions** with scalar parameters and scalar or void results, recursion,
+  prototypes, array parameters, function pointers and variadic definitions
+  using `<stdarg.h>`. `main` takes no arguments or `(int, char **)`.
+- **Local and global variables**, block scope, shadowing and `static` storage.
+  Initialisers include brace lists, array and member designators, nested
+  aggregates, strings, constant expressions and addresses. Omitted elements
+  start at zero. Compound literals can create unnamed objects.
 - **Pointers:** `&`, `*`, scaled addition and subtraction, comparisons and
-  null pointer constants. Pointer differences are computed as `int`.
+  null pointer constants. Pointer differences have type `long`.
 - **Arrays** with positive constant bounds, including multidimensional arrays,
   arrays of pointers and pointers to arrays. Indexing uses `a[i]`.
-- **Structs** with aligned members, nested structs, self-referential pointers,
-  whole-struct assignment, `.` and `->`. Pass a pointer rather than a struct
-  to a function. General brace initialisers are not supported yet.
+- **Structs and unions** with aligned members, bit-fields, nested records,
+  self-referential pointers, whole-object assignment, `.` and `->`.
+  Pass a pointer rather than a struct or union to a function.
 - **Strings and character constants** with simple, octal and hexadecimal
   escapes. Adjacent strings concatenate. `char s[] = "abc";` includes the
   terminating zero; a larger array permits up to 64 MiB of zero padding.
 - **Operators:** `+ - * / %`, `<< >>`, `& | ^ ~`, `< <= > >= == !=`,
   `! && ||`, `?:`, the comma operator, `=` and the compound assignments
-  such as `+=`, and `++`/`--` before and after a variable.
-- **Statements:** `if`/`else`, `while`, `do`/`while`, `for`, `break`,
-  `continue`, `return`, blocks.
-- **Integer constants** in decimal, hexadecimal (`0x2A`) and octal (`052`), up
-  to 2147483647.
+  such as `+=`, `++`/`--`, casts, `sizeof`, `_Alignof` and `_Generic`.
+- **Statements:** `if`/`else`, `while`, `do`/`while`, `for`, `switch` with
+  `case` and `default`, `break`, `continue`, `goto`, labels, `return`, blocks.
+- **Constants:** decimal, hex and octal integers with `U`, `L` and `LL`
+  suffixes, decimal and hex floating constants, and `_Static_assert`.
 - `//` and `/* */` comments.
 - **Preprocessing:** quoted and angle-bracket includes, `#pragma once`,
   `#define`, `#undef`, object-like, function-like and variadic macros,
   `#` and `##`, conditional groups, `defined`, `#error`, `#line`, line
   continuations, `__FILE__`, `__LINE__`, `__DATE__` and `__TIME__`.
 - **External declarations and calls:** `extern` objects and functions,
-  including calls to variadic prototypes with integer and pointer arguments.
-  Defining variadic functions is not supported yet.
+  including mixed integer, pointer and floating-point arguments.
 - **System headers:** kqcc reads the installed headers and imports external
   declarations it can represent. This includes `puts`, `printf`, `putchar`,
   `fputs`, `fprintf` and opaque `FILE` pointers on glibc. Declarations needing
@@ -122,6 +126,10 @@ syscall
   linked against the system C library.
 
 Other differences from C11:
+
+- This is not a conforming C11 implementation. In particular, `long double`,
+  complex numbers, variable-length arrays, atomics and thread-local storage
+  are unsupported. Type qualifiers are accepted but not enforced.
 
 - A parameter list written `()` means no parameters, as `(void)` does. That is
   the C23 rule, and what gcc 15 and later do by default.
@@ -200,7 +208,9 @@ replaced only after the new one has been written successfully.
 
 There is no intermediate representation and no optimiser. A function is
 parsed, turned into machine code and forgotten before the next one is read.
-Integer results use `eax`, addresses use `rax`, and variables live in memory.
+Scalar expressions use `rax` for their bits. Floating-point operations use
+SSE2. Arguments and results cross function boundaries using the System V
+AMD64 calling convention.
 
 ## Testing
 
@@ -228,7 +238,7 @@ programs and check things the test suite cannot see.
 - [x] **4. Preprocessor.** `#include`, `#define` and the rest, up to a hello
       world through the system's `<stdio.h>`. Until kqcc has its own linker,
       this step writes object files and hands them to the system linker.
-- [ ] **5. The rest of C11.** The other integer types, unions, bitfields,
+- [x] **5. The rest of C11.** The other integer types, unions, bitfields,
       floating point, `switch`, `goto`, variadic functions, function pointers,
       initialisers.
 - [ ] **6. Real programs.** Lua, then SQLite.

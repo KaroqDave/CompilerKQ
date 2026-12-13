@@ -1,15 +1,16 @@
-//! Installed headers contain declarations in parts of C the language parser
-//! cannot handle yet. Import only ABI-representable external declarations;
-//! unsupported signatures never introduce a callable name. -E bypasses this
-//! filter, as do all project headers, including those found through -I.
+//! Import scalar typedefs and external declarations from installed headers.
+//! Skip implementation details outside our grammar as whole declarations;
+//! never guess the ABI of an unknown type. -E bypasses this filter.
 
 use super::{Token, is_ident};
+use std::collections::HashSet;
+use std::rc::Rc;
 
 #[derive(Default)]
 pub(super) struct Declarations {
     current: Vec<Token>,
     braces: usize,
-    pub file_tag: Option<Token>,
+    aliases: HashSet<Rc<str>>,
 }
 
 impl Declarations {
@@ -25,21 +26,11 @@ impl Declarations {
                     }
                 }
                 ";" if self.braces == 0 => {
-                    let decl = &self.current;
-                    if decl.len() == 4
-                        && decl[0].text.as_ref() == "typedef"
-                        && decl[1].text.as_ref() == "struct"
-                        && decl[3].text.as_ref() == "FILE"
-                    {
-                        self.file_tag = Some(decl[2].clone());
-                    }
-                    if decl.first().is_some_and(|t| t.text.as_ref() == "extern") {
-                        let start = out.len();
-                        if self.external(out).is_some() {
-                            out.push(token);
-                        } else {
-                            out.truncate(start);
-                        }
+                    let start = out.len();
+                    if self.import(out).is_some() {
+                        out.push(token);
+                    } else {
+                        out.truncate(start);
                     }
                     self.current.clear();
                     continue;
@@ -50,9 +41,57 @@ impl Declarations {
         }
     }
 
-    fn external(&self, out: &mut Vec<Token>) -> Option<()> {
-        let mut input = self.current.iter().peekable();
-        out.push(input.next()?.clone());
+    fn scalar(&self, text: &str) -> bool {
+        matches!(
+            text,
+            "void"
+                | "int"
+                | "char"
+                | "signed"
+                | "unsigned"
+                | "short"
+                | "long"
+                | "float"
+                | "double"
+                | "_Bool"
+                | "__builtin_va_list"
+        ) || self.aliases.contains(text)
+    }
+
+    fn import(&mut self, out: &mut Vec<Token>) -> Option<()> {
+        let decl = match self.current.as_slice() {
+            [t, rest @ ..] if t.text.as_ref() == "__extension__" => rest,
+            tokens => tokens,
+        };
+        let (first, rest) = decl.split_first()?;
+        if first.text.as_ref() == "typedef" {
+            let (name, body) = rest.split_last()?;
+            if !is_ident(&name.text) || body.is_empty() {
+                return None;
+            }
+            let opaque =
+                matches!(body,[tag,id] if tag.text.as_ref()=="struct" && is_ident(&id.text));
+            if !opaque
+                && !body
+                    .iter()
+                    .all(|t| self.scalar(&t.text) || t.text.as_ref() == "*")
+            {
+                return None;
+            }
+            if body.iter().any(|t| t.text.as_ref() == "long")
+                && body.iter().any(|t| t.text.as_ref() == "double")
+            {
+                return None;
+            }
+            self.aliases.insert(name.text.clone());
+            out.extend_from_slice(decl);
+            return Some(());
+        }
+        if first.text.as_ref() != "extern" {
+            return None;
+        }
+        out.push(first.clone());
+        let mut input = rest.iter();
         let mut params = false;
         let mut depth = 0;
         while let Some(t) = input.next() {
@@ -70,17 +109,10 @@ impl Declarations {
                         }
                     }
                 }
-                "const" | "restrict" | "__restrict" | "__restrict__" if params => {}
-                "FILE" => {
-                    let tag = self.file_tag.as_ref()?;
-                    if input.peek()?.text.as_ref() != "*" {
-                        return None;
-                    }
-                    out.push(Token::new("struct", true, t.loc));
-                    out.push(Token::new(tag.text.clone(), true, t.loc));
-                }
-                "int" | "char" | "*" | "," | "..." => out.push(t.clone()),
-                "void" if params && input.peek()?.text.as_ref() == ")" => out.push(t.clone()),
+                "const" | "restrict" | "__restrict" | "__restrict__" => {}
+                "double" if out.last()?.text.as_ref() == "long" => return None,
+                "*" | "," | "..." => out.push(t.clone()),
+                s if self.scalar(s) => out.push(t.clone()),
                 "(" if !params && depth == 0 => {
                     params = true;
                     depth = 1;
@@ -90,15 +122,14 @@ impl Declarations {
                     depth = 0;
                     out.push(t.clone());
                 }
-                s if is_ident(s) && matches!(out.last()?.text.as_ref(), "int" | "char" | "*") => {
+                s if is_ident(s)
+                    && (self.scalar(&out.last()?.text) || out.last()?.text.as_ref() == "*") =>
+                {
                     out.push(t.clone())
                 }
                 _ => return None,
             }
         }
-        if depth != 0 {
-            return None;
-        }
-        Some(())
+        (depth == 0).then_some(())
     }
 }

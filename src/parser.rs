@@ -2,11 +2,15 @@
 //! function is parsed. Only type layouts, declarations and static data
 //! survive between functions.
 
+mod builtins;
 mod constants;
 mod declarations;
 mod expressions;
+mod initializers;
+mod numbers;
+mod specifiers;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
     Ast, BinaryOp, Data, DataRef, Expr, ExprId, FuncId, Function, REGISTER_ARGS, Slot, Stmt,
@@ -39,6 +43,13 @@ pub struct Parser<'a> {
     types: Types<'a>,
     data: Data,
     return_ty: Ty,
+    hosted_main: bool,
+    enum_specifier: bool,
+    variadic: bool,
+    last_param: Option<&'a str>,
+    internal: HashSet<&'a str>,
+    aliases: Vec<(&'a str, Ty, usize)>,
+    enumerators: Vec<(&'a str, i32, usize)>,
 
     // State of the function being parsed.
     /// Variables in scope, innermost last.
@@ -50,12 +61,29 @@ pub struct Parser<'a> {
     frame_max: u32,
     /// Number of loops around the current statement.
     loop_depth: u32,
+    switch: Option<Switch>,
+    /// Each switch is identified by the source position of its keyword.
+    case_values: std::collections::HashSet<(u32, u64)>,
+    labels: HashMap<&'a str, NamedLabel>,
     /// Current nesting, checked against `MAX_DEPTH`.
     depth: u32,
 
     // Lists under construction, shared by all nesting levels.
-    pending_exprs: Vec<ExprId>,
+    pending_exprs: Vec<(ExprId, Width)>,
     pending_stmts: Vec<StmtId>,
+}
+
+struct Switch {
+    pos: u32,
+    wide: bool,
+    cases: Option<u32>,
+    default: Option<u32>,
+}
+
+struct NamedLabel {
+    id: u32,
+    pos: u32,
+    defined: bool,
 }
 
 // Left-associative operators wrap trees after parsing their operands. Keep
@@ -69,16 +97,15 @@ struct ParsedExpr {
 }
 
 struct FuncInfo {
-    params: Vec<Ty>,
-    result: Ty,
+    ty: Ty,
     defined: bool,
-    variadic: bool,
     called: bool,
 }
 
 struct Local<'a> {
     name: &'a str,
     slot: Slot,
+    data: Option<DataRef>,
     ty: Ty,
 }
 
@@ -86,6 +113,8 @@ struct Local<'a> {
 struct Scope {
     locals_len: usize,
     tags_len: usize,
+    aliases_len: usize,
+    enumerators_len: usize,
     frame_used: u32,
 }
 
@@ -115,18 +144,28 @@ impl<'a> Parser<'a> {
             types: Types::new(),
             data: Data::default(),
             return_ty: Ty::INT,
+            hosted_main: false,
+            enum_specifier: false,
+            variadic: false,
+            last_param: None,
+            internal: HashSet::new(),
+            aliases: Vec::new(),
+            enumerators: Vec::new(),
             locals: Vec::new(),
             scopes: Vec::new(),
             frame_used: 0,
             frame_max: 0,
             loop_depth: 0,
+            switch: None,
+            case_values: Default::default(),
+            labels: HashMap::new(),
             depth: 0,
             pending_exprs: Vec::new(),
             pending_stmts: Vec::new(),
         })
     }
 
-    pub fn finish(self, object: bool) -> Result<TranslationUnit<'a>, Error> {
+    pub fn finish(mut self, object: bool) -> Result<TranslationUnit<'a>, Error> {
         let main = self
             .func_ids
             .get("main")
@@ -135,7 +174,19 @@ impl<'a> Parser<'a> {
         if !object && main.is_none() {
             return Err(Error::global("no 'main' function defined"));
         }
-        let link = !self.externs.is_empty() || self.funcs.iter().any(|f| f.called && !f.defined);
+        for &name in &self.internal {
+            if let Some(id) = self.func_ids.get(name) {
+                let info = &self.funcs[id.0 as usize];
+                if info.called && !info.defined {
+                    return Err(Error::global(format!(
+                        "static function '{name}' is not defined"
+                    )));
+                }
+            }
+        }
+        let link = self.hosted_main
+            || !self.externs.is_empty()
+            || self.funcs.iter().any(|f| f.called && !f.defined);
         if !link && !object {
             return Ok(TranslationUnit::Direct(
                 main.expect("checked above"),
@@ -161,6 +212,18 @@ impl<'a> Parser<'a> {
                 .map(|(name, (ty, data))| (name, data, self.types[ty].size)),
         );
         globals[start..].sort_unstable_by_key(|g| g.0);
+        if !self.internal.is_empty() {
+            for (i, name) in names
+                .iter()
+                .copied()
+                .chain(globals.iter().map(|g| g.0))
+                .enumerate()
+            {
+                if self.internal.contains(name) {
+                    self.data.internal.insert(i);
+                }
+            }
+        }
         Ok(TranslationUnit::Object {
             names,
             globals,
@@ -174,6 +237,8 @@ impl<'a> Parser<'a> {
         self.scopes.push(Scope {
             locals_len: self.locals.len(),
             tags_len: self.tags.len(),
+            aliases_len: self.aliases.len(),
+            enumerators_len: self.enumerators.len(),
             frame_used: self.frame_used,
         });
     }
@@ -184,13 +249,19 @@ impl<'a> Parser<'a> {
         let scope = self.scopes.pop().expect("a scope is open");
         self.locals.truncate(scope.locals_len);
         self.tags.truncate(scope.tags_len);
+        self.aliases.truncate(scope.aliases_len);
+        self.enumerators.truncate(scope.enumerators_len);
         self.frame_used = scope.frame_used;
     }
 
     fn new_slot(&mut self, ty: Ty, pos: u32) -> Result<Slot, Error> {
         let layout = self.types[ty];
         let size = layout.complete_size(pos)?;
-        self.frame_used = (self.frame_used + size).next_multiple_of(layout.align);
+        self.reserve(size, layout.align, pos)
+    }
+
+    fn reserve(&mut self, size: u32, align: u32, pos: u32) -> Result<Slot, Error> {
+        self.frame_used = (self.frame_used + size).next_multiple_of(align);
         if self.frame_used > MAX_FRAME {
             return Err(Error::at(pos, "function stack frame is too large"));
         }
@@ -201,24 +272,141 @@ impl<'a> Parser<'a> {
     fn add_local(&mut self, name_tok: Token, slot: Slot, ty: Ty) -> Result<(), Error> {
         let name = self.text(name_tok);
         let scope_start = self.scopes.last().expect("a scope is open").locals_len;
-        if self.locals[scope_start..].iter().any(|l| l.name == name) {
+        if self.locals[scope_start..].iter().any(|l| l.name == name)
+            || self.local_type_or_enum(name)
+        {
             return Err(Error::at(
                 name_tok.start,
                 format!("redefinition of '{name}'"),
             ));
         }
-        self.locals.push(Local { name, slot, ty });
+        self.locals.push(Local {
+            name,
+            slot,
+            ty,
+            data: None,
+        });
         Ok(())
     }
 
-    fn starts_type(&self) -> bool {
-        matches!(
-            self.tok.kind,
-            TokenKind::KwInt | TokenKind::KwChar | TokenKind::KwStruct
-        )
+    fn add_static(&mut self, token: Token, data: DataRef, ty: Ty) -> Result<(), Error> {
+        self.add_local(token, 0, ty)?;
+        self.locals.last_mut().unwrap().data = Some(data);
+        Ok(())
+    }
+
+    fn peek_kind(&self) -> Result<TokenKind, Error> {
+        Ok(self.lexer.clone().next_token()?.kind)
     }
 
     // Statements
+
+    fn begin_labels(&mut self) {
+        self.labels.clear();
+        self.case_values.clear();
+    }
+
+    fn finish_labels(&self) -> Result<(), Error> {
+        if let Some((name, label)) = self
+            .labels
+            .iter()
+            .filter(|(_, label)| !label.defined)
+            .min_by_key(|(_, label)| label.pos)
+        {
+            return Err(Error::at(label.pos, format!("undefined label '{name}'")));
+        }
+        Ok(())
+    }
+
+    fn named_label(&mut self, ast: &mut Ast, tok: Token, define: bool) -> Result<u32, Error> {
+        let name = self.text(tok);
+        let label = self.labels.entry(name).or_insert_with(|| NamedLabel {
+            id: ast.new_label(),
+            pos: tok.start,
+            defined: false,
+        });
+        if define {
+            if label.defined {
+                return Err(Error::at(tok.start, format!("duplicate label '{name}'")));
+            }
+            label.defined = true;
+        }
+        Ok(label.id)
+    }
+
+    fn switch_stmt(&mut self, ast: &mut Ast) -> Result<Stmt, Error> {
+        let pos = self.bump()?.start;
+        self.expect(TokenKind::LParen, "'('")?;
+        let start = self.tok.start;
+        let value = self.expr(ast)?;
+        self.expect(TokenKind::RParen, "')'")?;
+        if !value.ty.integer() {
+            return Err(Error::at(
+                start,
+                "'switch' expression must have integer type",
+            ));
+        }
+        let ty = value.ty.promote();
+        let value = self.convert(ast, ty, value, start)?;
+        let outer = self.switch.replace(Switch {
+            pos,
+            wide: self.types[ty].size == 8,
+            cases: None,
+            default: None,
+        });
+        let body = self.stmt(ast)?;
+        let switch = std::mem::replace(&mut self.switch, outer).expect("inside a switch");
+        Ok(Stmt::Switch {
+            value: value.id,
+            body,
+            cases: switch.cases,
+            default: switch.default,
+        })
+    }
+
+    fn case_stmt(&mut self, ast: &mut Ast) -> Result<Stmt, Error> {
+        let tok = self.bump()?;
+        let Some(switch) = &mut self.switch else {
+            return Err(Error::at(
+                tok.start,
+                format!("'{}' outside of a switch", self.text(tok)),
+            ));
+        };
+        let label = ast.new_label();
+        if tok.kind == TokenKind::KwDefault {
+            if switch.default.replace(label).is_some() {
+                return Err(Error::at(tok.start, "duplicate 'default' label"));
+            }
+        } else {
+            let start = self.tok.start;
+            let expr = self.assignment(ast)?;
+            let Some(value) = constants::integer(ast, expr.id).filter(|_| expr.ty.integer()) else {
+                return Err(Error::at(
+                    start,
+                    "expected an integer constant expression after 'case'",
+                ));
+            };
+            let switch = self.switch.as_mut().expect("inside a switch");
+            // The converted case value must match the register representation
+            // of the promoted controlling expression, including for negatives.
+            let value = if switch.wide {
+                value as u64
+            } else {
+                value as u32 as u64
+            };
+            if !self.case_values.insert((switch.pos, value)) {
+                return Err(Error::at(start, "duplicate case value"));
+            }
+            ast.cases.push(crate::ast::Case {
+                value,
+                label,
+                next: switch.cases,
+            });
+            switch.cases = Some(ast.cases.len() as u32 - 1);
+        }
+        self.expect(TokenKind::Colon, "':'")?;
+        Ok(Stmt::Label(label, self.stmt(ast)?))
+    }
 
     /// Parses declarations and statements after a `{`, up to and including
     /// the `}`.
@@ -227,7 +415,21 @@ impl<'a> Parser<'a> {
         while !self.eat(TokenKind::RBrace)? {
             let item = match self.tok.kind {
                 TokenKind::Eof => return Err(self.unexpected("'}'")),
-                _ if self.starts_type() => self.declaration(ast)?,
+                TokenKind::KwStaticAssert => {
+                    self.static_assert(ast)?;
+                    continue;
+                }
+                TokenKind::KwRegister | TokenKind::KwAuto => {
+                    self.bump()?;
+                    self.declaration(ast)?
+                }
+                // A label can have the same spelling as a typedef name.
+                _ if self.starts_type()
+                    && !(self.tok.kind == TokenKind::Ident
+                        && self.peek_kind()? == TokenKind::Colon) =>
+                {
+                    self.declaration(ast)?
+                }
                 _ => self.stmt(ast)?,
             };
             self.pending_stmts.push(item);
@@ -254,17 +456,27 @@ impl<'a> Parser<'a> {
             }
             TokenKind::KwReturn => {
                 self.bump()?;
-                if self.tok.kind == TokenKind::Semi {
-                    return Err(Error::at(
-                        tok.start,
-                        "'return' without a value in a non-void function",
-                    ));
+                if self.return_ty == Ty::VOID {
+                    if !self.eat(TokenKind::Semi)? {
+                        return Err(Error::at(
+                            tok.start,
+                            "'return' with a value in a void function",
+                        ));
+                    }
+                    Stmt::Return(ast.add_expr(Expr::Int(0)))
+                } else {
+                    if self.tok.kind == TokenKind::Semi {
+                        return Err(Error::at(
+                            tok.start,
+                            "'return' without a value in a non-void function",
+                        ));
+                    }
+                    let pos = self.tok.start;
+                    let value = self.expr(ast)?;
+                    let value = self.convert(ast, self.return_ty, value, pos)?;
+                    self.expect(TokenKind::Semi, "';'")?;
+                    Stmt::Return(value.id)
                 }
-                let pos = self.tok.start;
-                let value = self.expr(ast)?;
-                let value = self.convert(ast, self.return_ty, value, pos)?;
-                self.expect(TokenKind::Semi, "';'")?;
-                Stmt::Return(value.id)
             }
             TokenKind::KwIf => {
                 self.bump()?;
@@ -291,12 +503,28 @@ impl<'a> Parser<'a> {
                 Stmt::DoWhile(body, cond.id)
             }
             TokenKind::KwFor => self.for_stmt(ast)?,
+            TokenKind::KwSwitch => self.switch_stmt(ast)?,
+            TokenKind::KwCase | TokenKind::KwDefault => self.case_stmt(ast)?,
+            TokenKind::KwGoto => {
+                self.bump()?;
+                let name = self.expect(TokenKind::Ident, "a label name")?;
+                self.expect(TokenKind::Semi, "';'")?;
+                Stmt::Goto(self.named_label(ast, name, false)?)
+            }
+            TokenKind::Ident if self.peek_kind()? == TokenKind::Colon => {
+                self.bump()?;
+                self.bump()?;
+                let label = self.named_label(ast, tok, true)?;
+                Stmt::Label(label, self.stmt(ast)?)
+            }
             TokenKind::KwBreak | TokenKind::KwContinue => {
                 if self.loop_depth == 0 {
-                    return Err(Error::at(
-                        tok.start,
-                        format!("'{}' outside of a loop", self.text(tok)),
-                    ));
+                    if tok.kind == TokenKind::KwContinue {
+                        return Err(Error::at(tok.start, "'continue' outside of a loop"));
+                    }
+                    if self.switch.is_none() {
+                        return Err(Error::at(tok.start, "'break' outside of a loop or switch"));
+                    }
                 }
                 self.bump()?;
                 self.expect(TokenKind::Semi, "';'")?;
@@ -342,8 +570,7 @@ impl<'a> Parser<'a> {
             _ => {
                 let pos = self.tok.start;
                 let value = self.expr(ast)?;
-                self.scalar(value.ty, pos)?;
-                Some(value.id)
+                Some(self.truth(ast, value, pos)?.id)
             }
         };
         self.expect(TokenKind::Semi, "';'")?;
@@ -380,8 +607,7 @@ impl<'a> Parser<'a> {
     fn condition(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         let pos = self.tok.start;
         let value = self.paren_expr(ast)?;
-        self.scalar(value.ty, pos)?;
-        Ok(value)
+        self.truth(ast, value, pos)
     }
 
     // Tokens
@@ -540,46 +766,4 @@ pub(crate) fn integer_literal(text: &str) -> Result<(u64, &str), String> {
     })?;
 
     Ok((value, suffix))
-}
-
-fn int_value(text: &str) -> Result<i32, String> {
-    let (value, suffix) = integer_literal(text)?;
-    if !suffix.is_empty() {
-        return Err(format!("integer suffix '{suffix}' is not supported yet"));
-    }
-    i32::try_from(value).map_err(|_| {
-        "integer constant does not fit in 'int'; other integer types are not supported yet"
-            .to_string()
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::int_value;
-
-    #[test]
-    fn int_constants() {
-        assert_eq!(int_value("0"), Ok(0));
-        assert_eq!(int_value("42"), Ok(42));
-        assert_eq!(int_value("0x2A"), Ok(42));
-        assert_eq!(int_value("0X2a"), Ok(42));
-        assert_eq!(int_value("052"), Ok(42));
-        assert_eq!(int_value("2147483647"), Ok(i32::MAX));
-        assert_eq!(int_value("0x7fffffff"), Ok(i32::MAX));
-
-        // Valid C, but not of type int.
-        assert!(int_value("2147483648").is_err());
-        assert!(int_value("0xFFFFFFFF").is_err());
-        assert!(int_value("42u").is_err());
-        assert!(int_value("42ULL").is_err());
-
-        // Not valid C.
-        assert!(int_value("18446744073709551616").is_err());
-        assert!(int_value("09").is_err());
-        assert!(int_value("0x").is_err());
-        assert!(int_value("12ab").is_err());
-        assert!(int_value("1_000").is_err());
-        assert!(int_value("42lL").is_err());
-        assert!(int_value("42uu").is_err());
-    }
 }

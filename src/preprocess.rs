@@ -277,9 +277,25 @@ impl Preprocessor<'_> {
             "__SIZEOF_POINTER__ 8",
             "__SIZEOF_INT__ 4",
             "__SIZEOF_LONG__ 8",
+            "__SIZEOF_LONG_LONG__ 8",
+            "__SIZEOF_SHORT__ 2",
+            "__SIZEOF_FLOAT__ 4",
+            "__SIZEOF_DOUBLE__ 8",
+            "__CHAR_BIT__ 8",
+            "__SCHAR_MAX__ 127",
+            "__SHRT_MAX__ 32767",
+            "__INT_MAX__ 2147483647",
+            "__LONG_MAX__ 9223372036854775807L",
+            "__LONG_LONG_MAX__ 9223372036854775807LL",
+            "__STDC_NO_ATOMICS__ 1",
+            "__STDC_NO_COMPLEX__ 1",
+            "__STDC_NO_THREADS__ 1",
+            "__STDC_NO_VLA__ 1",
             "__SIZE_TYPE__ long unsigned int",
             "__PTRDIFF_TYPE__ long int",
             "__WCHAR_TYPE__ int",
+            "__WCHAR_MAX__ 2147483647",
+            "__WCHAR_MIN__ (-__WCHAR_MAX__ - 1)",
         ] {
             self.macros.define(&tokenize(def, loc)?, loc)?;
         }
@@ -336,18 +352,6 @@ impl Preprocessor<'_> {
             let mut declarations = Vec::new();
             self.headers.feed(expanded, &mut declarations);
             return self.output.emit(&declarations);
-        }
-        if let Some(tag) = &self.headers.file_tag {
-            let mut out = Vec::new();
-            for token in expanded {
-                if token.text.as_ref() == "FILE" {
-                    out.push(Token::new("struct", token.space, token.loc));
-                    out.push(Token::new(tag.text.clone(), true, token.loc));
-                } else {
-                    out.push(token);
-                }
-            }
-            return self.output.emit(&out);
         }
         self.output.emit(&expanded)
     }
@@ -462,10 +466,10 @@ impl Preprocessor<'_> {
                 _ if !active => {}
                 "define" => self.macros.define(args, loc)?,
                 "undef" => self.macros.undef(identifier()?),
-                "include" => {
+                "include" | "include_next" => {
                     let (name, quoted) = self.header(args, &builtins, loc)?;
                     let (target, installed) = self
-                        .find(path, &name, quoted, system)
+                        .find(path, &name, quoted, system, directive == "include_next")
                         .ok_or_else(|| Failure::at(loc, format!("header '{name}' not found")))?;
                     if !self.once.is_empty()
                         && self
@@ -559,7 +563,7 @@ impl Preprocessor<'_> {
                     + i
                     + 2;
                 let (name, quoted) = self.header(&args[i + 2..end], builtins, t.loc)?;
-                let found = self.find(path, &name, quoted, false).is_some();
+                let found = self.find(path, &name, quoted, false, false).is_some();
                 tokens.push(Token::new(if found { "1" } else { "0" }, t.space, t.loc));
                 i = end + 1;
             } else {
@@ -611,18 +615,24 @@ impl Preprocessor<'_> {
         name: &str,
         quoted: bool,
         system: bool,
+        next: bool,
     ) -> Option<(PathBuf, bool)> {
         let name = Path::new(name);
         if name.is_absolute() {
             return name.is_file().then(|| (name.to_owned(), false));
         }
-        if quoted {
+        if quoted && !next {
             let candidate = path.parent()?.join(name);
             if candidate.is_file() {
                 return Some((candidate, system));
             }
         }
+        let mut skip = next;
         for dir in &self.options.includes {
+            if skip {
+                skip = path.parent() != Some(dir.as_path());
+                continue;
+            }
             let candidate = dir.join(name);
             if candidate.is_file() {
                 return Some((candidate, false));
@@ -645,6 +655,10 @@ impl Preprocessor<'_> {
             Path::new("/usr/include/x86_64-linux-gnu"),
             Path::new("/usr/include"),
         ] {
+            if skip {
+                skip = path.parent() != Some(dir);
+                continue;
+            }
             if !dir.is_absolute() {
                 continue;
             }

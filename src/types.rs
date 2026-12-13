@@ -1,31 +1,79 @@
-//! Object types for one translation unit. Derived types are interned so
-//! compatibility is an id comparison, even for pointers to recursive structs.
+//! Object and function types for one translation unit. Interning keeps
+//! compatibility checks constant-time even for recursive declarations.
 
 use std::collections::HashMap;
 use std::ops::Index;
 
-use crate::ast::Width;
+use crate::ast::{BitField, Width};
 use crate::diag::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Ty(usize);
 
 impl Ty {
-    pub const INT: Self = Self(0);
+    // Integer types in increasing rank. After promotion signed/unsigned
+    // pairs are adjacent, even when two ranks have the same size (LP64).
+    pub const BOOL: Self = Self(0);
     pub const CHAR: Self = Self(1);
+    pub const SCHAR: Self = Self(2);
+    pub const UCHAR: Self = Self(3);
+    pub const SHORT: Self = Self(4);
+    pub const USHORT: Self = Self(5);
+    pub const INT: Self = Self(6);
+    pub const UINT: Self = Self(7);
+    pub const LONG: Self = Self(8);
+    pub const ULONG: Self = Self(9);
+    pub const LLONG: Self = Self(10);
+    pub const ULLONG: Self = Self(11);
+    pub const FLOAT: Self = Self(12);
+    pub const DOUBLE: Self = Self(13);
+    pub const VOID: Self = Self(14);
+    pub const VA_LIST: Self = Self(16);
 
     pub fn integer(self) -> bool {
-        self == Self::INT || self == Self::CHAR
+        self.0 <= Self::ULLONG.0
+    }
+
+    pub fn arithmetic(self) -> bool {
+        self.0 <= Self::DOUBLE.0
+    }
+
+    pub fn floating(self) -> bool {
+        matches!(self, Self::FLOAT | Self::DOUBLE)
+    }
+
+    pub fn unsigned(self) -> bool {
+        matches!(
+            self,
+            Self::BOOL | Self::UCHAR | Self::USHORT | Self::UINT | Self::ULONG | Self::ULLONG
+        )
+    }
+
+    pub fn promote(self) -> Self {
+        Self(self.0.max(Self::INT.0))
+    }
+
+    pub fn usual(self, other: Self) -> Self {
+        let a = self.promote();
+        let b = other.promote();
+        if matches!(
+            (a, b),
+            (Self::LLONG, Self::ULONG) | (Self::ULONG, Self::LLONG)
+        ) {
+            Self::ULLONG
+        } else {
+            Self(a.0.max(b.0))
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
-    Int,
-    Char,
+    Scalar(Width),
     Pointer(Ty),
     Array(Ty, u32),
     Struct(usize),
+    Function(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -38,9 +86,8 @@ pub struct Layout {
 impl Layout {
     pub fn width(self) -> Width {
         match self.kind {
-            Kind::Int => Width::Int,
-            Kind::Char => Width::Char,
-            Kind::Pointer(_) => Width::Pointer,
+            Kind::Scalar(width) => width,
+            Kind::Function(_) | Kind::Pointer(_) => Width::Pointer,
             Kind::Array(..) | Kind::Struct(_) => Width::Block(self.size),
         }
     }
@@ -59,12 +106,32 @@ pub struct Field<'a> {
     pub name: &'a str,
     pub ty: Ty,
     pub offset: u32,
+    pub bits: Option<BitField>,
+}
+
+impl Field<'_> {
+    pub fn width(&self, types: &Types<'_>) -> Width {
+        self.bits
+            .map_or_else(|| types[self.ty].width(), Width::Bits)
+    }
+}
+
+struct Record<'a> {
+    union: bool,
+    fields: Vec<Field<'a>>,
+}
+
+pub struct Signature {
+    pub params: Vec<Ty>,
+    pub result: Ty,
+    pub variadic: bool,
 }
 
 pub struct Types<'a> {
     layouts: Vec<Layout>,
     derived: HashMap<Kind, Ty>,
-    fields: Vec<Vec<Field<'a>>>,
+    records: Vec<Record<'a>>,
+    signatures: Vec<Signature>,
 }
 
 impl Index<Ty> for Types<'_> {
@@ -77,22 +144,43 @@ impl Index<Ty> for Types<'_> {
 
 impl<'a> Types<'a> {
     pub fn new() -> Self {
-        Self {
-            layouts: vec![
-                Layout {
-                    kind: Kind::Int,
-                    size: 4,
-                    align: 4,
-                },
-                Layout {
-                    kind: Kind::Char,
-                    size: 1,
-                    align: 1,
-                },
-            ],
+        use Width::*;
+        let mut types = Self {
+            layouts: Vec::with_capacity(32),
             derived: HashMap::new(),
-            fields: Vec::new(),
+            records: Vec::new(),
+            signatures: Vec::new(),
+        };
+        for (width, size) in [
+            (Bool, 1),
+            (Char, 1),
+            (Char, 1),
+            (UChar, 1),
+            (Short, 2),
+            (UShort, 2),
+            (Int, 4),
+            (UInt, 4),
+            (Long, 8),
+            (ULong, 8),
+            (Long, 8),
+            (ULong, 8),
+            (Float, 4),
+            (Double, 8),
+            (Void, 0),
+        ] {
+            types.layouts.push(Layout {
+                kind: Kind::Scalar(width),
+                size,
+                align: size.max(1),
+            });
         }
+        // SysV va_list is an array of one record; parameter adjustment
+        // must pass the original cursor, not a copy of the record.
+        let cursor = types.new_struct(false);
+        types.define_struct(cursor, Vec::new(), 24, 8);
+        let list = types.intern(Kind::Array(cursor, 1), 24, 8);
+        debug_assert_eq!(list, Ty::VA_LIST);
+        types
     }
 
     fn intern(&mut self, kind: Kind, size: u32, align: u32) -> Ty {
@@ -117,23 +205,48 @@ impl<'a> Types<'a> {
         Ok(self.intern(Kind::Array(element, count), size, layout.align))
     }
 
+    pub fn function(&mut self, params: &[Ty], result: Ty, variadic: bool) -> Ty {
+        let index = self
+            .signatures
+            .iter()
+            .position(|s| s.result == result && s.variadic == variadic && s.params == params)
+            .unwrap_or_else(|| {
+                self.signatures.push(Signature {
+                    params: params.to_vec(),
+                    result,
+                    variadic,
+                });
+                self.signatures.len() - 1
+            });
+        self.intern(Kind::Function(index), 0, 1)
+    }
+
+    pub fn signature(&self, ty: Ty) -> &Signature {
+        let Kind::Function(index) = self[ty].kind else {
+            unreachable!()
+        };
+        &self.signatures[index]
+    }
+
     pub fn decay(&mut self, ty: Ty) -> Ty {
         match self[ty].kind {
             Kind::Array(element, _) => self.pointer(element),
+            Kind::Function(_) => self.pointer(ty),
             _ => ty,
         }
     }
 
-    // Give the tag an identity before parsing members so a pointer in the
-    // definition can refer to the struct being defined.
-    pub fn new_struct(&mut self) -> Ty {
+    pub fn new_struct(&mut self, union: bool) -> Ty {
         let id = Ty(self.layouts.len());
         self.layouts.push(Layout {
-            kind: Kind::Struct(self.fields.len()),
+            kind: Kind::Struct(self.records.len()),
             size: 0,
             align: 1,
         });
-        self.fields.push(Vec::new());
+        self.records.push(Record {
+            union,
+            fields: Vec::new(),
+        });
         id
     }
 
@@ -141,17 +254,28 @@ impl<'a> Types<'a> {
         let Kind::Struct(index) = self[ty].kind else {
             unreachable!()
         };
-        self.fields[index] = fields;
+        self.records[index].fields = fields;
         self.layouts[ty.0].size = size;
         self.layouts[ty.0].align = align;
     }
 
-    pub fn field(&self, ty: Ty, name: &str, pos: u32) -> Result<Field<'a>, Error> {
+    pub fn is_union(&self, ty: Ty) -> bool {
+        matches!(self[ty].kind,Kind::Struct(index) if self.records[index].union)
+    }
+
+    pub fn fields(&self, ty: Ty) -> &[Field<'a>] {
         let Kind::Struct(index) = self[ty].kind else {
-            return Err(Error::at(pos, "member access requires a struct"));
+            unreachable!()
         };
+        &self.records[index].fields
+    }
+
+    pub fn field(&self, ty: Ty, name: &str, pos: u32) -> Result<Field<'a>, Error> {
+        if !matches!(self[ty].kind, Kind::Struct(_)) {
+            return Err(Error::at(pos, "member access requires a struct"));
+        }
         self[ty].complete_size(pos)?;
-        self.fields[index]
+        self.fields(ty)
             .iter()
             .find(|f| f.name == name)
             .copied()

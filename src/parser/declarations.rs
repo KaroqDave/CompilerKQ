@@ -7,6 +7,23 @@ use super::*;
 enum Derived {
     Pointer,
     Array(u32, u32),
+    Function(Vec<Ty>, bool, u32),
+}
+
+// Only the first declarator at file scope can introduce a function body.
+// Its parameters stay in scope until we know if a body follows.
+enum Declarator {
+    External(Option<Parameters>),
+    Named,
+    Parameter,
+    TypeName,
+}
+
+#[derive(Default)]
+struct Parameters {
+    registers: Vec<(Slot, Width)>,
+    stack_args: u32,
+    last: Option<Token>,
 }
 
 impl<'a> Parser<'a> {
@@ -16,61 +33,83 @@ impl<'a> Parser<'a> {
             if self.tok.kind == TokenKind::Eof {
                 return Ok(None);
             }
-            let external = self.eat(TokenKind::KwExtern)?;
-            match self.tok.kind {
-                TokenKind::KwVoid => {
-                    return Err(Error::at(
-                        self.tok.start,
-                        "functions returning 'void' are not supported yet",
-                    ));
-                }
-                _ if !self.starts_type() => return Err(self.unexpected("a function")),
-                _ => {}
-            }
-            let base = self.specifier(ast)?;
-            if self.tag_only(base)? {
+            if self.tok.kind == TokenKind::KwStaticAssert {
+                self.static_assert(ast)?;
                 continue;
             }
+
+            let mut storage = None;
+            let mut inline = false;
+            loop {
+                match self.tok.kind {
+                    TokenKind::KwTypedef | TokenKind::KwExtern | TokenKind::KwStatic => {
+                        if storage.replace(self.tok.kind).is_some() {
+                            return Err(Error::at(self.tok.start, "multiple storage classes"));
+                        }
+                    }
+                    TokenKind::KwInline => inline = true,
+                    TokenKind::KwConst | TokenKind::KwVolatile | TokenKind::KwRestrict => {}
+                    _ => break,
+                }
+                self.bump()?;
+            }
+            if !self.starts_type() {
+                return Err(self.unexpected("a function"));
+            }
+            let base = self.specifier(ast)?;
+            if storage.is_none() && !inline && self.tag_only(base)? {
+                continue;
+            }
+            self.frame_max = 0;
+            let typedef = storage == Some(TokenKind::KwTypedef);
             let mut first = true;
             loop {
-                let (name_tok, ty) = self.named(ast, base)?;
-                let name = self.text(name_tok);
-                if let Some(&(previous, _)) = self.globals.get(name) {
-                    // A repeated tentative definition names the same object.
-                    if previous != ty || self.tok.kind == TokenKind::LParen {
-                        return Err(Error::at(
-                            name_tok.start,
-                            format!("conflicting types for '{name}'"),
-                        ));
-                    }
-                    if matches!(self.globals[name].1, DataRef::External(_))
-                        && (!external || self.tok.kind == TokenKind::Assign)
-                    {
-                        self.global(ast, name_tok, ty)?;
-                    } else if !matches!(self.tok.kind, TokenKind::Semi | TokenKind::Comma) {
-                        return Err(Error::at(
-                            name_tok.start,
-                            format!("redefinition of '{name}'"),
-                        ));
-                    }
-                } else if first && self.eat(TokenKind::LParen)? {
-                    if let Some(function) = self.function(ast, name_tok, ty)? {
-                        return Ok(Some(function));
-                    }
-                    break;
+                let mut context = if first && !typedef {
+                    Declarator::External(None)
                 } else {
-                    if self.func_ids.contains_key(name) {
-                        return Err(Error::at(
-                            name_tok.start,
-                            format!("'{name}' is already a function"),
-                        ));
+                    Declarator::Named
+                };
+                let (token, ty) = self.derived(ast, base, &mut context)?;
+                let token = token.ok_or_else(|| self.unexpected("a variable name"))?;
+                let is_function = matches!(self.types[ty].kind, Kind::Function(_));
+                if inline && (typedef || !is_function) {
+                    return Err(Error::at(token.start, "'inline' requires a function"));
+                }
+                if !typedef {
+                    self.file_name(token, storage == Some(TokenKind::KwStatic))?;
+                }
+                if typedef {
+                    self.add_typedef(token, ty)?;
+                } else if is_function {
+                    let id = self.declare_function(token, ty)?;
+                    if first && self.tok.kind == TokenKind::LBrace {
+                        let Declarator::External(Some(params)) = context else {
+                            return Err(Error::at(
+                                token.start,
+                                "a function definition requires a parameter list",
+                            ));
+                        };
+                        return self.function(ast, token, id, params).map(Some);
                     }
-                    if external && self.tok.kind != TokenKind::Assign {
-                        let index = self.externs.len() as u32;
-                        self.externs.push(name);
-                        self.globals.insert(name, (ty, DataRef::External(index)));
-                    } else {
-                        self.global(ast, name_tok, ty)?;
+                    if first && !matches!(self.tok.kind, TokenKind::Semi | TokenKind::Comma) {
+                        return Err(self.unexpected("'{' or ';'"));
+                    }
+                } else if storage == Some(TokenKind::KwExtern) && self.tok.kind != TokenKind::Assign
+                {
+                    self.declare_extern(token, ty)?;
+                } else {
+                    let name = self.text(token);
+                    let ty = self.object_type(token, ty)?;
+                    match self.globals.get(name) {
+                        None | Some((_, DataRef::External(_))) => self.global(ast, token, ty)?,
+                        // A repeated tentative definition names the same object.
+                        Some(_) if matches!(self.tok.kind, TokenKind::Semi | TokenKind::Comma) => {}
+                        Some(_) => {
+                            return Err(Error::at(
+                                token.start,
+                                format!("redefinition of '{name}'"),
+                            ));
+                        }
                     }
                 }
                 if !self.eat(TokenKind::Comma)? {
@@ -82,30 +121,237 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn file_name(&mut self, token: Token, internal: bool) -> Result<(), Error> {
+        let name = self.text(token);
+        if self.alias(name).is_some() || self.enumerator(name).is_some() {
+            return Err(Error::at(token.start, format!("redefinition of '{name}'")));
+        }
+        if internal
+            && self.internal.insert(name)
+            && (self.func_ids.contains_key(name) || self.globals.contains_key(name))
+        {
+            return Err(Error::at(
+                token.start,
+                format!("static declaration of '{name}' follows a non-static declaration"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn object_type(&self, token: Token, ty: Ty) -> Result<Ty, Error> {
+        let name = self.text(token);
+        if self.func_ids.contains_key(name) {
+            return Err(Error::at(
+                token.start,
+                format!("'{name}' is already a function"),
+            ));
+        }
+        if ty == Ty::VOID {
+            return Err(Error::at(token.start, "an object cannot have type 'void'"));
+        }
+        if let Some(&(old, _)) = self.globals.get(name) {
+            if old != ty {
+                match (self.types[old].kind, self.types[ty].kind) {
+                    (Kind::Array(a, 0), Kind::Array(b, _)) if a == b => {}
+                    (Kind::Array(a, _), Kind::Array(b, 0)) if a == b => return Ok(old),
+                    _ => {
+                        return Err(Error::at(
+                            token.start,
+                            format!("conflicting types for '{name}'"),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(ty)
+    }
+
+    pub(super) fn declare_extern(&mut self, token: Token, ty: Ty) -> Result<(), Error> {
+        let name = self.text(token);
+        let ty = self.object_type(token, ty)?;
+        if let Some((old, _)) = self.globals.get_mut(name) {
+            *old = ty;
+        } else {
+            let index = self.externs.len() as u32;
+            self.externs.push(name);
+            self.globals.insert(name, (ty, DataRef::External(index)));
+        }
+        Ok(())
+    }
+
+    pub(super) fn declare_function(&mut self, token: Token, ty: Ty) -> Result<FuncId, Error> {
+        let name = self.text(token);
+        let sig = self.types.signature(ty);
+        if self.globals.contains_key(name) {
+            return Err(Error::at(
+                token.start,
+                format!("conflicting types for '{name}'"),
+            ));
+        }
+        if name == "main" {
+            if sig.result != Ty::INT {
+                return Err(Error::at(token.start, "'main' must return 'int'"));
+            }
+            let hosted = matches!(sig.params.as_slice(), [argc, argv]
+                if *argc == Ty::INT && matches!(self.types[*argv].kind,
+                    Kind::Pointer(p) if self.types[p].kind == Kind::Pointer(Ty::CHAR)));
+            if sig.variadic || (!sig.params.is_empty() && !hosted) {
+                return Err(Error::at(
+                    token.start,
+                    "'main' must take no parameters or (int, char **)",
+                ));
+            }
+            self.hosted_main = hosted;
+        }
+        if let Some(&id) = self.func_ids.get(name) {
+            let old = self.funcs[id.0 as usize].ty;
+            if old != ty {
+                let previous = self.types.signature(old);
+                if previous.params.len() != sig.params.len() {
+                    return Err(Error::at(
+                        token.start,
+                        format!(
+                            "conflicting declarations of '{name}': {} here, {} before",
+                            plural(sig.params.len(), "parameter"),
+                            plural(previous.params.len(), "parameter")
+                        ),
+                    ));
+                }
+                return Err(Error::at(
+                    token.start,
+                    format!("conflicting types for '{name}'"),
+                ));
+            }
+            return Ok(id);
+        }
+        let id = FuncId(self.funcs.len() as u32);
+        self.funcs.push(FuncInfo {
+            ty,
+            defined: false,
+            called: false,
+        });
+        self.func_ids.insert(name, id);
+        Ok(id)
+    }
+
     fn function(
         &mut self,
         ast: &mut Ast,
         token: Token,
-        result: Ty,
-    ) -> Result<Option<Function>, Error> {
+        id: FuncId,
+        params: Parameters,
+    ) -> Result<Function, Error> {
         let name = self.text(token);
-        if !result.integer() && !matches!(self.types[result].kind, Kind::Pointer(_)) {
-            return Err(Error::at(
-                token.start,
-                "functions must return a scalar type",
-            ));
+        self.bump()?;
+        let info = &mut self.funcs[id.0 as usize];
+        if info.defined {
+            return Err(Error::at(token.start, format!("redefinition of '{name}'")));
         }
-        if name == "main" && result != Ty::INT {
-            return Err(Error::at(token.start, "'main' must return 'int'"));
+        info.defined = true;
+        let sig = self.types.signature(info.ty);
+        self.return_ty = sig.result;
+        self.variadic = sig.variadic;
+        self.last_param = params.last.map(|param| self.text(param));
+        let va_save = if self.variadic {
+            Some(self.reserve(176, 16, token.start)?)
+        } else {
+            None
+        };
+        self.begin_labels();
+        let body = self.block_items(ast)?;
+        self.finish_labels()?;
+        self.pop_scope();
+        Ok(Function {
+            id,
+            is_main: name == "main",
+            params: params.registers,
+            result: self.types[self.return_ty].width(),
+            va_save,
+            stack_args: params.stack_args,
+            frame_size: self.frame_max.next_multiple_of(16),
+            body,
+        })
+    }
+
+    pub(super) fn named(&mut self, ast: &mut Ast, base: Ty) -> Result<(Token, Ty), Error> {
+        let (name, ty) = self.derived(ast, base, &mut Declarator::Named)?;
+        Ok((name.ok_or_else(|| self.unexpected("a variable name"))?, ty))
+    }
+
+    pub(super) fn type_name(&mut self, ast: &mut Ast) -> Result<Ty, Error> {
+        let base = self.specifier(ast)?;
+        let (name, ty) = self.derived(ast, base, &mut Declarator::TypeName)?;
+        if let Some(name) = name {
+            return Err(Error::at(name.start, "unexpected identifier in type name"));
         }
-        self.frame_max = 0;
+        Ok(ty)
+    }
+
+    pub(super) fn declarator(
+        &mut self,
+        ast: &mut Ast,
+        base: Ty,
+    ) -> Result<(Option<Token>, Ty), Error> {
+        self.derived(ast, base, &mut Declarator::Parameter)
+    }
+
+    fn derived(
+        &mut self,
+        ast: &mut Ast,
+        mut ty: Ty,
+        context: &mut Declarator,
+    ) -> Result<(Option<Token>, Ty), Error> {
+        let mut parts = Vec::new();
+        let name = self.declarator_parts(ast, &mut parts, context)?;
+        if matches!(context, Declarator::External(Some(_))) && self.tok.kind != TokenKind::LBrace {
+            self.pop_scope();
+        }
+        for part in parts.into_iter().rev() {
+            ty = match part {
+                Derived::Pointer => self.types.pointer(ty),
+                Derived::Array(count, pos) => {
+                    if matches!(self.types[ty].kind, Kind::Function(_)) {
+                        return Err(Error::at(pos, "array elements cannot have function type"));
+                    }
+                    self.types.array(ty, count, pos)?
+                }
+                Derived::Function(params, variadic, pos) => {
+                    let pos = name.map_or(pos, |token| token.start);
+                    match self.types[ty].kind {
+                        Kind::Array(..) => {
+                            return Err(Error::at(pos, "a function cannot return an array"));
+                        }
+                        Kind::Function(_) => {
+                            return Err(Error::at(pos, "a function cannot return a function"));
+                        }
+                        Kind::Struct(_) => {
+                            return Err(Error::at(pos, "functions must return a scalar type"));
+                        }
+                        _ => self.types.function(&params, ty, variadic),
+                    }
+                }
+            };
+        }
+        Ok((name, ty))
+    }
+
+    fn parameter_list(
+        &mut self,
+        ast: &mut Ast,
+        parts: &mut Vec<Derived>,
+        context: &mut Declarator,
+        start: u32,
+    ) -> Result<(), Error> {
+        self.enter()?;
+        let definition = parts.is_empty() && matches!(context, Declarator::External(_));
+        let frame_max = self.frame_max;
         self.push_scope();
+        self.frame_used = 0;
         let mut params = Vec::new();
-        let mut registers = Vec::new();
+        let mut bindings = Parameters::default();
+        let (mut gp, mut fp) = (REGISTER_ARGS, 8);
         let mut variadic = false;
-        if self.eat(TokenKind::KwVoid)? {
-            self.expect(TokenKind::RParen, "')'")?;
-        } else if !self.eat(TokenKind::RParen)? {
+        if self.tok.kind != TokenKind::RParen {
             loop {
                 let pos = self.tok.start;
                 if !self.starts_type() {
@@ -113,6 +359,15 @@ impl<'a> Parser<'a> {
                 }
                 let base = self.specifier(ast)?;
                 let (param, ty) = self.declarator(ast, base)?;
+                if ty == Ty::VOID {
+                    if params.is_empty() && param.is_none() && self.tok.kind == TokenKind::RParen {
+                        break;
+                    }
+                    return Err(Error::at(
+                        pos,
+                        "'void' must be the only parameter and have no name",
+                    ));
+                }
                 let ty = self.types.decay(ty);
                 if matches!(self.types[ty].kind, Kind::Struct(_)) {
                     return Err(Error::at(
@@ -120,18 +375,28 @@ impl<'a> Parser<'a> {
                         "passing structs by value is not supported yet",
                     ));
                 }
-                let index = params.len();
-                let slot = if index < REGISTER_ARGS as usize {
+
+                // SysV has independent register banks. Only overflow arguments
+                // consume stack space, in parameter order across both banks.
+                let width = self.types[ty].width();
+                let available = if width.floating() { &mut fp } else { &mut gp };
+                let slot = if *available != 0 {
+                    *available -= 1;
                     let slot = self.new_slot(ty, pos)?;
-                    registers.push((slot, self.types[ty].width()));
+                    if definition {
+                        bindings.registers.push((slot, width));
+                    }
                     slot
                 } else {
-                    let offset = 16 + 8 * (index - REGISTER_ARGS as usize);
-                    Slot::try_from(offset).map_err(|_| Error::at(pos, "too many parameters"))?
+                    let slot = Slot::try_from(16 + bindings.stack_args)
+                        .map_err(|_| Error::at(pos, "too many parameters"))?;
+                    bindings.stack_args += 8;
+                    slot
                 };
-                if let Some(param) = param {
-                    self.add_local(param, slot, ty)?;
+                if let Some(token) = param {
+                    self.add_local(token, slot, ty)?;
                 }
+                bindings.last = param;
                 params.push(ty);
                 if !self.eat(TokenKind::Comma)? {
                     break;
@@ -141,220 +406,87 @@ impl<'a> Parser<'a> {
                     break;
                 }
             }
-            self.expect(TokenKind::RParen, "')'")?;
         }
-        if name == "main" && !params.is_empty() {
-            return Err(Error::at(
-                token.start,
-                "parameters of 'main' are not supported yet",
-            ));
-        }
-        let id = if let Some(&id) = self.func_ids.get(name) {
-            let old = &self.funcs[id.0 as usize];
-            if old.params.len() != params.len() {
-                return Err(Error::at(
-                    token.start,
-                    format!(
-                        "conflicting declarations of '{name}': {} here, {} before",
-                        plural(params.len(), "parameter"),
-                        plural(old.params.len(), "parameter")
-                    ),
-                ));
-            }
-            if old.params != params || old.result != result || old.variadic != variadic {
-                return Err(Error::at(
-                    token.start,
-                    format!("conflicting types for '{name}'"),
-                ));
-            }
-            id
+        self.expect(TokenKind::RParen, "')'")?;
+        self.depth -= 1;
+        if definition {
+            *context = Declarator::External(Some(bindings));
         } else {
-            let id = FuncId(self.funcs.len() as u32);
-            self.funcs.push(FuncInfo {
-                params,
-                result,
-                defined: false,
-                variadic,
-                called: false,
-            });
-            self.func_ids.insert(name, id);
-            id
-        };
-        if self.eat(TokenKind::Semi)? {
             self.pop_scope();
-            return Ok(None);
+            self.frame_max = frame_max;
         }
-        if variadic {
-            return Err(Error::at(
-                token.start,
-                "variadic function definitions are not supported yet",
-            ));
-        }
-        self.expect(TokenKind::LBrace, "'{' or ';'")?;
-        let info = &mut self.funcs[id.0 as usize];
-        if info.defined {
-            return Err(Error::at(token.start, format!("redefinition of '{name}'")));
-        }
-        info.defined = true;
-        self.return_ty = result;
-        let body = self.block_items(ast)?;
-        self.pop_scope();
-        Ok(Some(Function {
-            id,
-            is_main: name == "main",
-            params: registers,
-            frame_size: self.frame_max.next_multiple_of(16),
-            body,
-        }))
-    }
-
-    fn tag_only(&mut self, ty: Ty) -> Result<bool, Error> {
-        Ok(matches!(self.types[ty].kind, Kind::Struct(_)) && self.eat(TokenKind::Semi)?)
-    }
-
-    fn specifier(&mut self, ast: &mut Ast) -> Result<Ty, Error> {
-        match self.tok.kind {
-            TokenKind::KwInt => {
-                self.bump()?;
-                Ok(Ty::INT)
-            }
-            TokenKind::KwChar => {
-                self.bump()?;
-                Ok(Ty::CHAR)
-            }
-            TokenKind::KwStruct => {
-                self.enter()?;
-                let ty = self.struct_specifier(ast)?;
-                self.depth -= 1;
-                Ok(ty)
-            }
-            _ => Err(self.unexpected("a type")),
-        }
-    }
-
-    fn struct_specifier(&mut self, ast: &mut Ast) -> Result<Ty, Error> {
-        let pos = self.bump()?.start;
-        let ty = if self.tok.kind == TokenKind::Ident {
-            let tag = self.bump()?;
-            let name = self.text(tag);
-            let start = if matches!(self.tok.kind, TokenKind::LBrace | TokenKind::Semi) {
-                self.scopes.last().map_or(0, |scope| scope.tags_len)
-            } else {
-                0
-            };
-            match self.tags[start..].iter().rev().find(|(n, _)| *n == name) {
-                Some(&(_, ty)) => ty,
-                None => {
-                    let ty = self.types.new_struct();
-                    self.tags.push((name, ty));
-                    ty
-                }
-            }
-        } else {
-            if self.tok.kind != TokenKind::LBrace {
-                return Err(self.unexpected("a struct name or '{'"));
-            }
-            self.types.new_struct()
-        };
-        if self.tok.kind != TokenKind::LBrace {
-            return Ok(ty);
-        }
-        if self.types[ty].size != 0 || self.defining.contains(&ty) {
-            return Err(Error::at(pos, "redefinition of struct"));
-        }
-        self.defining.push(ty);
-        self.bump()?;
-        let mut fields: Vec<Field<'a>> = Vec::new();
-        let mut size = 0u32;
-        let mut align = 1;
-        while !self.eat(TokenKind::RBrace)? {
-            let base = self.specifier(ast)?;
-            loop {
-                let (member, field_ty) = self.named(ast, base)?;
-                let name = self.text(member);
-                if fields.iter().any(|f| f.name == name) {
-                    return Err(Error::at(
-                        member.start,
-                        format!("duplicate member '{name}'"),
-                    ));
-                }
-                let layout = self.types[field_ty];
-                let offset = size.next_multiple_of(layout.align);
-                size = offset + layout.complete_size(member.start)?;
-                align = align.max(layout.align);
-                if size > i32::MAX as u32 - (align - 1) {
-                    return Err(Error::at(member.start, "struct is too large"));
-                }
-                fields.push(Field {
-                    name,
-                    ty: field_ty,
-                    offset,
-                });
-                if !self.eat(TokenKind::Comma)? {
-                    break;
-                }
-            }
-            self.expect(TokenKind::Semi, "';'")?;
-        }
-        if fields.is_empty() {
-            return Err(Error::at(pos, "a struct must have at least one member"));
-        }
-        self.defining.pop();
-        self.types
-            .define_struct(ty, fields, size.next_multiple_of(align), align);
-        Ok(ty)
-    }
-
-    fn named(&mut self, ast: &mut Ast, base: Ty) -> Result<(Token, Ty), Error> {
-        let (name, ty) = self.declarator(ast, base)?;
-        Ok((name.ok_or_else(|| self.unexpected("a variable name"))?, ty))
-    }
-
-    fn declarator(&mut self, ast: &mut Ast, mut ty: Ty) -> Result<(Option<Token>, Ty), Error> {
-        let mut parts = Vec::new();
-        let name = self.declarator_parts(ast, &mut parts)?;
-        for part in parts.into_iter().rev() {
-            ty = match part {
-                Derived::Pointer => self.types.pointer(ty),
-                Derived::Array(count, pos) => self.types.array(ty, count, pos)?,
-            };
-        }
-        Ok((name, ty))
+        parts.push(Derived::Function(params, variadic, start));
+        Ok(())
     }
 
     fn declarator_parts(
         &mut self,
         ast: &mut Ast,
         parts: &mut Vec<Derived>,
+        context: &mut Declarator,
     ) -> Result<Option<Token>, Error> {
         let mut stars = 0;
         while self.eat(TokenKind::Star)? {
             stars += 1;
-        }
-        let name = if self.eat(TokenKind::LParen)? {
-            self.enter()?;
-            let name = self.declarator_parts(ast, parts)?;
-            self.expect(TokenKind::RParen, "')'")?;
-            self.depth -= 1;
-            if self.tok.kind == TokenKind::LParen {
-                return Err(Error::at(
-                    self.tok.start,
-                    "function pointers are not supported yet",
-                ));
+            while matches!(
+                self.tok.kind,
+                TokenKind::KwConst | TokenKind::KwVolatile | TokenKind::KwRestrict
+            ) {
+                self.bump()?;
             }
-            name
+        }
+
+        let name = if self.tok.kind == TokenKind::LParen {
+            let start = self.bump()?.start;
+            // In an abstract declarator `(int)` is a parameter list but
+            // `(*)` groups a pointer. A typedef name counts as a type here.
+            if matches!(context, Declarator::TypeName | Declarator::Parameter)
+                && (self.tok.kind == TokenKind::RParen || self.starts_type())
+            {
+                self.parameter_list(ast, parts, context, start)?;
+                None
+            } else {
+                self.enter()?;
+                let name = self.declarator_parts(ast, parts, context)?;
+                self.expect(TokenKind::RParen, "')'")?;
+                self.depth -= 1;
+                name
+            }
         } else if self.tok.kind == TokenKind::Ident {
             Some(self.bump()?)
         } else {
             None
         };
-        while self.eat(TokenKind::LBracket)? {
+
+        loop {
+            if self.tok.kind == TokenKind::LParen {
+                let start = self.bump()?.start;
+                self.parameter_list(ast, parts, context, start)?;
+                continue;
+            }
+            if !self.eat(TokenKind::LBracket)? {
+                break;
+            }
+            let mut minimum = false;
+            if parts.is_empty() && matches!(context, Declarator::Parameter) {
+                loop {
+                    match self.tok.kind {
+                        TokenKind::KwStatic if !minimum => minimum = true,
+                        TokenKind::KwConst | TokenKind::KwRestrict | TokenKind::KwVolatile => {}
+                        _ => break,
+                    }
+                    self.bump()?;
+                }
+            }
             let pos = self.tok.start;
-            let count = if self.tok.kind == TokenKind::RBracket {
+            let count = if !minimum && self.tok.kind == TokenKind::RBracket {
                 0
             } else {
                 let bound = self.assignment(ast)?;
                 match constants::integer(ast, bound.id) {
+                    Some(n) if n > u32::MAX as i128 => {
+                        return Err(Error::at(pos, "array is too large"));
+                    }
                     Some(n) if n > 0 => n as u32,
                     _ => {
                         return Err(Error::at(
@@ -372,35 +504,51 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn declaration(&mut self, ast: &mut Ast) -> Result<StmtId, Error> {
+        while matches!(
+            self.tok.kind,
+            TokenKind::KwConst | TokenKind::KwRestrict | TokenKind::KwVolatile
+        ) {
+            self.bump()?;
+        }
+        let typedef = self.eat(TokenKind::KwTypedef)?;
+        let external = !typedef && self.eat(TokenKind::KwExtern)?;
+        let persistent = !typedef && !external && self.eat(TokenKind::KwStatic)?;
         let base = self.specifier(ast)?;
-        if self.tag_only(base)? {
+        if !typedef && !external && !persistent && self.tag_only(base)? {
             return Ok(ast.add_stmt(Stmt::Empty));
         }
         let bottom = self.pending_stmts.len();
         loop {
-            let (token, mut ty) = self.named(ast, base)?;
-            if self.tok.kind == TokenKind::LParen {
-                return Err(Error::at(
-                    token.start,
-                    "function declarations inside a function are not supported yet",
-                ));
-            }
-            let init = self.eat(TokenKind::Assign)?;
-            let pos = self.tok.start;
-            let literal = self.array_init(&mut ty, init, pos)?;
-            let slot = self.new_slot(ty, token.start)?;
-            self.add_local(token, slot, ty)?;
-            if init {
-                let width = self.types[ty].width();
-                let value = if let Some(data) = literal {
-                    ast.add_expr(Expr::Global(data, width))
-                } else {
-                    let expr = self.assignment(ast)?;
-                    self.convert(ast, ty, expr, pos)?.id
-                };
-                let target = ast.add_expr(Expr::Local(slot, width));
-                let assign = ast.add_expr(Expr::Assign(target, value));
-                self.pending_stmts.push(ast.add_stmt(Stmt::Expr(assign)));
+            let (token, ty) = self.named(ast, base)?;
+            if typedef {
+                self.add_typedef(token, ty)?;
+            } else if matches!(self.types[ty].kind, Kind::Function(_)) {
+                if persistent {
+                    return Err(Error::at(
+                        token.start,
+                        "block-scope function cannot be static",
+                    ));
+                }
+                let name = self.text(token);
+                let first = self.scopes.last().expect("a block is open").locals_len;
+                if self.local_type_or_enum(name)
+                    || self.locals[first..].iter().any(|l| l.name == name)
+                {
+                    return Err(Error::at(token.start, format!("redefinition of '{name}'")));
+                }
+                self.declare_function(token, ty)?;
+            } else if external {
+                if self.tok.kind == TokenKind::Assign {
+                    return Err(Error::at(
+                        self.tok.start,
+                        "block-scope extern cannot have an initializer",
+                    ));
+                }
+                self.declare_extern(token, ty)?;
+                let (ty, data) = self.globals[self.text(token)];
+                self.add_static(token, data, ty)?;
+            } else {
+                self.object(ast, Some(token), ty, token.start, persistent)?;
             }
             if !self.eat(TokenKind::Comma)? {
                 break;
@@ -419,62 +567,9 @@ impl<'a> Parser<'a> {
         Ok(stmt)
     }
 
-    fn global(&mut self, ast: &mut Ast, token: Token, mut ty: Ty) -> Result<(), Error> {
-        let name = self.text(token);
-        let init = self.eat(TokenKind::Assign)?;
-        let pos = self.tok.start;
-        if let Some(data) = self.array_init(&mut ty, init, pos)? {
-            self.globals.insert(name, (ty, data));
-            return Ok(());
-        }
-        let layout = self.types[ty];
-        let size = layout.complete_size(token.start)?;
-        let offset = if init {
-            self.data.bytes.len() as u32
-        } else {
-            self.data.bss
-        };
-        let offset = offset.next_multiple_of(layout.align);
-        let end = offset
-            .checked_add(size)
-            .filter(|&n| n <= i32::MAX as u32)
-            .ok_or_else(|| Error::at(token.start, "static storage is too large"))?;
-        if !init {
-            self.data.bss = end;
-            self.globals.insert(name, (ty, DataRef::Zero(offset)));
-            return Ok(());
-        }
-        if matches!(layout.kind, Kind::Struct(_)) {
-            return Err(Error::at(
-                pos,
-                "global struct initializers are not supported yet",
-            ));
-        }
-        self.data.bytes.resize(end as usize, 0);
-        self.globals.insert(name, (ty, DataRef::Bytes(offset)));
-        let expr = self.assignment(ast)?;
-        let value = self.convert(ast, ty, expr, pos)?;
-        constants::initialize(ast, &mut self.data, offset, layout.width(), value.id, pos)
-    }
-
-    fn array_init(&mut self, ty: &mut Ty, init: bool, pos: u32) -> Result<Option<DataRef>, Error> {
-        let Kind::Array(element, count) = self.types[*ty].kind else {
-            return Ok(None);
-        };
-        if !init {
-            return Ok(None);
-        }
-        if element != Ty::CHAR || self.tok.kind != TokenKind::StringLiteral {
-            return Err(Error::at(
-                pos,
-                "only string initializers for char arrays are supported yet",
-            ));
-        }
-        let (data, len) = self.string(count)?;
-        if count == 0 {
-            *ty = self.types.array(element, len, pos)?;
-        }
-        Ok(Some(data))
+    fn global(&mut self, ast: &mut Ast, token: Token, ty: Ty) -> Result<(), Error> {
+        self.object(ast, Some(token), ty, token.start, true)?;
+        Ok(())
     }
 
     pub(super) fn string(&mut self, count: u32) -> Result<(DataRef, u32), Error> {

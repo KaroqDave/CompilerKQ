@@ -21,13 +21,47 @@ pub struct FuncId(pub u32);
 /// Where a variable lives: its offset from the frame pointer, in bytes.
 pub type Slot = i32;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Width {
+    Void,
+    Bool,
     Char,
+    UChar,
+    Short,
+    UShort,
     Int,
+    UInt,
+    Long,
+    ULong,
+    Float,
+    Double,
     Pointer,
+    Bits(BitField),
     /// Arrays and structs are represented by their address.
     Block(u32),
+}
+
+impl Width {
+    pub fn floating(self) -> bool {
+        matches!(self, Self::Float | Self::Double)
+    }
+
+    pub fn wide(self) -> bool {
+        matches!(
+            self,
+            Self::Long | Self::ULong | Self::Pointer | Self::Double
+        )
+    }
+}
+
+/// A slice of a naturally aligned storage unit at the member offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BitField {
+    pub boolean: bool,
+    pub bytes: u8,
+    pub shift: u8,
+    pub bits: u8,
+    pub signed: bool,
 }
 
 /// Offset in initialized storage or in the zero-filled region after it.
@@ -37,6 +71,7 @@ pub enum DataRef {
     Zero(u32),
     /// Symbol table index for an object declared with `extern`.
     External(u32),
+    Function(FuncId),
 }
 
 #[derive(Default)]
@@ -45,6 +80,8 @@ pub struct Data {
     pub bss: u32,
     /// Pointer initializers: byte offset, target object and byte addend.
     pub pointers: Vec<(u32, DataRef, i64)>,
+    /// Internal-linkage names in the combined function/object symbol order.
+    pub internal: std::collections::HashSet<usize>,
 }
 
 /// A run of expressions, such as the arguments of a call.
@@ -64,13 +101,17 @@ pub struct StmtList {
 #[derive(Clone, Copy, Debug)]
 pub enum Expr {
     Int(i32),
+    /// Raw bits of an integer or floating constant.
+    Number(u64, Width),
+    Function(FuncId),
     Local(Slot, Width),
     Global(DataRef, Width),
     Deref(ExprId, Width),
     Address(ExprId),
-    Narrow(ExprId),
-    Unary(UnaryOp, ExprId),
-    Binary(BinaryOp, ExprId, ExprId),
+    Cast(ExprId, Width, Width),
+    Unary(UnaryOp, ExprId, Width),
+    /// The width is the common operand type, not the result of a comparison.
+    Binary(BinaryOp, ExprId, ExprId, Width),
     /// `a && b`
     LogicalAnd(ExprId, ExprId),
     /// `a || b`
@@ -79,15 +120,20 @@ pub enum Expr {
     Conditional(ExprId, ExprId, ExprId),
     /// Targets are addressable expressions, evaluated exactly once.
     Assign(ExprId, ExprId),
-    AssignOp(BinaryOp, ExprId, ExprId),
+    AssignOp(BinaryOp, ExprId, ExprId, Width),
     /// The signed step is in bytes for a pointer.
     Increment {
         target: ExprId,
         delta: i32,
         postfix: bool,
     },
-    /// Result width and whether the ABI needs a vector-argument count.
-    Call(FuncId, ExprList, Width, bool),
+    /// Function designator, arguments, result width and variadic flag.
+    Call(ExprId, ExprList, Width, bool),
+    VaStart(ExprId),
+    VaArg(ExprId, Width),
+    VaCopy(ExprId, ExprId),
+    VaEnd(ExprId),
+    Sequence(StmtList, ExprId),
     /// `a, b`
     Comma(ExprId, ExprId),
 }
@@ -136,6 +182,7 @@ pub enum BinaryOp {
 #[derive(Clone, Copy, Debug)]
 pub enum Stmt {
     Empty,
+    Zero(Slot, u32),
     Expr(ExprId),
     Return(ExprId),
     Block(StmtList),
@@ -148,16 +195,34 @@ pub enum Stmt {
         step: Option<ExprId>,
         body: StmtId,
     },
+    Switch {
+        value: ExprId,
+        body: StmtId,
+        cases: Option<u32>,
+        default: Option<u32>,
+    },
+    Label(u32, StmtId),
+    Goto(u32),
     Break,
     Continue,
+}
+
+/// Cases can be interleaved with those of a nested switch. Each switch
+/// links only its own cases, independently of the shape of the body.
+pub struct Case {
+    pub value: u64,
+    pub label: u32,
+    pub next: Option<u32>,
 }
 
 #[derive(Default)]
 pub struct Ast {
     exprs: Vec<Expr>,
     stmts: Vec<Stmt>,
-    expr_lists: Vec<ExprId>,
+    expr_lists: Vec<(ExprId, Width)>,
     stmt_lists: Vec<StmtId>,
+    pub cases: Vec<Case>,
+    pub label_count: u32,
 }
 
 impl Ast {
@@ -167,6 +232,14 @@ impl Ast {
         self.stmts.clear();
         self.expr_lists.clear();
         self.stmt_lists.clear();
+        self.cases.clear();
+        self.label_count = 0;
+    }
+
+    pub fn new_label(&mut self) -> u32 {
+        let id = self.label_count;
+        self.label_count += 1;
+        id
     }
 
     pub fn add_expr(&mut self, expr: Expr) -> ExprId {
@@ -179,7 +252,7 @@ impl Ast {
         StmtId(self.stmts.len() as u32 - 1)
     }
 
-    pub fn add_expr_list(&mut self, items: &[ExprId]) -> ExprList {
+    pub fn add_expr_list(&mut self, items: &[(ExprId, Width)]) -> ExprList {
         let start = self.expr_lists.len() as u32;
         self.expr_lists.extend_from_slice(items);
         ExprList {
@@ -197,6 +270,10 @@ impl Ast {
         }
     }
 
+    pub fn exprs_mut(&mut self) -> &mut [Expr] {
+        &mut self.exprs
+    }
+
     pub fn expr(&self, id: ExprId) -> Expr {
         self.exprs[id.0 as usize]
     }
@@ -205,7 +282,7 @@ impl Ast {
         self.stmts[id.0 as usize]
     }
 
-    pub fn expr_list(&self, list: ExprList) -> &[ExprId] {
+    pub fn expr_list(&self, list: ExprList) -> &[(ExprId, Width)] {
         &self.expr_lists[list.start as usize..][..list.len as usize]
     }
 
@@ -227,6 +304,11 @@ pub struct Function {
     pub id: FuncId,
     pub is_main: bool,
     pub params: Vec<(Slot, Width)>,
+    pub result: Width,
+    /// Base of the SysV register-save area in a variadic function.
+    pub va_save: Option<Slot>,
+    /// Bytes occupied by named stack arguments.
+    pub stack_args: u32,
     /// Bytes of stack to reserve for variables: a multiple of 16.
     pub frame_size: u32,
     pub body: StmtList,

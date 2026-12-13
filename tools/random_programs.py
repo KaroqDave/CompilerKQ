@@ -54,6 +54,40 @@ class Generator:
         # declared again in an inner block, but not twice in the same one.
         self.declared = []
 
+    def scalar_function(self):
+        """Keep float intermediates exact and all wide overflow unsigned."""
+        rng = self.rng
+        shift = rng.randrange(1, 64)
+        bits = rng.randrange(2, 15)
+        index = rng.randrange(4)
+        scale = rng.choice([".5f", "1.25", "0x1.8p+0"])
+        return f"""
+#include <stdarg.h>
+typedef unsigned long long Word;
+union Choice {{ Word wide; double real; }};
+struct Parts {{ unsigned low : {bits}; signed high : 7; }};
+static Word scramble(Word x) {{ return (x << {shift}) ^ (x >> {64 - shift}); }}
+static int fold(int n, ...) {{
+    va_list ap;
+    va_start(ap, n);
+    Word word = va_arg(ap, Word);
+    double f = va_arg(ap, double);
+    va_end(ap);
+    union Choice u = {{ .wide = word }};
+    Word (*op)(Word) = scramble;
+    struct Parts b = {{ .low = (unsigned)op(u.wide), .high = {rng.randrange(-64, 64)} }};
+    int v[4] = {{ [{index}] = (int)(f * {scale}) }};
+    switch (n & 3) {{
+    case 0: b.low ^= n; break;
+    case 1: goto done;
+    default: b.low += v[{index}];
+    }}
+    b.high = -1;
+done:
+    return ((int)b.low + b.high + v[{index}]) & 1023;
+}}
+"""
+
     def fresh(self, prefix):
         self.counter += 1
         return f"{prefix}{self.counter}"
@@ -335,6 +369,7 @@ def program(seed, function_count=None):
         main += f"    h = (h * 31 + {name}({args}) % 1024 + 1024) % 65521;\n"
     if not timing:
         source += generator.data_function()
+        source += generator.scalar_function()
         seed_value = rng.randrange(1024)
         source += f"""
 #define VALUE {seed_value}
@@ -354,6 +389,7 @@ int JOIN(ad, just)(int n) {{
 #undef VALUE
 """
         main += "    h = (h * 31 + mix(h % 1024) + adjust(h % 1024) + 66545) % 65521;\n"
+        main += f"    h ^= fold(h, (Word)h + {rng.getrandbits(64)}ULL, (float)(h & 255));\n"
     return source + main + "    return h % 256 ^ h / 256;\n}\n"
 
 

@@ -1,4 +1,4 @@
-// expect-error: 4:12: error: function 'helper' used as a value; function pointers are not supported yet
+// expect-error: 4:12: error: incompatible types in conversion
 int helper(void) { return 1; }
 int main(void) {
     return helper;

@@ -191,16 +191,117 @@ int main(void) {
 ",
     )
     .unwrap();
+    check_objects(&dir, 42, b"42 42\n");
+}
+
+#[test]
+fn records_and_local_symbols_interoperate_with_gcc() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("record_abi");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("record.h"),
+        "\
+struct Row { char a; unsigned id:9; signed tag:11; unsigned :0; double value; };
+extern int (*read_row)(struct Row *);
+",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("library.c"),
+        "\
+#include \"record.h\"
+static int bias = 12;
+static int get(struct Row *r) {
+    return r->a + r->id + r->tag + (int)r->value + bias;
+}
+int (*read_row)(struct Row *) = get;
+",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("caller.c"),
+        "\
+#include \"record.h\"
+static int bias = 1;
+static int get(struct Row *r) { return r->a + bias; }
+int main(void) {
+    struct Row r = { .tag = -500, .id = 510, .value = 9.5, .a = 5 };
+    return get(&r) + read_row(&r);
+}
+",
+    )
+    .unwrap();
+    check_objects(&dir, 42, b"");
+}
+
+#[test]
+fn mixed_calls_and_va_lists_interoperate_with_gcc() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mixed_abi");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("library.c"),
+        "\
+#include <stdarg.h>
+double remaining(va_list args);
+double mix(float (*op)(double, int), float scale, unsigned long base,
+           int tag, double shift, ...) {
+    va_list args, copy;
+    va_start(args, shift);
+    double x = va_arg(args, double);
+    va_copy(copy, args);
+    int n = va_arg(args, int);
+    long big = va_arg(args, long);
+    double rest = remaining(copy);
+    va_end(copy);
+    va_end(args);
+    if (tag != 7 || base != 9000000000UL || big != -8000000000L) return -1;
+    return op(x, n) + scale + shift + rest;
+}
+",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("caller.c"),
+        "\
+#include <stdarg.h>
+#include <stdio.h>
+double mix(float (*op)(double, int), float scale, unsigned long base,
+           int tag, double shift, ...);
+float add(double x, int n) { return x + n; }
+double remaining(va_list args) {
+    if (va_arg(args, int) != 5 || va_arg(args, long) != -8000000000L) return -2;
+    double sum = 0;
+    for (int i = 1; i <= 7; ++i) {
+        int n = va_arg(args, int);
+        double x = va_arg(args, double);
+        if (n != -i || x != i) return -3;
+        sum += x;
+    }
+    return va_arg(args, int) == 123 ? sum : -4;
+}
+int main(void) {
+    double value = mix(add, 1.25f, 9000000000UL, 7, 3.5, 4.5f, 5, -8000000000L,
+                       -1, 1., -2, 2., -3, 3., -4, 4., -5, 5., -6, 6., -7, 7., 123);
+    printf(\"%.2f\\n\", value);
+    return value != 42.25;
+}
+",
+    )
+    .unwrap();
+    check_objects(&dir, 0, b"42.25\n");
+}
+
+fn check_objects(dir: &Path, code: i32, stdout: &[u8]) {
     for (a, b) in [(KQCC, "gcc"), ("gcc", KQCC), (KQCC, KQCC)] {
         for (compiler, file) in [(a, "library.c"), (b, "caller.c")] {
-            let result = run(Command::new(compiler).current_dir(&dir).args(["-c", file]));
+            let result = run(Command::new(compiler).current_dir(dir).args(["-c", file]));
             assert!(
                 result.status.success(),
                 "{compiler} {file}: {}",
                 text(&result.stderr)
             );
         }
-        let result = run(Command::new("gcc").current_dir(&dir).args([
+        let result = run(Command::new("gcc").current_dir(dir).args([
             "-no-pie",
             "library.o",
             "caller.o",
@@ -209,8 +310,8 @@ int main(void) {
         ]));
         assert!(result.status.success(), "{}", text(&result.stderr));
         let result = run_program(&dir.join("linked"));
-        assert_eq!(result.status.code(), Some(42));
-        assert_eq!(result.stdout, b"42 42\n");
+        assert_eq!(result.status.code(), Some(code));
+        assert_eq!(result.stdout, stdout);
     }
 }
 

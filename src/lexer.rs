@@ -8,8 +8,8 @@ use crate::diag::Error;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TokenKind {
     Ident,
-    /// An integer constant, not yet converted to a value.
-    Int,
+    /// A preprocessing number, not yet converted to a value.
+    Number,
     StringLiteral,
     CharLiteral,
 
@@ -26,6 +26,32 @@ pub enum TokenKind {
     KwStruct,
     KwVoid,
     KwWhile,
+    KwSigned,
+    KwUnsigned,
+    KwLong,
+    KwShort,
+    KwDouble,
+    KwFloat,
+    KwBool,
+    KwUnion,
+    KwEnum,
+    KwTypedef,
+    KwConst,
+    KwVolatile,
+    KwRestrict,
+    KwInline,
+    KwStatic,
+    KwSizeof,
+    KwAlignof,
+    KwSwitch,
+    KwCase,
+    KwDefault,
+    KwGoto,
+    KwStaticAssert,
+    KwVaList,
+    KwGeneric,
+    KwAuto,
+    KwRegister,
     /// A C keyword that the parser has no use for yet.
     KwOther,
 
@@ -88,6 +114,7 @@ pub struct Token {
     pub len: u32,
 }
 
+#[derive(Clone)]
 pub struct Lexer<'a> {
     src: &'a [u8],
     pos: usize,
@@ -109,10 +136,8 @@ impl<'a> Lexer<'a> {
 
         let kind = match c {
             b'"' | b'\'' => self.literal(c)?,
-            b'0'..=b'9' => {
-                self.skip_word();
-                TokenKind::Int
-            }
+            b'0'..=b'9' => self.number(),
+            b'.' if self.src.get(start + 1).is_some_and(u8::is_ascii_digit) => self.number(),
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                 self.skip_word();
                 keyword(&self.src[start..self.pos]).unwrap_or(TokenKind::Ident)
@@ -227,6 +252,21 @@ impl<'a> Lexer<'a> {
             "unterminated character constant"
         };
         Err(Error::at(start as u32, msg))
+    }
+
+    fn number(&mut self) -> TokenKind {
+        self.pos += 1;
+        while let Some(&c) = self.src.get(self.pos) {
+            if !(c.is_ascii_alphanumeric()
+                || matches!(c, b'_' | b'.')
+                || matches!(c, b'+' | b'-')
+                    && matches!(self.src[self.pos - 1], b'e' | b'E' | b'p' | b'P'))
+            {
+                break;
+            }
+            self.pos += 1;
+        }
+        TokenKind::Number
     }
 
     /// Advances over letters, digits and underscores.
@@ -366,13 +406,34 @@ fn keyword(word: &[u8]) -> Option<TokenKind> {
         b"struct" => KwStruct,
         b"void" => KwVoid,
         b"while" => KwWhile,
-        // The rest of the C11 keywords. They are tokens of their own so that
-        // `long n;` is reported as unsupported, not as an unknown name.
-        b"auto" | b"case" | b"const" | b"default" | b"double" | b"enum" | b"float" | b"goto"
-        | b"inline" | b"long" | b"register" | b"restrict" | b"short" | b"signed" | b"sizeof"
-        | b"static" | b"switch" | b"typedef" | b"union" | b"unsigned" | b"volatile"
-        | b"_Alignas" | b"_Alignof" | b"_Atomic" | b"_Bool" | b"_Complex" | b"_Generic"
-        | b"_Imaginary" | b"_Noreturn" | b"_Static_assert" | b"_Thread_local" => KwOther,
+        b"auto" => KwAuto,
+        b"register" => KwRegister,
+        b"case" => KwCase,
+        b"const" => KwConst,
+        b"default" => KwDefault,
+        b"double" => KwDouble,
+        b"enum" => KwEnum,
+        b"float" => KwFloat,
+        b"goto" => KwGoto,
+        b"inline" => KwInline,
+        b"long" => KwLong,
+        b"restrict" => KwRestrict,
+        b"short" => KwShort,
+        b"signed" => KwSigned,
+        b"sizeof" => KwSizeof,
+        b"static" => KwStatic,
+        b"switch" => KwSwitch,
+        b"typedef" => KwTypedef,
+        b"union" => KwUnion,
+        b"unsigned" => KwUnsigned,
+        b"volatile" => KwVolatile,
+        b"_Alignof" => KwAlignof,
+        b"_Bool" => KwBool,
+        b"_Generic" => KwGeneric,
+        b"_Static_assert" => KwStaticAssert,
+        b"__builtin_va_list" => KwVaList,
+        b"_Alignas" | b"_Atomic" | b"_Complex" | b"_Imaginary" | b"_Noreturn"
+        | b"_Thread_local" => KwOther,
         _ => return None,
     })
 }

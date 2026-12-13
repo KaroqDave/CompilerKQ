@@ -61,8 +61,10 @@ pub fn relocatable(
         .map(|&(_, target)| target)
         .chain(data.pointers.iter().map(|&(_, target, _)| target))
     {
-        if let DataRef::External(i) = target {
-            indices[names.len() + i as usize] = 1;
+        match target {
+            DataRef::External(i) => indices[names.len() + i as usize] = 1,
+            DataRef::Function(id) => indices[id.0 as usize] = 1,
+            _ => {}
         }
     }
     let funcs = names.iter().enumerate().map(|(i, &name)| {
@@ -78,16 +80,27 @@ pub fn relocatable(
             DataRef::Bytes(at) => (DATA, at, size),
             DataRef::Zero(at) => (BSS, at, size),
             DataRef::External(_) => (UNDEF, 0, 0),
+            DataRef::Function(_) => unreachable!("object symbol"),
         };
         (name, STT_OBJECT, section, value as usize, size as usize)
     });
     let symbols = funcs.chain(objects);
+    // ELF requires every STB_LOCAL symbol to precede every STB_GLOBAL.
     let mut count = FIRST_GLOBAL;
+    let mut first_global = count;
     let mut string_size = 1usize;
-    for (index, (name, _, section, _, _)) in indices.iter_mut().zip(symbols.clone()) {
-        if section != UNDEF || *index != 0 {
-            *index = count;
+    let order = [true, false].into_iter().flat_map(|local| {
+        let internal = &data.internal;
+        symbols
+            .clone()
+            .enumerate()
+            .filter(move |(i, _)| internal.contains(i) == local)
+    });
+    for (i, (name, _, section, _, _)) in order.clone() {
+        if section != UNDEF || indices[i] != 0 {
+            indices[i] = count;
             count += 1;
+            first_global += u32::from(data.internal.contains(&i));
             string_size += name.len() + 1;
         }
     }
@@ -124,7 +137,7 @@ pub fn relocatable(
         Section::relocations(".rela.data", DATA, data.pointers.len()),
         Section {
             link: STRTAB,
-            info: FIRST_GLOBAL,
+            info: first_global,
             entry_size: SYM_SIZE,
             ..Section::new(".symtab", SHT_SYMTAB, 0, 8, count as usize * SYM_SIZE)
         },
@@ -151,6 +164,7 @@ pub fn relocatable(
         DataRef::Zero(at) => (u32::from(BSS), i64::from(at)),
         // A use before a later definition still refers to the same symbol.
         DataRef::External(i) => (indices[names.len() + i as usize], 0),
+        DataRef::Function(id) => (indices[id.0 as usize], 0),
     };
     for &(at, target) in addresses {
         let (symbol, offset) = address(target);
@@ -169,17 +183,20 @@ pub fn relocatable(
     for section in [TEXT, DATA, BSS] {
         symbol(&mut out, 0, STT_SECTION, section, 0, 0);
     }
-    let exported = symbols
-        .zip(indices.iter().copied())
-        .filter(|&(_, index)| index != 0);
+    let exported = order.filter(|&(i, _)| indices[i] != 0);
     let mut name_at = 1;
-    for ((name, kind, section, value, size), _) in exported.clone() {
-        symbol(&mut out, name_at, STB_GLOBAL | kind, section, value, size);
+    for (i, (name, kind, section, value, size)) in exported.clone() {
+        let binding = if indices[i] < first_global {
+            0
+        } else {
+            STB_GLOBAL
+        };
+        symbol(&mut out, name_at, binding | kind, section, value, size);
         name_at += name.len() as u32 + 1;
     }
     debug_assert_eq!(out.len(), sections[STRTAB as usize].offset);
     out.push(0);
-    for ((name, ..), _) in exported {
+    for (_, (name, ..)) in exported {
         out.extend_from_slice(name.as_bytes());
         out.push(0);
     }

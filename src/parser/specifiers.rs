@@ -1,0 +1,394 @@
+//! Declaration specifiers, scoped type names, and SysV record layout.
+
+use super::*;
+use crate::ast::BitField;
+
+impl<'a> Parser<'a> {
+    fn visible(&self, name: &str, depth: usize) -> bool {
+        let first = self
+            .scopes
+            .get(depth)
+            .map_or(self.locals.len(), |s| s.locals_len);
+        !self.locals[first..].iter().any(|l| l.name == name)
+    }
+
+    pub(super) fn alias(&self, name: &str) -> Option<Ty> {
+        let &(_, ty, depth) = self.aliases.iter().rev().find(|e| e.0 == name)?;
+        (self.visible(name, depth)
+            && !self
+                .enumerators
+                .iter()
+                .rev()
+                .take_while(|e| e.2 > depth)
+                .any(|e| e.0 == name))
+        .then_some(ty)
+    }
+
+    pub(super) fn enumerator(&self, name: &str) -> Option<i32> {
+        let &(_, n, depth) = self.enumerators.iter().rev().find(|e| e.0 == name)?;
+        (self.visible(name, depth)
+            && !self
+                .aliases
+                .iter()
+                .rev()
+                .take_while(|e| e.2 > depth)
+                .any(|e| e.0 == name))
+        .then_some(n)
+    }
+
+    pub(super) fn local_type_or_enum(&self, name: &str) -> bool {
+        let depth = self.scopes.len();
+        self.aliases
+            .iter()
+            .rev()
+            .take_while(|e| e.2 == depth)
+            .any(|e| e.0 == name)
+            || self
+                .enumerators
+                .iter()
+                .rev()
+                .take_while(|e| e.2 == depth)
+                .any(|e| e.0 == name)
+    }
+
+    fn check_name(&self, token: Token) -> Result<(), Error> {
+        let name = self.text(token);
+        let used = match self.scopes.last() {
+            Some(s) => self.locals[s.locals_len..].iter().any(|l| l.name == name),
+            None => self.globals.contains_key(name) || self.func_ids.contains_key(name),
+        };
+        if used || self.local_type_or_enum(name) {
+            return Err(Error::at(token.start, format!("redefinition of '{name}'")));
+        }
+        Ok(())
+    }
+
+    pub(super) fn add_typedef(&mut self, token: Token, ty: Ty) -> Result<(), Error> {
+        let name = self.text(token);
+        if self.local_type_or_enum(name) && self.alias(name) == Some(ty) {
+            return Ok(());
+        }
+        self.check_name(token)?;
+        self.aliases.push((name, ty, self.scopes.len()));
+        Ok(())
+    }
+
+    pub(super) fn is_type_token(&self, t: Token) -> bool {
+        use TokenKind::*;
+        matches!(
+            t.kind,
+            KwInt
+                | KwChar
+                | KwVoid
+                | KwBool
+                | KwSigned
+                | KwUnsigned
+                | KwShort
+                | KwLong
+                | KwFloat
+                | KwDouble
+                | KwStruct
+                | KwUnion
+                | KwEnum
+                | KwConst
+                | KwRestrict
+                | KwVolatile
+                | KwVaList
+        ) || t.kind == Ident && self.alias(self.text(t)).is_some()
+    }
+
+    pub(super) fn starts_type(&self) -> bool {
+        self.is_type_token(self.tok)
+            || matches!(
+                self.tok.kind,
+                TokenKind::KwTypedef
+                    | TokenKind::KwStatic
+                    | TokenKind::KwExtern
+                    | TokenKind::KwInline
+            )
+    }
+
+    pub(super) fn tag_only(&mut self, ty: Ty) -> Result<bool, Error> {
+        Ok(
+            (matches!(self.types[ty].kind, Kind::Struct(_)) || self.enum_specifier)
+                && self.eat(TokenKind::Semi)?,
+        )
+    }
+
+    pub(super) fn specifier(&mut self, ast: &mut Ast) -> Result<Ty, Error> {
+        use TokenKind::*;
+        let pos = self.tok.start;
+        let mut sign = None;
+        let mut short = false;
+        let mut longs = 0;
+        let mut base = None;
+        let mut named = false;
+        let mut enumeration = false;
+        loop {
+            match self.tok.kind {
+                KwConst | KwVolatile | KwRestrict => (),
+                KwSigned | KwUnsigned if sign.is_none() => sign = Some(self.tok.kind == KwUnsigned),
+                KwShort if !short && longs == 0 => short = true,
+                KwLong if !short && longs < 2 => longs += 1,
+                KwChar | KwInt | KwBool | KwDouble | KwFloat | KwVoid | KwVaList
+                    if base.is_none() =>
+                {
+                    base = Some(match self.tok.kind {
+                        KwChar => Ty::CHAR,
+                        KwInt => Ty::INT,
+                        KwBool => Ty::BOOL,
+                        KwFloat => Ty::FLOAT,
+                        KwDouble => Ty::DOUBLE,
+                        KwVoid => Ty::VOID,
+                        _ => Ty::VA_LIST,
+                    });
+                }
+                KwStruct | KwUnion | KwEnum if base.is_none() => {
+                    enumeration = self.tok.kind == KwEnum;
+                    self.enter()?;
+                    base = Some(if enumeration {
+                        self.parse_enum(ast)?
+                    } else {
+                        self.record(ast)?
+                    });
+                    self.depth -= 1;
+                    named = true;
+                    continue;
+                }
+                Ident if base.is_none() && sign.is_none() && !short && longs == 0 => {
+                    let Some(ty) = self.alias(self.text(self.tok)) else {
+                        break;
+                    };
+                    base = Some(ty);
+                    named = true;
+                }
+                _ => break,
+            }
+            self.bump()?;
+        }
+        self.enum_specifier = enumeration;
+        if sign.is_none() && !short && longs == 0 {
+            return base.ok_or_else(|| self.unexpected("a type"));
+        }
+        let unsigned = sign == Some(true);
+        match base.unwrap_or(Ty::INT) {
+            Ty::INT if !named => Ok(match (short, longs, unsigned) {
+                (true, _, true) => Ty::USHORT,
+                (true, _, false) => Ty::SHORT,
+                (_, 0, true) => Ty::UINT,
+                (_, 0, false) => Ty::INT,
+                (_, 1, true) => Ty::ULONG,
+                (_, 1, false) => Ty::LONG,
+                (_, _, true) => Ty::ULLONG,
+                (_, _, false) => Ty::LLONG,
+            }),
+            Ty::CHAR if !short && longs == 0 && !named => {
+                Ok(if unsigned { Ty::UCHAR } else { Ty::SCHAR })
+            }
+            Ty::DOUBLE if longs == 1 => Err(Error::at(pos, "long double is not supported yet")),
+            _ => Err(Error::at(pos, "invalid combination of type specifiers")),
+        }
+    }
+
+    fn parse_enum(&mut self, ast: &mut Ast) -> Result<Ty, Error> {
+        use TokenKind::*;
+        self.bump()?;
+        let tag = if self.tok.kind == Ident {
+            Some(self.bump()?)
+        } else {
+            None
+        };
+        let definition = self.eat(LBrace)?;
+        if let Some(t) = tag {
+            let name = self.text(t);
+            let start = if definition {
+                self.scopes.last().map_or(0, |s| s.tags_len)
+            } else {
+                0
+            };
+            if let Some(&(_, ty)) = self.tags[start..].iter().rev().find(|e| e.0 == name) {
+                if definition || ty != Ty::INT {
+                    return Err(Error::at(t.start, "conflicting enum tag"));
+                }
+                return Ok(ty);
+            }
+            if !definition {
+                return Err(Error::at(t.start, "unknown enum tag"));
+            }
+            self.tags.push((name, Ty::INT));
+        } else if !definition {
+            return Err(self.unexpected("an enum name or '{'"));
+        }
+        let mut next = Some(0i32);
+        loop {
+            let token = self.expect(Ident, "an enumerator")?;
+            self.check_name(token)?;
+            let n = if self.eat(Assign)? {
+                let value = self.assignment(ast)?;
+                constants::integer(ast, value.id).and_then(|n| i32::try_from(n).ok())
+            } else {
+                next
+            }
+            .ok_or_else(|| Error::at(token.start, "enumerator must be an int constant"))?;
+            self.enumerators
+                .push((self.text(token), n, self.scopes.len()));
+            next = n.checked_add(1);
+            if !self.eat(Comma)? || self.tok.kind == RBrace {
+                break;
+            }
+        }
+        self.expect(RBrace, "'}'")?;
+        Ok(Ty::INT)
+    }
+
+    pub(super) fn static_assert(&mut self, ast: &mut Ast) -> Result<(), Error> {
+        use TokenKind::*;
+        let pos = self.bump()?.start;
+        self.expect(LParen, "'('")?;
+        let test = self.assignment(ast)?;
+        let value = constants::integer(ast, test.id)
+            .ok_or_else(|| Error::at(pos, "expected an integer constant expression"))?;
+        self.expect(Comma, "','")?;
+        let msg = self.expect(StringLiteral, "a message string")?;
+        while self.eat(StringLiteral)? {}
+        self.expect(RParen, "')'")?;
+        self.expect(Semi, "';'")?;
+        if value == 0 {
+            return Err(Error::at(
+                pos,
+                format!("static assertion failed: {}", self.text(msg)),
+            ));
+        }
+        Ok(())
+    }
+
+    fn record(&mut self, ast: &mut Ast) -> Result<Ty, Error> {
+        use TokenKind::*;
+        let token = self.bump()?;
+        let union = token.kind == KwUnion;
+        let pos = token.start;
+        let ty = if self.tok.kind == Ident {
+            let tag = self.bump()?;
+            let name = self.text(tag);
+            let start = if matches!(self.tok.kind, LBrace | Semi) {
+                self.scopes.last().map_or(0, |s| s.tags_len)
+            } else {
+                0
+            };
+            if let Some(&(_, ty)) = self.tags[start..].iter().rev().find(|e| e.0 == name) {
+                if !matches!(self.types[ty].kind, Kind::Struct(_))
+                    || self.types.is_union(ty) != union
+                {
+                    return Err(Error::at(tag.start, "tag declared with a different kind"));
+                }
+                ty
+            } else {
+                let ty = self.types.new_struct(union);
+                self.tags.push((name, ty));
+                ty
+            }
+        } else {
+            if self.tok.kind != LBrace {
+                return Err(self.unexpected("a struct name or '{'"));
+            }
+            self.types.new_struct(union)
+        };
+        if !self.eat(LBrace)? {
+            return Ok(ty);
+        }
+        if self.types[ty].size != 0 || self.defining.contains(&ty) {
+            return Err(Error::at(pos, "redefinition of struct"));
+        }
+        self.defining.push(ty);
+        let mut fields: Vec<Field<'a>> = Vec::new();
+        let mut end = 0u64;
+        let mut align = 1;
+        while !self.eat(RBrace)? {
+            if self.tok.kind == KwStaticAssert {
+                self.static_assert(ast)?;
+                continue;
+            }
+            let base = self.specifier(ast)?;
+            loop {
+                let start = self.tok.start;
+                let (member, field_ty) = self.declarator(ast, base)?;
+                let layout = self.types[field_ty];
+                let size = layout.complete_size(start)?;
+                let unit = u64::from(size) * 8;
+                let mut at = if union { 0 } else { end };
+                let mut bits = None;
+                let offset;
+                if self.eat(Colon)? {
+                    let value = self.assignment(ast)?;
+                    let n = constants::integer(ast, value.id)
+                        .and_then(|n| u8::try_from(n).ok())
+                        .filter(|&n| {
+                            field_ty.integer()
+                                && u64::from(n) <= unit
+                                && (field_ty != Ty::BOOL || n <= 1)
+                        })
+                        .ok_or_else(|| Error::at(start, "invalid bit-field width"))?;
+                    if n == 0 && member.is_some() {
+                        return Err(Error::at(start, "named bit-field has zero width"));
+                    }
+                    // A field may share an allocation unit with preceding
+                    // members, but cannot straddle its natural boundary.
+                    if n == 0 || at % unit + u64::from(n) > unit {
+                        at = at.next_multiple_of(unit);
+                    }
+                    offset = at / unit * u64::from(size);
+                    bits = Some(BitField {
+                        boolean: field_ty == Ty::BOOL,
+                        bytes: size as u8,
+                        shift: (at % unit) as u8,
+                        bits: n,
+                        signed: !field_ty.unsigned(),
+                    });
+                    at += u64::from(n);
+                } else {
+                    if member.is_none() {
+                        return Err(self.unexpected("a variable name"));
+                    }
+                    at = at.next_multiple_of(u64::from(layout.align) * 8);
+                    offset = at / 8;
+                    at += unit;
+                }
+                end = end.max(at);
+                if let Some(member) = member {
+                    align = align.max(layout.align);
+                    let name = self.text(member);
+                    if fields.iter().any(|f| f.name == name) {
+                        return Err(Error::at(
+                            member.start,
+                            format!("duplicate member '{name}'"),
+                        ));
+                    }
+                    fields.push(Field {
+                        name,
+                        ty: field_ty,
+                        offset: offset as u32,
+                        bits,
+                    });
+                }
+                if end.div_ceil(8).next_multiple_of(u64::from(align)) > i32::MAX as u64 {
+                    return Err(Error::at(start, "struct is too large"));
+                }
+                if !self.eat(Comma)? {
+                    break;
+                }
+            }
+            self.expect(Semi, "';'")?;
+        }
+        if fields.is_empty() {
+            return Err(Error::at(pos, "a struct must have at least one member"));
+        }
+        self.defining.pop();
+        self.types.define_struct(
+            ty,
+            fields,
+            (end.div_ceil(8) as u32).next_multiple_of(align),
+            align,
+        );
+        Ok(ty)
+    }
+}

@@ -1,0 +1,560 @@
+//! A brace pair sets the object that designators start from. A flat list of
+//! stores serves both static data and automatic objects, whose initializers
+//! may contain arbitrary expressions.
+
+use super::*;
+
+#[derive(Clone, Copy)]
+struct Object {
+    ty: Ty,
+    offset: u32,
+    width: Width,
+}
+
+struct Store {
+    target: Object,
+    value: Option<ExprId>, // None clears a previously initialized aggregate.
+    pos: u32,
+}
+
+#[derive(Default)]
+struct Initializer {
+    // Each entry identifies the child selected within its parent. After
+    // [1].a[2], the next initializer belongs to [1].a[3] if there is one.
+    path: Vec<(Object, u32)>,
+    unions: HashMap<(Ty, u32), u32>,
+    stores: Vec<Store>,
+    bound: u32,
+    height: u32,
+    end: u32,
+}
+
+impl Initializer {
+    fn clear(&mut self, target: Object, pos: u32) {
+        if target.offset < self.end {
+            self.stores.push(Store {
+                target,
+                value: None,
+                pos,
+            });
+        }
+    }
+}
+
+impl Parser<'_> {
+    pub(super) fn compound_literal(
+        &mut self,
+        ast: &mut Ast,
+        ty: Ty,
+        pos: u32,
+    ) -> Result<ParsedExpr, Error> {
+        let bottom = self.pending_stmts.len();
+        let (object, ty, height) = self.object(ast, None, ty, pos, self.scopes.is_empty())?;
+        if matches!(object, Expr::Global(..)) {
+            return self.node(ast, object, ty, 0);
+        }
+        // Initialize on each evaluation of the literal, not at the start of
+        // the enclosing statement. The result is the object itself.
+        let list = ast.add_stmt_list(&self.pending_stmts[bottom..]);
+        self.pending_stmts.truncate(bottom);
+        let local = ast.add_expr(object);
+        let mut literal = self.node(ast, Expr::Sequence(list, local), ty, height + 2)?;
+        literal.place = true;
+        Ok(literal)
+    }
+
+    pub(super) fn object(
+        &mut self,
+        ast: &mut Ast,
+        name: Option<Token>,
+        mut ty: Ty,
+        pos: u32,
+        persistent: bool,
+    ) -> Result<(Expr, Ty, u32), Error> {
+        let init = name.is_none() || self.eat(TokenKind::Assign)?;
+        if init && self.tok.kind == TokenKind::StringLiteral && self.char_array(ty) {
+            // A standalone string can be the static object itself.
+            let Kind::Array(element, count) = self.types[ty].kind else {
+                unreachable!()
+            };
+            let (data, size) = self.string(count)?;
+            if count == 0 {
+                ty = self.types.array(element, size, pos)?;
+            }
+            let width = Width::Block(size);
+            let object = if persistent {
+                Expr::Global(data, width)
+            } else {
+                let slot = self.new_slot(ty, pos)?;
+                let source = ast.add_expr(Expr::Global(data, width));
+                self.local_store(ast, slot, width, source);
+                Expr::Local(slot, width)
+            };
+            self.bind_object(name, ty, object)?;
+            return Ok((object, ty, 0));
+        }
+
+        let inferred = init && matches!(self.types[ty].kind, Kind::Array(_, 0));
+        let mut object = if inferred {
+            // The name is already in scope, even when the initializer will
+            // determine the size. Neither sentinel is a legal object address.
+            if persistent {
+                Expr::Global(DataRef::Bytes(u32::MAX), Width::Block(0))
+            } else {
+                Expr::Local(Slot::MIN, Width::Block(0))
+            }
+        } else {
+            self.allocate_object(ty, pos, persistent, init)?
+        };
+        let local = self.locals.len();
+        self.bind_object(name, ty, object)?;
+        if !init {
+            return Ok((object, ty, 0));
+        }
+
+        let root = Object {
+            ty,
+            offset: 0,
+            width: self.types[ty].width(),
+        };
+        let first_expr = ast.exprs_mut().len();
+        let first_pointer = self.data.pointers.len();
+        let first_byte = self.data.bytes.len();
+        let mut list = Initializer::default();
+        // The common scalar declaration needs no temporary vector allocation.
+        let single = if self.tok.kind == TokenKind::LBrace {
+            self.braces(ast, &mut list, root)?;
+            None
+        } else {
+            Some(self.initializer_value(ast, &mut list, root, false, None)?)
+        };
+        if inferred {
+            let Kind::Array(element, _) = self.types[ty].kind else {
+                unreachable!()
+            };
+            ty = self.types.array(element, list.bound, pos)?;
+            object = self.allocate_object(ty, pos, persistent, true)?;
+            if let Some(token) = name {
+                if self.scopes.is_empty() {
+                    self.bind_object(Some(token), ty, object)?;
+                } else {
+                    let binding = &mut self.locals[local];
+                    binding.ty = ty;
+                    match object {
+                        Expr::Local(slot, _) => binding.slot = slot,
+                        Expr::Global(data, _) => binding.data = Some(data),
+                        _ => unreachable!(),
+                    }
+                }
+                for expr in &mut ast.exprs_mut()[first_expr..] {
+                    if matches!(
+                        expr,
+                        Expr::Local(Slot::MIN, _) | Expr::Global(DataRef::Bytes(u32::MAX), _)
+                    ) {
+                        *expr = object;
+                    }
+                }
+                if let Expr::Global(data, _) = object {
+                    for (_, target, _) in &mut self.data.pointers[first_pointer..] {
+                        if *target == DataRef::Bytes(u32::MAX) {
+                            *target = data;
+                        }
+                    }
+                }
+            }
+        }
+        let stores = if single.is_some() {
+            single.as_slice()
+        } else {
+            &list.stores
+        };
+        match object {
+            Expr::Local(slot, _) => {
+                let size = self.types[ty].size;
+                let full_copy = stores.len() == 1 && stores[0].target.width == Width::Block(size);
+                if stores.is_empty() || (matches!(root.width, Width::Block(_)) && !full_copy) {
+                    self.pending_stmts
+                        .push(ast.add_stmt(Stmt::Zero(slot, size)));
+                }
+                for store in stores {
+                    let target = store.target;
+                    let dest = slot + target.offset as Slot;
+                    if let Some(value) = store.value {
+                        self.local_store(ast, dest, target.width, value);
+                    } else {
+                        self.pending_stmts
+                            .push(ast.add_stmt(Stmt::Zero(dest, self.types[target.ty].size)));
+                    }
+                }
+            }
+            Expr::Global(DataRef::Bytes(offset), _) => {
+                self.static_stores(ast, offset, first_byte, first_pointer, stores)?
+            }
+            _ => unreachable!(),
+        }
+        Ok((object, ty, list.height))
+    }
+
+    fn allocate_object(
+        &mut self,
+        ty: Ty,
+        pos: u32,
+        persistent: bool,
+        initialized: bool,
+    ) -> Result<Expr, Error> {
+        let layout = self.types[ty];
+        if !persistent {
+            return Ok(Expr::Local(self.new_slot(ty, pos)?, layout.width()));
+        }
+        let size = layout.complete_size(pos)?;
+        let start = if initialized {
+            self.data.bytes.len() as u32
+        } else {
+            self.data.bss
+        };
+        let offset = start.next_multiple_of(layout.align);
+        let end = offset
+            .checked_add(size)
+            .filter(|&n| n <= i32::MAX as u32)
+            .ok_or_else(|| Error::at(pos, "static storage is too large"))?;
+        let data = if initialized {
+            // One sparse designator must not turn a tiny input into gigabytes
+            // of initialized storage in the compiler and in the output file.
+            if size > 64 << 20 {
+                return Err(Error::at(pos, "initialized object exceeds 64 MiB"));
+            }
+            self.data.bytes.resize(end as usize, 0);
+            DataRef::Bytes(offset)
+        } else {
+            self.data.bss = end;
+            DataRef::Zero(offset)
+        };
+        Ok(Expr::Global(data, layout.width()))
+    }
+
+    fn bind_object(&mut self, name: Option<Token>, ty: Ty, object: Expr) -> Result<(), Error> {
+        let Some(token) = name else { return Ok(()) };
+        match object {
+            Expr::Local(slot, _) => self.add_local(token, slot, ty),
+            Expr::Global(data, _) if self.scopes.is_empty() => {
+                self.globals.insert(self.text(token), (ty, data));
+                Ok(())
+            }
+            Expr::Global(data, _) => self.add_static(token, data, ty),
+            _ => unreachable!(),
+        }
+    }
+
+    fn local_store(&mut self, ast: &mut Ast, dest: Slot, width: Width, value: ExprId) {
+        let target = ast.add_expr(Expr::Local(dest, width));
+        let assign = ast.add_expr(Expr::Assign(target, value));
+        self.pending_stmts.push(ast.add_stmt(Stmt::Expr(assign)));
+    }
+
+    fn static_stores(
+        &mut self,
+        ast: &Ast,
+        base: u32,
+        first_byte: usize,
+        literal_pointers: usize,
+        stores: &[Store],
+    ) -> Result<(), Error> {
+        let first_pointer = self.data.pointers.len();
+        let mut end = base;
+        for store in stores {
+            let target = store.target;
+            let offset = base + target.offset;
+            let size = match target.width {
+                Width::Block(n) => n,
+                _ => self.types[target.ty].size,
+            };
+            if offset < end && !matches!(target.width, Width::Bits(_)) {
+                // A later designator can replace a pointer with zero, a new
+                // address, or a different union member. Drop stale fixups.
+                let mut i = first_pointer;
+                while i < self.data.pointers.len() {
+                    if (offset..offset + size).contains(&self.data.pointers[i].0) {
+                        self.data.pointers.swap_remove(i);
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            end = end.max(offset + size);
+            let Some(value) = store.value else {
+                self.data.bytes[offset as usize..(offset + size) as usize].fill(0);
+                continue;
+            };
+            if let Width::Block(_) = target.width {
+                // String and compound literals are fresh static objects. An
+                // ordinary global variable is not a constant initializer.
+                let Expr::Global(DataRef::Bytes(src), _) = ast.expr(value) else {
+                    return Err(Error::at(
+                        store.pos,
+                        "global initializer must be a constant",
+                    ));
+                };
+                if (src as usize) < first_byte {
+                    return Err(Error::at(
+                        store.pos,
+                        "global initializer must be a constant",
+                    ));
+                }
+                self.data
+                    .bytes
+                    .copy_within(src as usize..(src + size) as usize, offset as usize);
+                for i in literal_pointers..first_pointer {
+                    let (at, data, addend) = self.data.pointers[i];
+                    if (src..src + size).contains(&at) {
+                        self.data.pointers.push((offset + (at - src), data, addend));
+                    }
+                }
+            } else {
+                constants::initialize(ast, &mut self.data, offset, target.width, value, store.pos)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn char_array(&self, ty: Ty) -> bool {
+        matches!(
+            self.types[ty].kind,
+            Kind::Array(Ty::CHAR | Ty::SCHAR | Ty::UCHAR, _)
+        )
+    }
+
+    fn braces(&mut self, ast: &mut Ast, list: &mut Initializer, root: Object) -> Result<(), Error> {
+        self.enter()?;
+        let pos = self.bump()?.start;
+        let base = list.path.len();
+        let aggregate = matches!(root.width, Width::Block(_));
+        if aggregate {
+            list.clear(root, pos);
+        } else if self.tok.kind == TokenKind::RBrace && root.offset < list.end {
+            // An empty initializer can override an earlier designation too.
+            if matches!(root.width, Width::Bits(_)) {
+                list.stores.push(Store {
+                    target: root,
+                    value: Some(ast.add_expr(Expr::Int(0))),
+                    pos,
+                });
+            } else {
+                list.clear(root, pos);
+            }
+        }
+        let mut first = true;
+        while !self.eat(TokenKind::RBrace)? {
+            let pos = self.tok.start;
+            let designated = matches!(self.tok.kind, TokenKind::Dot | TokenKind::LBracket);
+            let target = if designated {
+                list.path.truncate(base);
+                self.designation(ast, list, root)?
+            } else if first && !aggregate {
+                root
+            } else {
+                let mut next = if first {
+                    self.child(list, root, 0, pos)?
+                } else {
+                    None
+                };
+                while next.is_none() && list.path.len() > base {
+                    let (parent, index) = list.path.pop().unwrap();
+                    if !self.types.is_union(parent.ty) {
+                        next = self.child(list, parent, index + 1, pos)?;
+                    }
+                }
+                next.ok_or_else(|| Error::at(pos, "excess element in initializer"))?
+            };
+            if self.tok.kind == TokenKind::LBrace {
+                self.braces(ast, list, target)?;
+            } else {
+                let string_root =
+                    (first && !designated && self.char_array(root.ty)).then_some(root);
+                let store = self.initializer_value(ast, list, target, true, string_root)?;
+                let target = store.target;
+                let size = match target.width {
+                    Width::Block(n) => n,
+                    _ => self.types[target.ty].size,
+                };
+                list.end = list.end.max(target.offset + size);
+                list.stores.push(store);
+            }
+            first = false;
+            if !self.eat(TokenKind::Comma)? || (aggregate && list.path.len() == base) {
+                self.expect(TokenKind::RBrace, "'}'")?;
+                break;
+            }
+        }
+        list.path.truncate(base);
+        self.depth -= 1;
+        Ok(())
+    }
+
+    fn initializer_value(
+        &mut self,
+        ast: &mut Ast,
+        list: &mut Initializer,
+        mut target: Object,
+        braced: bool,
+        string_root: Option<Object>,
+    ) -> Result<Store, Error> {
+        let pos = self.tok.start;
+        let mut token = self.tok.kind;
+        let mut lexer = self.lexer.clone();
+        let value = self.assignment(ast)?;
+        let literal = if self.char_array(value.ty) && matches!(ast.expr(value.id), Expr::Global(..))
+        {
+            while token == TokenKind::LParen {
+                token = lexer.next_token()?.kind;
+            }
+            token == TokenKind::StringLiteral
+        } else {
+            false
+        };
+        if let (true, Some(root)) = (literal, string_root) {
+            list.path.pop();
+            target = root;
+        }
+        // Without inner braces each value consumes the next subobject that
+        // can accept it. A struct expression or a string consumes a whole one.
+        while braced
+            && matches!(target.width, Width::Block(_))
+            && !(literal && self.char_array(target.ty))
+            && !(target.ty == value.ty && matches!(self.types[target.ty].kind, Kind::Struct(_)))
+        {
+            target = self
+                .child(list, target, 0, pos)?
+                .ok_or_else(|| Error::at(pos, "excess element in initializer"))?;
+        }
+        let id = if let Kind::Array(_, count) = self.types[target.ty].kind {
+            if !literal || !self.char_array(target.ty) {
+                return Err(Error::at(
+                    pos,
+                    "array initializer must be a brace list or string literal",
+                ));
+            }
+            let len = self.types[value.ty].size;
+            let size = if count == 0 {
+                list.bound = len;
+                len
+            } else {
+                if len - 1 > count {
+                    return Err(Error::at(pos, "string is too long for char array"));
+                }
+                list.clear(target, pos);
+                len.min(count)
+            };
+            target.width = Width::Block(size);
+            value.id
+        } else {
+            let value = self.convert(ast, target.ty, value, pos)?;
+            list.height = list.height.max(value.height);
+            value.id
+        };
+        Ok(Store {
+            target,
+            value: Some(id),
+            pos,
+        })
+    }
+
+    fn designation(
+        &mut self,
+        ast: &mut Ast,
+        list: &mut Initializer,
+        mut target: Object,
+    ) -> Result<Object, Error> {
+        loop {
+            let pos = self.tok.start;
+            let index = if self.eat(TokenKind::Dot)? {
+                if self.tok.kind != TokenKind::Ident {
+                    return Err(self.unexpected("a member name"));
+                }
+                let token = self.bump()?;
+                let name = self.text(token);
+                if !matches!(self.types[target.ty].kind, Kind::Struct(_)) {
+                    return Err(Error::at(
+                        pos,
+                        "member designator requires a struct or union",
+                    ));
+                }
+                self.types
+                    .fields(target.ty)
+                    .iter()
+                    .position(|f| f.name == name)
+                    .ok_or_else(|| Error::at(token.start, format!("no member named '{name}'")))?
+                    as u32
+            } else if self.eat(TokenKind::LBracket)? {
+                if !matches!(self.types[target.ty].kind, Kind::Array(..)) {
+                    return Err(Error::at(pos, "index designator requires an array"));
+                }
+                let start = self.tok.start;
+                let expr = self.assignment(ast)?;
+                let index = constants::integer(ast, expr.id)
+                    .filter(|&n| expr.ty.integer() && n >= 0)
+                    .ok_or_else(|| {
+                        Error::at(
+                            start,
+                            "array designator must be a nonnegative integer constant",
+                        )
+                    })?;
+                let index = u32::try_from(index)
+                    .map_err(|_| Error::at(pos, "array designator is out of bounds"))?;
+                self.expect(TokenKind::RBracket, "']'")?;
+                index
+            } else {
+                break;
+            };
+            target = self
+                .child(list, target, index, pos)?
+                .ok_or_else(|| Error::at(pos, "array designator is out of bounds"))?;
+        }
+        self.expect(TokenKind::Assign, "'='")?;
+        Ok(target)
+    }
+
+    fn child(
+        &self,
+        list: &mut Initializer,
+        parent: Object,
+        index: u32,
+        pos: u32,
+    ) -> Result<Option<Object>, Error> {
+        let object = match self.types[parent.ty].kind {
+            Kind::Array(ty, count) => {
+                let layout = self.types[ty];
+                if count == 0 {
+                    if index >= i32::MAX as u32 / layout.size {
+                        return Err(Error::at(pos, "array is too large"));
+                    }
+                    list.bound = list.bound.max(index + 1);
+                } else if index >= count {
+                    return Ok(None);
+                }
+                Object {
+                    ty,
+                    offset: parent.offset + index * layout.size,
+                    width: layout.width(),
+                }
+            }
+            Kind::Struct(_) => {
+                let Some(field) = self.types.fields(parent.ty).get(index as usize) else {
+                    return Ok(None);
+                };
+                if self.types.is_union(parent.ty)
+                    && list.unions.insert((parent.ty, parent.offset), index) != Some(index)
+                {
+                    list.clear(parent, pos);
+                }
+                Object {
+                    ty: field.ty,
+                    offset: parent.offset + field.offset,
+                    width: field.width(&self.types),
+                }
+            }
+            _ => return Ok(None),
+        };
+        list.path.push((parent, index));
+        Ok(Some(object))
+    }
+}

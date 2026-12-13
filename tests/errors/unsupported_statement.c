@@ -1,5 +1,5 @@
-// expect-error: 3:5: error: 'switch' is not supported yet
+// expect-error: 3:13: error: 'switch' expression must have integer type
 int main(void) {
-    switch (1) {}
+    switch (1.5) {}
     return 0;
 }

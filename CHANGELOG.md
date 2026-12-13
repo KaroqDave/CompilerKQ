@@ -15,6 +15,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Compile signed and unsigned integer types, `_Bool`, `float`, `double`,
+  casts, `sizeof`, `_Alignof`, enums, typedefs, `_Generic` and `_Static_assert`.
+- Use unions, bit-fields, compound literals, brace and designated initialisers.
+- Use `switch`, `goto`, function pointers, `void` results and `static` storage.
+- Define variadic functions with `<stdarg.h>`, pass floating arguments to
+  the system C library and accept `main(int, char **)`.
+
 - Preprocess includes, macros, conditionals and line directives. Use `-E`
   for expanded output, `-I` for include paths and `-D`/`-U` for macros.
 - Compile calls through the system's `<stdio.h>`, including `puts` and

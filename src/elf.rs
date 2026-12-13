@@ -29,6 +29,7 @@ pub fn executable(image: Image) -> Result<Vec<u8>, Error> {
         entry,
         data,
         addresses,
+        functions,
     } = image;
     let has_data = !data.bytes.is_empty() || data.bss != 0;
     let phdr_count = if has_data { 3 } else { 2 };
@@ -99,10 +100,16 @@ pub fn executable(image: Image) -> Result<Vec<u8>, Error> {
     out.extend_from_slice(&data.bytes);
     let address = |target| {
         BASE_ADDR
-            + data_offset
             + match target {
-                DataRef::Bytes(offset) => u64::from(offset),
-                DataRef::Zero(offset) => bss_offset + u64::from(offset),
+                DataRef::Bytes(offset) => data_offset + u64::from(offset),
+                DataRef::Zero(offset) => data_offset + bss_offset + u64::from(offset),
+                DataRef::Function(id) => {
+                    code_offset
+                        + functions[id.0 as usize]
+                            .as_ref()
+                            .expect("defined function")
+                            .start as u64
+                }
                 DataRef::External(_) => unreachable!("external symbols require linking"),
             }
     };
