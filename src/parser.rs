@@ -50,8 +50,7 @@ pub struct Parser<'a> {
     variadic: bool,
     last_param: Option<&'a str>,
     internal: HashSet<&'a str>,
-    aliases: Vec<(&'a str, Ty, usize)>,
-    enumerators: Vec<(&'a str, i32, usize)>,
+    names: specifiers::Names<'a>,
 
     // State of the function being parsed.
     /// Variables in scope, innermost last.
@@ -123,8 +122,7 @@ struct Local<'a> {
 struct Scope {
     locals_len: usize,
     tags_len: usize,
-    aliases_len: usize,
-    enumerators_len: usize,
+    names_len: usize,
     frame_used: u32,
 }
 
@@ -165,8 +163,7 @@ impl<'a> Parser<'a> {
             variadic: false,
             last_param: None,
             internal: HashSet::new(),
-            aliases: Vec::new(),
-            enumerators: Vec::new(),
+            names: specifiers::Names::default(),
             locals: Vec::new(),
             scopes: Vec::new(),
             frame_used: 0,
@@ -261,8 +258,7 @@ impl<'a> Parser<'a> {
         self.scopes.push(Scope {
             locals_len: self.locals.len(),
             tags_len: self.tags.len(),
-            aliases_len: self.aliases.len(),
-            enumerators_len: self.enumerators.len(),
+            names_len: self.names.len(),
             frame_used: self.frame_used,
         });
     }
@@ -273,8 +269,7 @@ impl<'a> Parser<'a> {
         let scope = self.scopes.pop().expect("a scope is open");
         self.locals.truncate(scope.locals_len);
         self.tags.truncate(scope.tags_len);
-        self.aliases.truncate(scope.aliases_len);
-        self.enumerators.truncate(scope.enumerators_len);
+        self.names.truncate(scope.names_len);
         self.frame_used = scope.frame_used;
     }
 

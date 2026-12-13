@@ -1,6 +1,6 @@
 //! Macro definitions, argument substitution and rescanning (C11 6.10.3).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::rc::Rc;
 
 use super::{Builtins, Failure, Loc, Spelling, Token, TokenKind, is_ident, tokenize};
@@ -8,7 +8,8 @@ use crate::stats::Metric;
 
 #[derive(Default)]
 pub(super) struct Macros {
-    definitions: HashMap<Spelling, Definition>,
+    definitions: HashMap<Spelling, (usize, Definition)>,
+    next_id: usize,
     undefined_builtins: HashSet<String>,
 }
 
@@ -97,18 +98,19 @@ impl Macros {
             });
         }
         let definition = Definition { parameters, body };
-        if self.builtin(&name.text)
-            || self
-                .definitions
-                .get(&name.text)
-                .is_some_and(|old| *old != definition)
-        {
-            return Err(Failure::at(
-                name.loc,
-                format!("redefinition of macro '{}'", name.text),
-            ));
+        let redefinition =
+            || Failure::at(name.loc, format!("redefinition of macro '{}'", name.text));
+        if self.builtin(&name.text) {
+            return Err(redefinition());
         }
-        self.definitions.insert(name.text.clone(), definition);
+        match self.definitions.entry(name.text.clone()) {
+            Entry::Occupied(old) if old.get().1 != definition => return Err(redefinition()),
+            Entry::Occupied(_) => {}
+            Entry::Vacant(slot) => {
+                slot.insert((self.next_id, definition));
+                self.next_id += 1;
+            }
+        }
         Ok(())
     }
 
@@ -148,7 +150,7 @@ impl Macros {
         if !tokens.iter().any(|t| self.expandable(t)) {
             return Ok(tokens);
         }
-        let empty = Rc::new(Vec::new());
+        let empty = Rc::new(HideSet::EMPTY);
         let source = tokens.into_iter().map(|token| Item {
             token,
             hidden: empty.clone(),
@@ -211,8 +213,67 @@ fn parse_parameters(tokens: &mut &[Token]) -> Result<Parameters, Failure> {
 
 // A name skipped during a rescan stays ineligible even if passed through
 // another macro. Tokens from the same replacement share their hide set.
-// Most replacements hide just one or two names.
-type Hidden = Rc<Vec<Spelling>>;
+// Directives cannot change a definition during a rescan, so its ID
+// identifies the name for as long as any hide set can refer to it.
+type Hidden = Rc<HideSet>;
+
+// Most replacements hide only a few names. Keep them in the same
+// allocation as the reference count.
+#[derive(Clone)]
+enum HideSet {
+    Inline { ids: [usize; 3], len: u8 },
+    Large(Vec<usize>),
+}
+
+impl std::ops::Deref for HideSet {
+    type Target = [usize];
+
+    fn deref(&self) -> &[usize] {
+        match self {
+            Self::Inline { ids, len } => &ids[..*len as usize],
+            Self::Large(ids) => ids,
+        }
+    }
+}
+
+impl HideSet {
+    const EMPTY: Self = Self::Inline {
+        ids: [0; 3],
+        len: 0,
+    };
+
+    fn push(&mut self, id: usize) {
+        match self {
+            Self::Inline { ids, len } if (*len as usize) < ids.len() => {
+                ids[*len as usize] = id;
+                *len += 1;
+            }
+            Self::Inline { ids, .. } => {
+                let mut all = Vec::with_capacity(ids.len() * 2);
+                all.extend_from_slice(ids);
+                all.push(id);
+                *self = Self::Large(all);
+            }
+            Self::Large(ids) => ids.push(id),
+        }
+    }
+
+    fn intersect(&mut self, other: &Self) {
+        match self {
+            Self::Inline { ids, len } => {
+                let mut write = 0;
+                for i in 0..*len as usize {
+                    if other.contains(&ids[i]) {
+                        ids[write] = ids[i];
+                        write += 1;
+                    }
+                }
+                *len = write as u8;
+            }
+            Self::Large(ids) => ids.retain(|id| other.contains(id)),
+        }
+    }
+}
 
 #[derive(Clone)]
 struct Item {
@@ -299,11 +360,11 @@ impl Expansion<'_> {
                 output.push(item.into());
                 continue;
             }
-            let Some(def) = self.macros.definitions.get(name) else {
+            let Some((id, def)) = self.macros.definitions.get(name) else {
                 output.push(item.into());
                 continue;
             };
-            if item.hidden.contains(name)
+            if item.hidden.contains(id)
                 || (def.parameters.is_some()
                     && pending
                         .last()
@@ -327,12 +388,12 @@ impl Expansion<'_> {
                 let (args, closing) = self.arguments(input, params, &item.token)?;
                 // Only expansions enclosing *both* ends of the invocation
                 // remain disabled when it straddles a replacement boundary.
-                Rc::make_mut(&mut item.hidden).retain(|key| closing.contains(key));
+                Rc::make_mut(&mut item.hidden).intersect(&closing);
                 args
             } else {
                 Vec::new()
             };
-            Rc::make_mut(&mut item.hidden).push(name.clone());
+            Rc::make_mut(&mut item.hidden).push(*id);
             let start = pending.len();
             self.substitute(def, arguments, &item, depth, &mut pending)?;
             let replacement = &mut pending[start..];
@@ -483,7 +544,7 @@ impl Expansion<'_> {
                 let hidden = Rc::make_mut(&mut item.hidden);
                 for key in call.hidden.iter() {
                     if !hidden.contains(key) {
-                        hidden.push(key.clone());
+                        hidden.push(*key);
                     }
                 }
             }
@@ -507,7 +568,7 @@ impl Expansion<'_> {
         token.space = left.token.space;
         left.token = token;
         if !Rc::ptr_eq(&left.hidden, &right.hidden) {
-            Rc::make_mut(&mut left.hidden).retain(|key| right.hidden.contains(key));
+            Rc::make_mut(&mut left.hidden).intersect(&right.hidden);
         }
         Ok(())
     }

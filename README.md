@@ -88,7 +88,9 @@ syscall
   `float`, `double`, `void`, enums, typedefs and 64-bit pointers. Plain `char`
   is signed; `short` is 16 bits, `int` 32, and `long` and `long long` 64.
   Enum objects use `unsigned int` unless an enumerator is negative. The
-  enumerator constants themselves have type `int`.
+  enumerator constants themselves have type `int`. Typedefs and enumerators
+  share a [scoped name index](CONTRIBUTING.md#identifier-lookup) that
+  restores shadowed declarations when a block ends.
 - **Functions** with scalar or record parameters and scalar or void results,
   recursion, prototypes, array parameters, function pointers and variadic
   definitions using `<stdarg.h>`. `__func__` names the current function.
@@ -325,8 +327,8 @@ headers, macro expansion and native multi-file builds separately.
       work done. Compare startup, header-heavy, macro-heavy and parallel builds.
 - [x] **11. Release tuning and redundant work.** Compare release profiles and
       investigate parsing supported system declarations only once.
-- [ ] **12. KQ Atoms.** Evaluate compact tokens and interned identifiers for
-      macro and symbol lookup.
+- [x] **12. KQ Atoms.** Evaluate compact tokens and interned identifiers for
+      macro and symbol lookup. [Measurements](CONTRIBUTING.md#identifier-lookup).
 - [ ] **13. KQ Flow.** Stream tokens to the parser and expand macros on demand.
 - [ ] **14. KQ Header Tape.** Reuse scanned headers across translation units
       while evaluating directives in each file's own macro environment.

@@ -277,6 +277,38 @@ the individual checks on the measured headers. We kept the checks. With
 the same ThinLTO settings, `--stats` reported 4,328 → 3,884 allocations
 for stdio and 7,653 → 6,804 for the four-header input after step 11.
 
+#### Identifier lookup
+
+Step 12 compared the step 11 release build with the same build using a
+scoped index for typedefs and enumerators and numeric IDs for macros
+disabled during expansion. Each replacement shares a set of disabled
+macros. The first three IDs fit alongside the reference count. On the
+macro input, `--stats` reported 16,543 allocations, down from 19,615.
+
+| Serial build | Step 11 (ms) | Step 12 (ms) |
+|--------------|-------------:|-------------:|
+| stdio | 1.459 | 1.452 |
+| Four headers | 2.108 | 2.086 |
+| Macros | 3.093 | 2.963 |
+| Generated 70 | 3.103 | 3.028 |
+| Lua 5.4.8 | 184.616 | 176.217 |
+| SQLite 3.50.4 | 130.091 | 109.758 |
+
+These are median times on logical CPU 4 of the README machine. The first
+four inputs are the [release tuning](#release-tuning) cases, with 24 timed
+rounds each. Lua and SQLite used the [real program](#real-programs) sources
+and flags with 12 rounds each. Both compilers ran once to warm up, then
+alternated starting order using `benchmark.py`'s `sample` and `measure`.
+Each source had its own `-c` invocation. The last round's objects matched
+byte for byte across the two builds.
+
+Three trials helped narrow the change. Reducing the inline spelling limit
+from 22 to 14 bytes shrank preprocessing tokens from 40 to 32 bytes but
+raised allocations for `sqlite3.c` from 187,071 to 238,516. Caching IDs
+for names in macro bodies slowed the macro input. Interning local variable
+names also slowed the generated input. We kept the original token layout
+and the linear search through a function's locals.
+
 ## Code style
 
 - `cargo fmt` decides the formatting.

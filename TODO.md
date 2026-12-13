@@ -24,8 +24,8 @@ found in earlier versions and the tests that cover them.
       work done. Compare startup, header-heavy, macro-heavy and parallel builds.
 - [x] **11. Release tuning and redundant work.** Compare release profiles and
       investigate parsing supported system declarations only once.
-- [ ] **12. KQ Atoms.** Evaluate compact tokens and interned identifiers for
-      macro and symbol lookup.
+- [x] **12. KQ Atoms.** Evaluate compact tokens and interned identifiers for
+      macro and symbol lookup. [Measurements](CONTRIBUTING.md#identifier-lookup).
 - [ ] **13. KQ Flow.** Stream tokens to the parser and expand macros on demand.
 - [ ] **14. KQ Header Tape.** Reuse scanned headers across translation units
       while evaluating directives in each file's own macro environment.

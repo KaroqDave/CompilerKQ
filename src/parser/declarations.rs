@@ -41,7 +41,8 @@ impl<'a> Parser<'a> {
         let mut ast = Ast::default();
         let mut types = Types::new();
         let mut incomplete = Vec::new();
-        let (mut tags, mut aliases, mut enumerators) = (Vec::new(), Vec::new(), Vec::new());
+        let mut tags = Vec::new();
+        let mut names = specifiers::Names::default();
         for range in ranges {
             let input = &tokens[range.clone()];
             let mut lexer = Lexer::new(src, Some(input));
@@ -52,7 +53,7 @@ impl<'a> Parser<'a> {
             // Share type names across probes, but discard all names added
             // by a failed declaration. Only a definition can change an
             // existing layout (by completing a forward-declared record).
-            let before = (tags.len(), aliases.len(), enumerators.len());
+            let before = (tags.len(), names.len());
             let checkpoint = types.checkpoint();
             incomplete.clear();
             if input.iter().any(|t| t.token.kind == TokenKind::LBrace) {
@@ -63,18 +64,15 @@ impl<'a> Parser<'a> {
             }
             let mut parser = Self::with_types(src, lexer, tok, types);
             parser.tags = tags;
-            parser.aliases = aliases;
-            parser.enumerators = enumerators;
+            parser.names = names;
             let accepted = matches!(parser.next_function(&mut ast), Ok(None));
             types = parser.types;
             tags = parser.tags;
-            aliases = parser.aliases;
-            enumerators = parser.enumerators;
+            names = parser.names;
             if !accepted {
                 skip.push(range);
                 tags.truncate(before.0);
-                aliases.truncate(before.1);
-                enumerators.truncate(before.2);
+                names.truncate(before.1);
                 types.rollback(checkpoint, &incomplete);
             }
         }
@@ -182,7 +180,7 @@ impl<'a> Parser<'a> {
 
     fn file_name(&mut self, token: Token, internal: bool) -> Result<(), Error> {
         let name = self.text(token);
-        if self.alias(name).is_some() || self.enumerator(name).is_some() {
+        if self.visible_name(name).is_some() {
             return Err(Error::at(token.start, format!("redefinition of '{name}'")));
         }
         if internal

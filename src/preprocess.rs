@@ -871,10 +871,12 @@ mod tests {
         let system = "\
             struct Cell; \
             typedef struct Cell { char x; } Pair[2], *(*Callback)(int), *; \
+            enum { Width = 1, Broken = }; \
+            enum { Width = 16 }; \
             struct Cell { long x; }; \
             typedef struct Cell Pair[2]; \
             typedef int (*Callback)(int); \
-            struct Box { _Static_assert(sizeof(Pair) == 16, \"stale array\"); \
+            struct Box { _Static_assert(sizeof(Pair) == Width, \"stale array\"); \
                          Pair pair; Callback cb; };";
         headers
             .feed(tokenize(system, loc).unwrap().into_iter(), &mut out)

@@ -8,52 +8,80 @@ pub(super) struct Storage {
     pub inline: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Meaning {
+    Alias(Ty),
+    Enumerator(i32),
+}
+
+struct Binding<'a> {
+    name: &'a str,
+    meaning: Meaning,
+    depth: usize,
+    previous: Option<usize>,
+}
+
+// Typedefs and enumerators share the ordinary identifier namespace.
+// Index just the active bindings so a failed header probe can roll back
+// in the same way as leaving a block.
+#[derive(Default)]
+pub(super) struct Names<'a> {
+    indices: HashMap<&'a str, usize>,
+    bindings: Vec<Binding<'a>>,
+}
+
+impl<'a> Names<'a> {
+    pub(super) fn len(&self) -> usize {
+        self.bindings.len()
+    }
+
+    fn get(&self, name: &str) -> Option<&Binding<'a>> {
+        self.indices.get(name).map(|&i| &self.bindings[i])
+    }
+
+    fn insert(&mut self, name: &'a str, meaning: Meaning, depth: usize) {
+        let previous = self.indices.insert(name, self.bindings.len());
+        self.bindings.push(Binding {
+            name,
+            meaning,
+            depth,
+            previous,
+        });
+    }
+
+    pub(super) fn truncate(&mut self, len: usize) {
+        while self.bindings.len() > len {
+            let binding = self.bindings.pop().unwrap();
+            if let Some(previous) = binding.previous {
+                self.indices.insert(binding.name, previous);
+            } else {
+                self.indices.remove(binding.name);
+            }
+        }
+    }
+}
+
 impl<'a> Parser<'a> {
-    fn visible(&self, name: &str, depth: usize) -> bool {
+    pub(super) fn visible_name(&self, name: &str) -> Option<Meaning> {
+        let binding = self.names.get(name)?;
         let first = self
             .scopes
-            .get(depth)
+            .get(binding.depth)
             .map_or(self.locals.len(), |s| s.locals_len);
-        !self.locals[first..].iter().any(|l| l.name == name)
+        (!self.locals[first..].iter().any(|l| l.name == name)).then_some(binding.meaning)
     }
 
-    pub(super) fn alias(&self, name: &str) -> Option<Ty> {
-        let &(_, ty, depth) = self.aliases.iter().rev().find(|e| e.0 == name)?;
-        (self.visible(name, depth)
-            && !self
-                .enumerators
-                .iter()
-                .rev()
-                .take_while(|e| e.2 > depth)
-                .any(|e| e.0 == name))
-        .then_some(ty)
-    }
-
-    pub(super) fn enumerator(&self, name: &str) -> Option<i32> {
-        let &(_, n, depth) = self.enumerators.iter().rev().find(|e| e.0 == name)?;
-        (self.visible(name, depth)
-            && !self
-                .aliases
-                .iter()
-                .rev()
-                .take_while(|e| e.2 > depth)
-                .any(|e| e.0 == name))
-        .then_some(n)
+    fn alias(&self, name: &str) -> Option<Ty> {
+        match self.visible_name(name)? {
+            Meaning::Alias(ty) => Some(ty),
+            _ => None,
+        }
     }
 
     pub(super) fn local_type_or_enum(&self, name: &str) -> bool {
-        let depth = self.scopes.len();
-        self.aliases
-            .iter()
-            .rev()
-            .take_while(|e| e.2 == depth)
-            .any(|e| e.0 == name)
-            || self
-                .enumerators
-                .iter()
-                .rev()
-                .take_while(|e| e.2 == depth)
-                .any(|e| e.0 == name)
+        self.names
+            .get(name)
+            .is_some_and(|b| b.depth == self.scopes.len())
     }
 
     fn check_name(&self, token: Token) -> Result<(), Error> {
@@ -74,7 +102,8 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         self.check_name(token)?;
-        self.aliases.push((name, ty, self.scopes.len()));
+        self.names
+            .insert(name, Meaning::Alias(ty), self.scopes.len());
         Ok(())
     }
 
@@ -253,8 +282,8 @@ impl<'a> Parser<'a> {
                 next
             }
             .ok_or_else(|| Error::at(token.start, "enumerator must be an int constant"))?;
-            self.enumerators
-                .push((self.text(token), n, self.scopes.len()));
+            self.names
+                .insert(self.text(token), Meaning::Enumerator(n), self.scopes.len());
             if n < 0 {
                 ty = Ty::INT;
             }

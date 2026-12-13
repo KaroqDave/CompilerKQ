@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Speed up name lookup for typedefs and enumerators. Track disabled macros
+  by definition ID during expansion and store up to three IDs inline.
 - Use ThinLTO for release builds and reduce allocations when compiling
   programs that include system headers.
 
@@ -17,6 +19,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Reject a type name used as an expression when a typedef hides an outer
+  variable with the same name.
 - Preserve bit-field values through assignments, increments and comma
   expressions. Honour casts and field widths in arithmetic, `switch`,
   `sizeof` and `_Generic`.

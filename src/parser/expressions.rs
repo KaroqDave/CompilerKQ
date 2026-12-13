@@ -681,8 +681,17 @@ impl Parser<'_> {
                 {
                     return self.va_builtin(ast, tok);
                 }
-                if let Some(n) = self.enumerator(name) {
-                    return self.node(ast, Expr::Int(n), Ty::INT, 0);
+                match self.visible_name(name) {
+                    Some(specifiers::Meaning::Enumerator(n)) => {
+                        return self.node(ast, Expr::Int(n), Ty::INT, 0);
+                    }
+                    Some(specifiers::Meaning::Alias(_)) => {
+                        return Err(Error::at(
+                            tok.start,
+                            format!("expected an expression, found type name '{name}'"),
+                        ));
+                    }
+                    None => {}
                 }
                 let object = if let Some(local) = self.locals.iter().rev().find(|l| l.name == name)
                 {
