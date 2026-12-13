@@ -121,6 +121,9 @@ syscall
 - **Constants:** decimal, hex and octal integers with `U`, `L` and `LL`
   suffixes, decimal and hex floating constants, and `_Static_assert`.
 - `//` and `/* */` comments.
+- **Lexical scanning** uses [SSE2](CONTRIBUTING.md#lexical-scanning) to
+  check whether a file needs preprocessing and to find line endings and
+  comment delimiters. It runs on baseline x86-64.
 - **Preprocessing:** quoted and angle-bracket includes, `#pragma once`,
   `#define`, `#undef`, object-like, function-like and variadic macros,
   `#` and `##`, conditional groups, `defined`, `#error`, `#warning`, `#line`, line
@@ -245,7 +248,7 @@ replaced only after the new one has been written successfully.
 | Stage | File | What it does |
 |-------|------|--------------|
 | Preprocessor | [`src/preprocess.rs`](src/preprocess.rs), [`src/preprocess/`](src/preprocess/) | Expands macros and includes on demand, retaining original source locations. Writes text for `-E`. |
-| Lexer | [`src/lexer.rs`](src/lexer.rs) | Pulls batches of expanded tokens or scans source bytes directly when preprocessing is unnecessary. |
+| Lexer | [`src/lexer.rs`](src/lexer.rs), [`src/scan.rs`](src/scan.rs) | Pulls batches of expanded tokens or scans source bytes directly when preprocessing is unnecessary. Shares byte searches with the preprocessor. |
 | Parser | [`src/parser.rs`](src/parser.rs), [`src/parser/`](src/parser/) | Recursive descent. Checks names, declarations, conversions and constant expressions as it goes. |
 | Types | [`src/types.rs`](src/types.rs) | Tracks object sizes, alignment, array bounds and struct members. |
 | Syntax tree | [`src/ast.rs`](src/ast.rs) | The tree of one function, as flat arrays that are reused for the next function. |
@@ -339,8 +342,9 @@ headers, macro expansion and native multi-file builds separately.
 - [x] **14. KQ Header Tape.** Reuse scanned headers across translation units
       while evaluating directives in each file's own macro environment.
       [Measurements](CONTRIBUTING.md#shared-header-scanning).
-- [ ] **15. Faster lexical scanning.** Compare word-at-a-time and SIMD scanning
+- [x] **15. Faster lexical scanning.** Compare word-at-a-time and SIMD scanning
       with the baseline x86-64 implementation.
+      [Measurements](CONTRIBUTING.md#lexical-scanning).
 - [ ] **16. Incremental compilation.** Reuse machine code for unchanged
       functions after validating their dependencies.
 

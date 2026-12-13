@@ -66,7 +66,6 @@ const PAGE_BYTES: usize = 4096;
 
 pub(super) struct Header {
     text: String,
-    cr: bool,
     pages: Vec<OnceLock<Page>>,
 }
 
@@ -74,11 +73,7 @@ impl Header {
     fn new(text: String) -> Self {
         let mut pages = Vec::new();
         pages.resize_with(text.len().div_ceil(PAGE_BYTES), OnceLock::new);
-        Self {
-            cr: text.as_bytes().contains(&b'\r'),
-            text,
-            pages,
-        }
+        Self { text, pages }
     }
 }
 
@@ -99,7 +94,7 @@ struct Record {
 
 impl Page {
     fn scan(header: &Header, cursor: &Lines) -> Self {
-        let mut scanner = Lines::new(header.cr, 0);
+        let mut scanner = Lines::new(0);
         scanner.pos = cursor.pos;
         scanner.line = cursor.line;
         scanner.block = cursor.block;
@@ -139,13 +134,9 @@ pub(super) struct Reader {
 }
 
 impl Reader {
-    pub fn new(contents: &Contents, file: u32) -> Self {
-        let cr = match contents {
-            Contents::Local(text) => text.as_bytes().contains(&b'\r'),
-            Contents::Shared(header) => header.cr,
-        };
+    pub fn new(file: u32) -> Self {
         Self {
-            lines: Lines::new(cr, file),
+            lines: Lines::new(file),
             index: 0,
         }
     }

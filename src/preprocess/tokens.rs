@@ -3,6 +3,7 @@
 
 use super::{Failure, Group, Loc, Token};
 use crate::lexer::{self, TokenKind};
+use crate::scan;
 use std::sync::Arc;
 
 // Arc<str> already needs two words plus the enum tag. Use the same
@@ -203,19 +204,17 @@ pub(super) struct Lines {
     pub file: u32,
     pub line: u32,
     pub block: Option<Loc>,
-    cr: bool,
     buffer: Vec<u8>,
     runs: Vec<(usize, u32)>,
 }
 
 impl Lines {
-    pub fn new(cr: bool, file: u32) -> Self {
+    pub fn new(file: u32) -> Self {
         Self {
             pos: 0,
             file,
             line: 1,
             block: None,
-            cr,
             buffer: Vec::new(),
             runs: Vec::new(),
         }
@@ -237,14 +236,7 @@ impl Lines {
         self.runs.clear();
         while !rest.is_empty() {
             self.runs.push((self.buffer.len(), self.line));
-            let end = if self.cr {
-                rest.as_bytes()
-                    .iter()
-                    .position(|&b| matches!(b, b'\n' | b'\r'))
-            } else {
-                rest.find('\n')
-            }
-            .unwrap_or(rest.len());
+            let (end, has_slash) = scan::physical_line(rest.as_bytes());
             let (part, tail) = rest.split_at(end);
             self.line += 1;
             rest = if tail.is_empty() {
@@ -256,7 +248,7 @@ impl Lines {
             if !tail.is_empty() && part.ends_with('\\') {
                 self.buffer
                     .extend_from_slice(&part.as_bytes()[..part.len() - 1]);
-            } else if self.runs.len() == 1 && !part.as_bytes().contains(&b'/') {
+            } else if self.runs.len() == 1 && !has_slash {
                 if self.block.is_some() || part.is_empty() {
                     return self.logical("");
                 }
@@ -274,13 +266,14 @@ impl Lines {
             let c = self.buffer[i];
             let next = self.buffer.get(i + 1).copied();
             if self.block.is_some() {
-                let Some(end) = self.buffer[i..].windows(2).position(|pair| pair == b"*/") else {
+                let Some(end) = scan::block_end(&self.buffer[i..]) else {
                     self.buffer.truncate(i);
                     break;
                 };
                 self.block = None;
-                self.buffer[i..i + end + 2].fill(b' ');
-                i += end + 1;
+                self.buffer[i..i + end].fill(b' ');
+                i += end;
+                continue;
             } else if let Some(q) = quote {
                 if c == b'\\' {
                     i += 1;

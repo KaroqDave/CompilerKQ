@@ -375,6 +375,43 @@ reads fell from 423 to 34 and tokens scanned from 122,525 to 25,545.
 For Lua, reads fell from 3,504 to 148 and tokens scanned from 1,227,227
 to 208,252.
 
+#### Lexical scanning
+
+Step 15 compared the step 14 scanner with two ways of searching several
+bytes at once. Both check for preprocessing triggers, find line endings
+and slashes in one pass, and search for the end of a block comment.
+The word version compares eight bytes in a `u64`. It XORs the word with
+eight copies of the target byte and marks each zero byte in its high bit.
+The SSE2 version compares 16 bytes and extracts one bit per match.
+Both finish short tails byte by byte.
+
+| Serial build | Step 14 (ms) | 64-bit words (ms) | SSE2 (ms) |
+|---|---:|---:|---:|
+| stdio | 1.556 | 1.469 | 1.426 |
+| Four headers | 2.264 | 2.101 | 2.032 |
+| Macros | 3.687 | 3.526 | 3.515 |
+| 100,000 comment lines with preprocessing | 13.154 | 10.812 | 9.716 |
+| 50,000 declarations with comments | 8.730 | 7.262 | 6.724 |
+| Generated 3,000 | 125.047 | 122.508 | 120.811 |
+| Lua 5.4.8, 34 files | 191.687 | 180.150 | 175.886 |
+| SQLite 3.50.4 engine | 91.279 | 86.029 | 83.903 |
+
+These are median times on logical CPU 4 of the README machine. Each
+release build ran once to warm up, then `benchmark.py`'s `sample` and
+`measure` rotated the starting compiler over 15 rounds, with a separate
+`-c` invocation per source. The final objects matched byte for byte.
+We kept SSE2, which is available on every x86-64 CPU. It cut build time
+by about 8% for both Lua and SQLite relative to step 14.
+
+The first three inputs are from [release tuning](#release-tuning).
+For the comment lines, start with `#define X 42`, repeat a line containing
+`/*`, 72 copies of `c` and `*/`, then finish with
+`int main(void) { return X; }`. For the declarations, start with a block
+comment containing 78 copies of `a`, then repeat `int /*...*/ f(void);`
+with 60 copies of `b` in the comment. End each line with LF.
+The remaining inputs use the [benchmark](#compilation-benchmarks) sources
+and flags, with only `sqlite3.c` for SQLite.
+
 ## Code style
 
 - `cargo fmt` decides the formatting.

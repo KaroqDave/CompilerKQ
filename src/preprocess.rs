@@ -348,14 +348,7 @@ fn timestamp() -> (String, String) {
 }
 
 pub fn needed(src: &[u8], options: &Options) -> bool {
-    !options.definitions.is_empty()
-        || src.contains(&b'#')
-        || src.windows(2).any(|p| {
-            matches!(
-                p,
-                b"__" | b"%:" | b"<:" | b"<%" | b":>" | b"%>" | b"\\\n" | b"\\\r" | b"_L" | b"_P"
-            )
-        })
+    !options.definitions.is_empty() || crate::scan::needs_preprocessing(src)
 }
 
 impl<'a> Preprocessor<'a> {
@@ -501,7 +494,7 @@ impl<'a> Preprocessor<'a> {
     fn open(&mut self, path: PathBuf, contents: Contents, system: bool) -> Frame {
         let filename = path.to_string_lossy().into_owned();
         let file = self.files.len() as u32;
-        let lines = Reader::new(&contents, file);
+        let lines = Reader::new(file);
         self.files.push(Source {
             name: filename.clone(),
             contents,

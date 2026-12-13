@@ -31,8 +31,9 @@ found in earlier versions and the tests that cover them.
 - [x] **14. KQ Header Tape.** Reuse scanned headers across translation units
       while evaluating directives in each file's own macro environment.
       [Measurements](CONTRIBUTING.md#shared-header-scanning).
-- [ ] **15. Faster lexical scanning.** Compare word-at-a-time and SIMD scanning
+- [x] **15. Faster lexical scanning.** Compare word-at-a-time and SIMD scanning
       with the baseline x86-64 implementation.
+      [Measurements](CONTRIBUTING.md#lexical-scanning).
 - [ ] **16. Incremental compilation.** Reuse machine code for unchanged
       functions after validating their dependencies.
 

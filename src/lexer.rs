@@ -4,6 +4,7 @@
 
 use crate::diag::Error;
 use crate::preprocess::Stream;
+use crate::scan;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TokenKind {
@@ -357,21 +358,13 @@ impl<'a, 'input> Lexer<'a, 'input> {
     fn skip_comment(&mut self, line: bool) -> Result<(), Error> {
         let start = self.pos;
         self.pos += 2;
-        while let Some(&c) = self.src.get(self.pos) {
-            match c {
-                b'\n' | b'\r' if line => return Ok(()),
-                b'*' if !line && self.src.get(self.pos + 1) == Some(&b'/') => {
-                    self.pos += 2;
-                    return Ok(());
-                }
-                _ => self.pos += 1,
-            }
-        }
-        if line {
-            Ok(())
+        let rest = &self.src[self.pos..];
+        self.pos += if line {
+            scan::physical_line(rest).0
         } else {
-            Err(Error::at(start as u32, "unterminated comment"))
-        }
+            scan::block_end(rest).ok_or_else(|| Error::at(start as u32, "unterminated comment"))?
+        };
+        Ok(())
     }
 
     /// Skips whitespace and comments.

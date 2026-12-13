@@ -9,6 +9,7 @@ mod linker;
 mod object;
 mod parser;
 mod preprocess;
+mod scan;
 mod stats;
 mod types;
 
