@@ -72,6 +72,13 @@ pub struct Parser<'a> {
     pending_stmts: Vec<StmtId>,
 }
 
+// Left-associative operators wrap trees after parsing their operands. Keep
+// the height only while building the tree; code generation needs just the id.
+struct ParsedExpr {
+    id: ExprId,
+    height: u32,
+}
+
 struct FuncInfo<'a> {
     name: &'a str,
     params: u32,
@@ -346,7 +353,7 @@ impl<'a> Parser<'a> {
             self.add_local(name_tok, slot)?;
             if self.eat(TokenKind::Assign)? {
                 let value = self.assignment(ast)?;
-                let assign = ast.add_expr(Expr::Assign(slot, value));
+                let assign = ast.add_expr(Expr::Assign(slot, value.id));
                 self.pending_stmts.push(ast.add_stmt(Stmt::Expr(assign)));
             }
             if !self.eat(TokenKind::Comma)? {
@@ -392,7 +399,7 @@ impl<'a> Parser<'a> {
                 }
                 let value = self.expr(ast)?;
                 self.expect(TokenKind::Semi, "';'")?;
-                Stmt::Return(value)
+                Stmt::Return(value.id)
             }
             TokenKind::KwIf => {
                 self.bump()?;
@@ -402,13 +409,13 @@ impl<'a> Parser<'a> {
                     true => Some(self.stmt(ast)?),
                     false => None,
                 };
-                Stmt::If(cond, then, otherwise)
+                Stmt::If(cond.id, then, otherwise)
             }
             TokenKind::KwWhile => {
                 self.bump()?;
                 let cond = self.paren_expr(ast)?;
                 let body = self.loop_body(ast)?;
-                Stmt::While(cond, body)
+                Stmt::While(cond.id, body)
             }
             TokenKind::KwDo => {
                 self.bump()?;
@@ -416,7 +423,7 @@ impl<'a> Parser<'a> {
                 self.expect(TokenKind::KwWhile, "'while'")?;
                 let cond = self.paren_expr(ast)?;
                 self.expect(TokenKind::Semi, "';'")?;
-                Stmt::DoWhile(body, cond)
+                Stmt::DoWhile(body, cond.id)
             }
             TokenKind::KwFor => self.for_stmt(ast)?,
             TokenKind::KwBreak | TokenKind::KwContinue => {
@@ -442,7 +449,7 @@ impl<'a> Parser<'a> {
             _ => {
                 let value = self.expr(ast)?;
                 self.expect(TokenKind::Semi, "';'")?;
-                Stmt::Expr(value)
+                Stmt::Expr(value.id)
             }
         };
         self.depth -= 1;
@@ -463,16 +470,16 @@ impl<'a> Parser<'a> {
         } else {
             let value = self.expr(ast)?;
             self.expect(TokenKind::Semi, "';'")?;
-            Some(ast.add_stmt(Stmt::Expr(value)))
+            Some(ast.add_stmt(Stmt::Expr(value.id)))
         };
         let cond = match self.tok.kind {
             TokenKind::Semi => None,
-            _ => Some(self.expr(ast)?),
+            _ => Some(self.expr(ast)?.id),
         };
         self.expect(TokenKind::Semi, "';'")?;
         let step = match self.tok.kind {
             TokenKind::RParen => None,
-            _ => Some(self.expr(ast)?),
+            _ => Some(self.expr(ast)?.id),
         };
         self.expect(TokenKind::RParen, "')'")?;
         let body = self.loop_body(ast)?;
@@ -493,7 +500,7 @@ impl<'a> Parser<'a> {
         Ok(body)
     }
 
-    fn paren_expr(&mut self, ast: &mut Ast) -> Result<ExprId, Error> {
+    fn paren_expr(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         self.expect(TokenKind::LParen, "'('")?;
         let value = self.expr(ast)?;
         self.expect(TokenKind::RParen, "')'")?;
@@ -502,25 +509,29 @@ impl<'a> Parser<'a> {
 
     // Expressions
 
-    fn expr(&mut self, ast: &mut Ast) -> Result<ExprId, Error> {
+    fn node(&self, ast: &mut Ast, expr: Expr, height: u32) -> Result<ParsedExpr, Error> {
+        self.check_depth(self.depth + height)?;
+        Ok(ParsedExpr {
+            id: ast.add_expr(expr),
+            height,
+        })
+    }
+
+    fn expr(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         let mut left = self.assignment(ast)?;
-        let mut links = 0;
-        while self.tok.kind == TokenKind::Comma {
-            self.enter()?;
-            links += 1;
-            self.bump()?;
+        while self.eat(TokenKind::Comma)? {
             let right = self.assignment(ast)?;
-            left = ast.add_expr(Expr::Comma(left, right));
+            let height = 1 + left.height.max(right.height);
+            left = self.node(ast, Expr::Comma(left.id, right.id), height)?;
         }
-        self.depth -= links;
         Ok(left)
     }
 
-    fn assignment(&mut self, ast: &mut Ast) -> Result<ExprId, Error> {
+    fn assignment(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         self.enter()?;
         let mut result = self.conditional(ast)?;
         if let Some(op) = assign_op(self.tok.kind) {
-            let Expr::Local(slot) = ast.expr(result) else {
+            let Expr::Local(slot) = ast.expr(result.id) else {
                 return Err(Error::at(
                     self.tok.start,
                     "the left side of an assignment must be a variable",
@@ -528,16 +539,17 @@ impl<'a> Parser<'a> {
             };
             self.bump()?;
             let value = self.assignment(ast)?;
-            result = ast.add_expr(match op {
-                None => Expr::Assign(slot, value),
-                Some(op) => Expr::AssignOp(op, slot, value),
-            });
+            let expr = match op {
+                None => Expr::Assign(slot, value.id),
+                Some(op) => Expr::AssignOp(op, slot, value.id),
+            };
+            result = self.node(ast, expr, 1 + value.height)?;
         }
         self.depth -= 1;
         Ok(result)
     }
 
-    fn conditional(&mut self, ast: &mut Ast) -> Result<ExprId, Error> {
+    fn conditional(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         let cond = self.binary(ast, 1)?;
         if !self.eat(TokenKind::Question)? {
             return Ok(cond);
@@ -547,34 +559,39 @@ impl<'a> Parser<'a> {
         self.enter()?;
         let otherwise = self.conditional(ast)?;
         self.depth -= 1;
-        Ok(ast.add_expr(Expr::Conditional(cond, then, otherwise)))
+        let height = 1 + cond.height.max(then.height).max(otherwise.height);
+        self.node(
+            ast,
+            Expr::Conditional(cond.id, then.id, otherwise.id),
+            height,
+        )
     }
 
     /// Parses a run of binary operators of precedence `min_prec` or higher.
-    fn binary(&mut self, ast: &mut Ast, min_prec: u8) -> Result<ExprId, Error> {
+    fn binary(&mut self, ast: &mut Ast, min_prec: u8) -> Result<ParsedExpr, Error> {
         let mut left = self.unary(ast)?;
-        let mut links = 0;
         while let Some((op, prec)) = infix_op(self.tok.kind) {
             if prec < min_prec {
                 break;
             }
             self.enter()?;
-            links += 1;
             self.bump()?;
             // All binary operators group left to right, so the right operand
             // only takes operators that bind tighter.
             let right = self.binary(ast, prec + 1)?;
-            left = ast.add_expr(match op {
-                Infix::Op(op) => Expr::Binary(op, left, right),
-                Infix::LogicalAnd => Expr::LogicalAnd(left, right),
-                Infix::LogicalOr => Expr::LogicalOr(left, right),
-            });
+            self.depth -= 1;
+            let height = 1 + left.height.max(right.height);
+            let expr = match op {
+                Infix::Op(op) => Expr::Binary(op, left.id, right.id),
+                Infix::LogicalAnd => Expr::LogicalAnd(left.id, right.id),
+                Infix::LogicalOr => Expr::LogicalOr(left.id, right.id),
+            };
+            left = self.node(ast, expr, height)?;
         }
-        self.depth -= links;
         Ok(left)
     }
 
-    fn unary(&mut self, ast: &mut Ast) -> Result<ExprId, Error> {
+    fn unary(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         let tok = self.tok;
         let op = match tok.kind {
             TokenKind::Plus => UnaryOp::Plus,
@@ -592,20 +609,20 @@ impl<'a> Parser<'a> {
         let operand = self.unary_operand(ast)?;
 
         // A negative constant is one value, not an operation.
-        if let (UnaryOp::Negate, Expr::Int(value)) = (op, ast.expr(operand)) {
-            return Ok(ast.add_expr(Expr::Int(value.wrapping_neg())));
+        if let (UnaryOp::Negate, Expr::Int(value)) = (op, ast.expr(operand.id)) {
+            return self.node(ast, Expr::Int(value.wrapping_neg()), 0);
         }
-        Ok(ast.add_expr(Expr::Unary(op, operand)))
+        self.node(ast, Expr::Unary(op, operand.id), 1 + operand.height)
     }
 
-    fn unary_operand(&mut self, ast: &mut Ast) -> Result<ExprId, Error> {
+    fn unary_operand(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         self.enter()?;
         let operand = self.unary(ast)?;
         self.depth -= 1;
         Ok(operand)
     }
 
-    fn postfix(&mut self, ast: &mut Ast) -> Result<ExprId, Error> {
+    fn postfix(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         let mut value = self.primary(ast)?;
         while matches!(self.tok.kind, TokenKind::PlusPlus | TokenKind::MinusMinus) {
             let tok = self.bump()?;
@@ -618,11 +635,11 @@ impl<'a> Parser<'a> {
     fn increment(
         &mut self,
         ast: &mut Ast,
-        operand: ExprId,
+        operand: ParsedExpr,
         op: Token,
         postfix: bool,
-    ) -> Result<ExprId, Error> {
-        let Expr::Local(slot) = ast.expr(operand) else {
+    ) -> Result<ParsedExpr, Error> {
+        let Expr::Local(slot) = ast.expr(operand.id) else {
             return Err(Error::at(
                 op.start,
                 format!("the operand of '{}' must be a variable", self.text(op)),
@@ -632,20 +649,21 @@ impl<'a> Parser<'a> {
             TokenKind::PlusPlus => 1,
             _ => -1,
         };
-        Ok(ast.add_expr(Expr::Increment {
+        let expr = Expr::Increment {
             slot,
             delta,
             postfix,
-        }))
+        };
+        self.node(ast, expr, 1)
     }
 
-    fn primary(&mut self, ast: &mut Ast) -> Result<ExprId, Error> {
+    fn primary(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         let tok = self.tok;
         match tok.kind {
             TokenKind::Int => {
                 self.bump()?;
                 let value = int_value(self.text(tok)).map_err(|msg| Error::at(tok.start, msg))?;
-                Ok(ast.add_expr(Expr::Int(value)))
+                self.node(ast, Expr::Int(value), 0)
             }
             TokenKind::LParen => self.paren_expr(ast),
             TokenKind::Ident => {
@@ -660,7 +678,7 @@ impl<'a> Parser<'a> {
                             format!("'{name}' is a variable, not a function"),
                         ));
                     }
-                    return Ok(ast.add_expr(Expr::Local(slot)));
+                    return self.node(ast, Expr::Local(slot), 0);
                 }
                 match (self.func_ids.get(name), is_call) {
                     (Some(&func), true) => self.call(ast, func, tok),
@@ -686,13 +704,15 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses the arguments of a call to `func`, starting at the `(`.
-    fn call(&mut self, ast: &mut Ast, func: FuncId, name_tok: Token) -> Result<ExprId, Error> {
+    fn call(&mut self, ast: &mut Ast, func: FuncId, name_tok: Token) -> Result<ParsedExpr, Error> {
         self.bump()?;
         let base = self.pending_exprs.len();
+        let mut height = 1;
         if !self.eat(TokenKind::RParen)? {
             loop {
                 let arg = self.assignment(ast)?;
-                self.pending_exprs.push(arg);
+                height = height.max(1 + arg.height);
+                self.pending_exprs.push(arg.id);
                 if !self.eat(TokenKind::Comma)? {
                     break;
                 }
@@ -720,7 +740,7 @@ impl<'a> Parser<'a> {
 
         let args = ast.add_expr_list(&self.pending_exprs[base..]);
         self.pending_exprs.truncate(base);
-        Ok(ast.add_expr(Expr::Call(func, args)))
+        self.node(ast, Expr::Call(func, args), height)
     }
 
     // Tokens
@@ -729,7 +749,11 @@ impl<'a> Parser<'a> {
     /// when it is done; after an error nobody looks at `depth` any more.
     fn enter(&mut self) -> Result<(), Error> {
         self.depth += 1;
-        if self.depth > MAX_DEPTH {
+        self.check_depth(self.depth)
+    }
+
+    fn check_depth(&self, depth: u32) -> Result<(), Error> {
+        if depth > MAX_DEPTH {
             return Err(Error::at(
                 self.tok.start,
                 format!("nesting is too deep: the limit is {MAX_DEPTH} levels"),

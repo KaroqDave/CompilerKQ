@@ -97,7 +97,7 @@ Two things differ from what a C11 compiler does:
 
 - x86-64 Linux. kqcc itself and the programs it produces run nowhere else.
 - [Rust](https://www.rust-lang.org/tools/install) 1.85 or newer, to build it.
-- gcc, only to run the test suite.
+- gcc, GNU `timeout` and `sh`, only to run the test suite.
 
 ## Build
 
@@ -127,6 +127,9 @@ kqcc <file.c> [-o <output>]
 kqcc takes one source file and writes one executable. Its exit status is 0 on
 success, 1 when the source has an error or a file cannot be read or written,
 and 2 when the command line is wrong.
+
+The input and output must be different files. An existing executable is
+replaced only after the new one has been written successfully.
 
 ## How it works
 

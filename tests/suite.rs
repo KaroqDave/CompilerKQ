@@ -31,6 +31,21 @@ fn run(cmd: &mut Command) -> Output {
         .unwrap_or_else(|e| panic!("cannot run {cmd:?}: {e}"))
 }
 
+fn run_program(exe: &Path) -> Output {
+    // Every exit code, including timeout's usual 124, is a valid C result.
+    // Use a signal instead, and never let two matching crashes pass.
+    let output = run(Command::new("timeout")
+        .args(["--preserve-status", "--signal=KILL", "10s"])
+        .arg(exe));
+    assert!(
+        output.status.code().is_some(),
+        "{} timed out or crashed: {}",
+        exe.display(),
+        output.status
+    );
+    output
+}
+
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -60,8 +75,8 @@ fn programs_behave_as_with_gcc() {
             text(&reference.stderr)
         );
 
-        let got = run(&mut Command::new(&ours));
-        let want = run(&mut Command::new(&theirs));
+        let got = run_program(&ours);
+        let want = run_program(&theirs);
         if got.status != want.status {
             failures.push(format!(
                 "{name}: {}, but with gcc: {}",
@@ -113,6 +128,60 @@ fn bad_programs_are_rejected() {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
+#[test]
+fn output_cannot_replace_source() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let src = tmp.join("collision.c");
+    let hard = tmp.join("collision.hard");
+    let link = tmp.join("collision.link");
+    let source = b"int main(void) { return 42; }";
+    fs::write(&src, source).unwrap();
+    let _ = fs::remove_file(&hard);
+    let _ = fs::remove_file(&link);
+    fs::hard_link(&src, &hard).unwrap();
+    std::os::unix::fs::symlink(&src, &link).unwrap();
+    for path in [&src, &hard, &link] {
+        let result = run(Command::new(KQCC).arg(&src).arg("-o").arg(path));
+        assert_eq!(result.status.code(), Some(1));
+        assert!(text(&result.stderr).contains("input and output are the same file"));
+        assert_eq!(fs::read(path).unwrap(), source);
+    }
+}
+
+#[test]
+fn failed_write_preserves_previous_output() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let src = tmp.join("write_failure.c");
+    let exe = tmp.join("write_failure.kqcc");
+    let body = "x++;".repeat(300);
+    fs::write(
+        &src,
+        format!("int main(void) {{ int x = 0; {body} return x; }}"),
+    )
+    .unwrap();
+    fs::write(&exe, b"previous output").unwrap();
+
+    // Limit writes in the child only. Ignoring SIGXFSZ makes write return
+    // an error after a partial write instead of terminating the compiler.
+    let result = run(Command::new("sh")
+        .args([
+            "-c",
+            "ulimit -f 1 && trap '' XFSZ && exec \"$@\"",
+            "sh",
+            KQCC,
+        ])
+        .arg(&src)
+        .arg("-o")
+        .arg(&exe));
+    assert_eq!(result.status.code(), Some(1), "{}", text(&result.stderr));
+    assert!(text(&result.stderr).contains("cannot write"));
+    assert_eq!(fs::read(&exe).unwrap(), b"previous output");
+
+    let result = run(Command::new(KQCC).arg(&src).arg("-o").arg(&exe));
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert_eq!(run_program(&exe).status.code(), Some(44));
+}
+
 /// Compiles `source` with kqcc and returns the compiler's result and, when
 /// it succeeded, the exit status of the program.
 fn compile_and_run(name: &str, source: &str) -> (Output, Option<i32>) {
@@ -122,12 +191,10 @@ fn compile_and_run(name: &str, source: &str) -> (Output, Option<i32>) {
     fs::write(&src, source).unwrap();
 
     let compile = run(Command::new(KQCC).arg(&src).arg("-o").arg(&exe));
-    let status = compile.status.success().then(|| {
-        run(&mut Command::new(&exe))
-            .status
-            .code()
-            .expect("program exited")
-    });
+    let status = compile
+        .status
+        .success()
+        .then(|| run_program(&exe).status.code().unwrap());
     (compile, status)
 }
 
@@ -141,6 +208,17 @@ fn deep_nesting_is_compiled_or_rejected() {
 
     let parentheses = |n: usize| wrap(&format!("return {}7{};", "(".repeat(n), ")".repeat(n)));
     let sum = |n: usize| wrap(&format!("return 1{};", " + 1".repeat(n)));
+    // The two chains are parsed separately, but codegen visits both on
+    // one recursive path down the left operand.
+    let mixed = |n: usize| {
+        let inner = " + 0".repeat(n / 2);
+        let outer = ", 7".repeat(n - n / 2);
+        wrap(&format!("return (1{inner}){outer};"))
+    };
+    let nested_sums = |n: usize| {
+        let half = " + 0".repeat(n / 2);
+        wrap(&format!("return (3{half}){half};"))
+    };
     let negations = |n: usize| wrap(&format!("return {}1;", "!".repeat(n)));
     let assignments = |n: usize| wrap(&format!("int x; return {}3;", "x = ".repeat(n)));
     let blocks = |n: usize| wrap(&format!("{}return 9;{}", "{".repeat(n), "}".repeat(n)));
@@ -152,7 +230,9 @@ fn deep_nesting_is_compiled_or_rejected() {
     };
 
     type Case<'a> = (&'a str, &'a dyn Fn(usize) -> String, i32);
-    let cases: [Case; 6] = [
+    let cases: [Case; 8] = [
+        ("mixed", &mixed, 7),
+        ("nested_sums", &nested_sums, 3),
         ("parentheses", &parentheses, 7),
         ("sum", &sum, (1 + (LIMIT - 100) as i32) % 256),
         ("negations", &negations, 1),

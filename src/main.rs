@@ -9,7 +9,8 @@ mod parser;
 
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
 use std::process::ExitCode;
 use std::thread;
 
@@ -75,7 +76,7 @@ fn main() -> ExitCode {
     };
 
     let exe = elf::executable(&image.code, image.entry);
-    if let Err(e) = write_executable(&opts.output, &exe) {
+    if let Err(e) = write_executable(&opts.input, Path::new(&opts.output), &exe) {
         eprintln!("kqcc: error: cannot write '{}': {e}", opts.output);
         return ExitCode::FAILURE;
     }
@@ -127,17 +128,46 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
     })
 }
 
-fn write_executable(path: &str, bytes: &[u8]) -> io::Result<()> {
-    // Remove the old file first: a program that is running cannot be
-    // overwritten in place, and an existing file would keep its old mode.
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
+fn write_executable(input: &str, output: &Path, bytes: &[u8]) -> io::Result<()> {
+    match fs::metadata(output) {
+        Ok(dest) => {
+            let src = fs::metadata(input)?;
+            if (src.dev(), src.ino()) == (dest.dev(), dest.ino()) {
+                return Err(io::Error::other("input and output are the same file"));
+            }
+            if !dest.is_file() {
+                return Err(io::Error::other("output is not a regular file"));
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
     }
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o755)
-        .open(path)?
-        .write_all(bytes)
+
+    // Rename within the output directory so even a running executable can
+    // be replaced, and a failed write leaves the previous output intact.
+    let mut attempt = 0;
+    let (temp, mut file) = loop {
+        let temp = output.with_file_name(format!(".kqcc-{}-{attempt}", std::process::id()));
+        attempt += 1;
+        if temp == output {
+            continue;
+        }
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&temp)
+        {
+            Ok(file) => break (temp, file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let result = file.write_all(bytes);
+    drop(file);
+    let result = result.and_then(|()| fs::rename(&temp, output));
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
 }

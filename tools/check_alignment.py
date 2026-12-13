@@ -39,22 +39,24 @@ def step_through_program():
     gdb.execute("starti", to_string=True)
     inferior = gdb.selected_inferior()
     entries = misaligned = steps = 0
-    finished = False
-    while steps < MAX_STEPS:
-        try:
-            pc = int(gdb.parse_and_eval("$pc"))
-            if bytes(inferior.read_memory(pc, 4)) == FUNCTION_START:
-                entries += 1
-                rsp = int(gdb.parse_and_eval("$rsp"))
-                if rsp % 16 != 8:
-                    misaligned += 1
-                    print(f"misaligned: function at {pc:#x} starts with rsp = {rsp:#x}")
-            gdb.execute("stepi", to_string=True)
-            steps += 1
-        except gdb.error:
-            # No process any more: the program has exited.
-            finished = True
-            break
+    exit_event = None
+
+    def exited(event):
+        nonlocal exit_event
+        exit_event = event
+
+    gdb.events.exited.connect(exited)
+    while steps < MAX_STEPS and exit_event is None:
+        pc = int(gdb.parse_and_eval("$pc"))
+        if bytes(inferior.read_memory(pc, 4)) == FUNCTION_START:
+            entries += 1
+            rsp = int(gdb.parse_and_eval("$rsp"))
+            if rsp % 16 != 8:
+                misaligned += 1
+                print(f"misaligned: function at {pc:#x} starts with rsp = {rsp:#x}")
+        gdb.execute("stepi", to_string=True)
+        steps += 1
+    finished = hasattr(exit_event, "exit_code")
     print(f"RESULT entries={entries} misaligned={misaligned} steps={steps} finished={int(finished)}")
 
 
@@ -99,8 +101,8 @@ def main():
             result = re.search(
                 r"RESULT entries=(\d+) misaligned=(\d+) steps=(\d+) finished=(\d)", stepped.stdout
             )
-            if result is None:
-                print(f"{source}: gdb gave no result:\n{stepped.stdout}{stepped.stderr}", end="")
+            if stepped.returncode != 0 or result is None:
+                print(f"{source}: gdb failed:\n{stepped.stdout}{stepped.stderr}", end="")
                 failed = True
                 continue
             entries, misaligned, steps, finished = map(int, result.groups())
@@ -109,7 +111,7 @@ def main():
                     print(f"{source}: {line}")
             note = "" if finished else f", stopped after {steps} instructions"
             print(f"{source}: {entries} function entries, {misaligned} misaligned{note}")
-            failed = failed or misaligned > 0
+            failed = failed or not finished or entries == 0 or misaligned > 0
     return 1 if failed else 0
 
 

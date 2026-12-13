@@ -180,6 +180,7 @@ impl<'a> Lexer<'a> {
     fn unexpected(&self, c: u8) -> Error {
         let pos = self.pos as u32;
         match c {
+            b'\\' if self.line_splice() => self.splice_error(),
             b'#' => Error::at(pos, "preprocessor directives are not supported yet"),
             b'"' => Error::at(pos, "string literals are not supported yet"),
             b'\'' => Error::at(pos, "character constants are not supported yet"),
@@ -198,23 +199,45 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    fn line_splice(&self) -> bool {
+        matches!(self.src.get(self.pos + 1), Some(b'\n' | b'\r'))
+    }
+
+    fn splice_error(&self) -> Error {
+        Error::at(self.pos as u32, "line splicing is not supported yet")
+    }
+
+    // C splices physical lines before recognizing either kind of comment.
+    // Ignoring a splice here could turn commented-out code into a statement.
+    fn skip_comment(&mut self, line: bool) -> Result<(), Error> {
+        let start = self.pos;
+        self.pos += 2;
+        while let Some(&c) = self.src.get(self.pos) {
+            match c {
+                b'\\' if self.line_splice() => return Err(self.splice_error()),
+                b'\n' | b'\r' if line => return Ok(()),
+                b'*' if !line && self.src.get(self.pos + 1) == Some(&b'/') => {
+                    self.pos += 2;
+                    return Ok(());
+                }
+                _ => self.pos += 1,
+            }
+        }
+        if line {
+            Ok(())
+        } else {
+            Err(Error::at(start as u32, "unterminated comment"))
+        }
+    }
+
     /// Skips whitespace and comments.
     fn skip_trivia(&mut self) -> Result<(), Error> {
         loop {
             match self.src.get(self.pos) {
                 Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C) => self.pos += 1,
                 Some(b'/') => match self.src.get(self.pos + 1) {
-                    Some(b'/') => {
-                        let rest = &self.src[self.pos..];
-                        self.pos += rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
-                    }
-                    Some(b'*') => {
-                        let body = &self.src[self.pos + 2..];
-                        let Some(end) = body.windows(2).position(|w| w == b"*/") else {
-                            return Err(Error::at(self.pos as u32, "unterminated comment"));
-                        };
-                        self.pos += 2 + end + 2;
-                    }
+                    Some(b'/') => self.skip_comment(true)?,
+                    Some(b'*') => self.skip_comment(false)?,
                     _ => return Ok(()),
                 },
                 _ => return Ok(()),

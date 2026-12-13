@@ -5,8 +5,9 @@ and what a change needs before it can be merged.
 
 ## Setup
 
-You need x86-64 Linux, Rust 1.85 or newer, and gcc. gcc is the reference the
-tests compare against.
+You need x86-64 Linux and Rust 1.85 or newer. The tests use gcc as the
+reference compiler, GNU `timeout` to bound program execution, and `sh` to
+simulate a failed write.
 
 ```sh
 cargo build
@@ -75,7 +76,7 @@ generator.
 |--------|----------------|------------|
 | [`random_programs.py`](tools/random_programs.py) | Generates random C programs and compares what they do when built with kqcc and with gcc. | gcc |
 | [`check_alignment.py`](tools/check_alignment.py) | Steps through programs built by kqcc and checks that the stack is aligned whenever a function starts, as the ABI requires. Nothing else notices when it is not. | gdb |
-| [`malformed_inputs.py`](tools/malformed_inputs.py) | Feeds kqcc thousands of broken inputs. It must report an error each time, never crash. | |
+| [`malformed_inputs.py`](tools/malformed_inputs.py) | Mutates programs and generates random inputs. kqcc must either compile or report an error, never crash or hang. | |
 
 ```sh
 tools/random_programs.py --count 2000

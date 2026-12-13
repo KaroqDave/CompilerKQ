@@ -15,11 +15,11 @@ The last form writes one large program, as input for timing the compiler.
 The programs only use what kqcc supports, and their behaviour is fully
 defined, so that any difference is a bug in kqcc and not a liberty gcc took:
 
-- Every arithmetic result is reduced with `% 1024`, so nothing overflows.
-- Divisors are `(x & 7) + 1`, shift counts `x & 7`, shifted values `x & 255`.
-- Assignments inside an expression only go to "scratch" variables, each at
-  most once per expression, and scratch variables are never read inside an
-  expression. No order of evaluation can then change the result.
+- Every generated subexpression is in [-1023, 1023], so even the product
+  of two operands fits in an int. GCC also checks for undefined behaviour.
+- Divisors are `(x & 7) + 1`, shift counts `x & 7`, left operands of `<<` are `x & 255`.
+- Each scratch variable is used by at most one assignment or increment per
+  expression, so no order of evaluation can change the result.
 - Every variable is initialised where it is declared.
 - Loops run a small fixed number of times, and functions are in levels that
   only call lower levels, so every program ends quickly.
@@ -82,14 +82,16 @@ class Generator:
             return f"({sub()} {rng.choice(['/', '%'])} (({sub()} & 7) + 1))"
         if kind < 0.41:
             if rng.random() < 0.5:
-                return f"(({sub()} & 255) << ({sub()} & 7))"
+                return f"((({sub()} & 255) << ({sub()} & 7)) % 1024)"
             return f"({sub()} >> ({sub()} & 7))"
         if kind < 0.53:
             return f"({sub()} {rng.choice(COMPARISONS)} {sub()})"
         if kind < 0.61:
             return f"({sub()} {rng.choice(['&&', '||'])} {sub()})"
         if kind < 0.68:
-            return f"({rng.choice(['-', '~', '!', '+'])}{sub()})"
+            op = rng.choice(["-", "~", "!", "+"])
+            value = f"({op}{sub()})"
+            return f"({value} % 1024)" if op == "~" else value
         if kind < 0.75:
             return f"({sub()} ? {sub()} : {sub()})"
         callable_ = [f for f in self.functions if f[2] < self.level]
@@ -103,10 +105,14 @@ class Generator:
                 return f"({target} = {sub()})"
             if form < 0.7:
                 op = rng.choice(["+=", "-=", "*=", "&=", "|=", "^="])
-                return f"({target} {op} {sub()})"
-            if form < 0.8:
-                return f"({target} {rng.choice(['/=', '%='])} (({sub()} & 7) + 1))"
-            return rng.choice([f"({target}++)", f"(++{target})", f"({target}--)", f"(--{target})"])
+                update = f"({target} {op} {sub()})"
+            elif form < 0.8:
+                update = f"({target} {rng.choice(['/=', '%='])} (({sub()} & 7) + 1))"
+            else:
+                update = rng.choice([f"({target}++)", f"(++{target})", f"({target}--)", f"(--{target})"])
+            # Normalize before reading, not after a statement: a jump or a
+            # loop condition can bypass a trailing normalization entirely.
+            return f"({target} %= 1024, {update} % 1024)"
         if kind < 0.97:
             return f"({sub()}, {sub()})"
         return f"(({sub()} + {sub()}) % 1024)"
@@ -138,11 +144,6 @@ class Generator:
 
     # Statements
 
-    def rewrap(self, scratch, indent):
-        """Statements that bring the scratch variables back into range after
-        an expression may have assigned them."""
-        return "".join(f"{indent}{name} %= 1024;\n" for name in scratch)
-
     def block(self, readable, assignable, scratch, indent, depth, in_loop):
         """A few statements, as the contents of a new block."""
         self.declared.append(set())
@@ -161,17 +162,13 @@ class Generator:
                     out += f"{indent}{rng.choice(assignable)} = {self.value(readable, scratch)};\n"
                 else:
                     out += self.declaration(readable, assignable, scratch, indent)
-                out += self.rewrap(scratch, indent)
             elif kind < 0.45:
                 out += f"{indent}if ({self.condition(readable, scratch)}) {{\n"
-                out += self.rewrap(scratch, inner)
                 out += self.block(readable, assignable, scratch, inner, depth - 1, in_loop)
                 if rng.random() < 0.6:
                     out += f"{indent}}} else {{\n"
-                    out += self.rewrap(scratch, inner)
                     out += self.block(readable, assignable, scratch, inner, depth - 1, in_loop)
                 out += f"{indent}}}\n"
-                out += self.rewrap(scratch, indent)
             elif kind < 0.62:
                 counter = self.fresh("i")
                 out += f"{indent}for (int {counter} = 0; {counter} < {rng.randint(1, 4)}; {counter}++) {{\n"
@@ -183,18 +180,15 @@ class Generator:
             elif kind < 0.80 and in_loop:
                 jump = rng.choice(["break", "continue"])
                 out += f"{indent}if ({self.condition(readable, scratch)}) {jump};\n"
-                out += self.rewrap(scratch, indent)
             elif kind < 0.86:
                 result = self.value(readable, scratch, 2)
                 out += f"{indent}if ({self.condition(readable, scratch)}) return {result};\n"
-                out += self.rewrap(scratch, indent)
             elif kind < 0.93:
                 out += f"{indent}{{\n"
                 out += self.block(readable, assignable, scratch, inner, depth - 1, in_loop)
                 out += f"{indent}}}\n"
             else:
                 out += f"{indent}{self.value(readable, scratch)};\n"
-                out += self.rewrap(scratch, indent)
         return out
 
     def declaration(self, readable, assignable, scratch, indent):
@@ -285,7 +279,8 @@ def program(seed, function_count=None):
 
 
 def compare(kqcc, seeds, keep_dir, timeout):
-    counts = {"same": 0, "different": 0, "rejected by kqcc": 0, "rejected by gcc": 0, "too slow": 0}
+    counts = {"same": 0, "different": 0, "rejected by kqcc": 0, "rejected by gcc": 0,
+              "invalid reference": 0, "too slow": 0}
 
     def keep(source_path, seed, why):
         os.makedirs(keep_dir, exist_ok=True)
@@ -302,7 +297,8 @@ def compare(kqcc, seeds, keep_dir, timeout):
                 f.write(program(seed))
 
             reference = subprocess.run(
-                ["gcc", "-O0", "-w", "-o", theirs, source_path], capture_output=True, text=True
+                ["gcc", "-O0", "-w", "-fsanitize=undefined", "-fsanitize-undefined-trap-on-error",
+                 "-o", theirs, source_path], capture_output=True, text=True
             )
             if reference.returncode != 0:
                 # The generator wrote something that is not valid C.
@@ -320,6 +316,11 @@ def compare(kqcc, seeds, keep_dir, timeout):
                 expected = subprocess.run([theirs], timeout=timeout).returncode
             except subprocess.TimeoutExpired:
                 counts["too slow"] += 1
+                keep(source_path, seed, "gcc program timed out")
+                continue
+            if expected < 0:
+                counts["invalid reference"] += 1
+                keep(source_path, seed, f"sanitized gcc program died from signal {-expected}")
                 continue
             try:
                 actual = subprocess.run([ours], timeout=timeout).returncode
@@ -373,8 +374,7 @@ def main():
         os.path.abspath(args.kqcc), range(args.seed, args.seed + args.count), args.keep, args.timeout
     )
     print(", ".join(f"{n} {what}" for what, n in counts.items() if n or what == "same"))
-    failed = counts["different"] + counts["rejected by kqcc"] + counts["rejected by gcc"]
-    return 1 if failed else 0
+    return 0 if counts["same"] == args.count else 1
 
 
 if __name__ == "__main__":

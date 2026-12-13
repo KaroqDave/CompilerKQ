@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+### Fixed
+
+- Refuse to overwrite the input source and preserve an existing executable
+  if writing its replacement fails.
+- Enforce the nesting limit across combinations of expression operators.
+- Reject backslash-newline continuations, including inside comments, rather
+  than compiling code that should be commented out.
+
 ### Added
 
 - Functions with `int` parameters, calls with any number of arguments,
