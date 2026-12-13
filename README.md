@@ -153,6 +153,9 @@ syscall
   stage timings, token and macro counts, allocations and peak resident memory.
 - **Parallel compilation** of independent source files with a shared job
   limit. Each file has its own preprocessor, parser and code generator.
+- **Incremental compilation** with `--incremental <dir>`. Reuse machine
+  code across builds after checking each function's resolved types,
+  operations and calling convention. Report reuse with `--stats`.
 - **Built-in linker** for x86-64 ELF objects. Combine C sources and object
   files into a static executable or import functions and data from glibc
   and, with `-lm`, libm. Use `-c` to keep the relocatable objects.
@@ -208,6 +211,7 @@ kqcc [options] <file.c|file.o> ...
   -I <dir>       search <dir> before system headers
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
+  --incremental <dir>  cache machine code for unchanged functions
   --stats        report compilation times and counters on stderr
   -h, --help     show this help
   -V, --version  show the version
@@ -229,6 +233,22 @@ kqcc main.c helper.o -lm -o program
 With `-c`, each source produces a separate object in the current directory.
 Two files with the same output name are an error. With `-E`, results go to
 stdout in input order. In either mode, `-o` requires a single input.
+
+For incremental builds, use the same private cache directory each time.
+
+```sh
+kqcc --incremental target/kq-cache --stats -j4 main.c helper.c -o program
+```
+
+This works with executables and `-c`. The first build populates the cache.
+Later builds still preprocess and parse each file, so edits to headers,
+macros and declarations take effect. kqcc reuses matching function bodies
+and resolves calls and addresses against the current program. `-E` skips
+the cache. The [measurements](CONTRIBUTING.md#incremental-compilation)
+show the time and memory costs.
+
+The directory contains machine code. Use a directory you trust and keep
+it separate from sources and outputs. You can delete it between builds.
 
 The linker accepts kqcc objects and ordinary x86-64 gcc objects with
 supported sections and relocations. It resolves local and global symbols,
@@ -253,6 +273,7 @@ replaced only after the new one has been written successfully.
 | Types | [`src/types.rs`](src/types.rs) | Tracks object sizes, alignment, array bounds and struct members. |
 | Syntax tree | [`src/ast.rs`](src/ast.rs) | The tree of one function, as flat arrays that are reused for the next function. |
 | Code generator | [`src/codegen.rs`](src/codegen.rs) | Emits x86-64 machine code from the tree, plus the few instructions that call `main` and exit. |
+| Function cache | [`src/codegen/cache.rs`](src/codegen/cache.rs) | Compares resolved trees and restores machine code with references to the current symbols. |
 | ELF writer | [`src/elf.rs`](src/elf.rs) | Lays out executable code and, when needed, a separate writable data segment with zero-filled storage. |
 | Object writer | [`src/object.rs`](src/object.rs) | Emits ELF sections, symbols and relocations. |
 | Linker | [`src/linker.rs`](src/linker.rs), [`src/linker/`](src/linker/) | Reads ELF objects, resolves references and prepares dynamic imports. |
@@ -345,8 +366,9 @@ headers, macro expansion and native multi-file builds separately.
 - [x] **15. Faster lexical scanning.** Compare word-at-a-time and SIMD scanning
       with the baseline x86-64 implementation.
       [Measurements](CONTRIBUTING.md#lexical-scanning).
-- [ ] **16. Incremental compilation.** Reuse machine code for unchanged
+- [x] **16. Incremental compilation.** Reuse machine code for unchanged
       functions after validating their dependencies.
+      [Measurements](CONTRIBUTING.md#incremental-compilation).
 
 ### Not planned
 

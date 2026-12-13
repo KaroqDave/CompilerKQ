@@ -587,6 +587,135 @@ fn driver(dir: &Path, args: &[&str]) -> Output {
         .args(args))
 }
 
+fn incremental_build(dir: &Path, args: &[&str], emitted: usize, reused: usize) {
+    let output = run(Command::new(KQCC)
+        .current_dir(dir)
+        .args(["--incremental", "cache", "--stats"])
+        .args(args));
+    let stats = text(&output.stderr);
+    assert!(output.status.success(), "{args:?}\n{stats}");
+    assert!(
+        stats.contains(&format!("functions emitted: {emitted}\n")),
+        "{stats}"
+    );
+    assert!(
+        stats.contains(&format!("functions reused: {reused}\n")),
+        "{stats}"
+    );
+}
+
+fn incremental_dir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    fs::create_dir_all(&dir).unwrap();
+    let cache = dir.join("cache");
+    if cache.exists() {
+        fs::remove_dir_all(cache).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn incremental_rebinds_calls_and_addresses_in_executables_and_objects() {
+    let dir = incremental_dir("incremental");
+    fs::write(dir.join("input.c"), include_str!("run/incremental.c")).unwrap();
+    incremental_build(&dir, &["input.c"], 3, 0);
+    incremental_build(&dir, &["input.c"], 3, 3);
+    assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(42));
+
+    // The new function shifts all function IDs. step changes size and
+    // both address spaces move, but apply and main can still be reused.
+    incremental_build(&dir, &["-DMOVE", "input.c"], 4, 2);
+    assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(41));
+    incremental_build(&dir, &["-c", "-DMOVE", "input.c"], 4, 4);
+    for (mode, file) in [(&[][..], "a.out"), (&["-c"][..], "input.o")] {
+        let cached = fs::read(dir.join(file)).unwrap();
+        let result = run(Command::new(KQCC)
+            .current_dir(&dir)
+            .args(mode)
+            .args(["-DMOVE", "input.c"]));
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        assert_eq!(cached, fs::read(dir.join(file)).unwrap());
+    }
+    // A second edit must retain the cached changes to extra and step.
+    let edited = include_str!("run/incremental.c").replace("apply(2)", "apply(3)");
+    fs::write(dir.join("input.c"), edited).unwrap();
+    incremental_build(&dir, &["-DMOVE", "input.c"], 4, 3);
+    incremental_build(&dir, &["-DMOVE", "input.c"], 4, 4);
+    assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(43));
+}
+
+#[test]
+fn incremental_checks_header_dependencies_and_preserves_diagnostics() {
+    let dir = incremental_dir("incremental-headers");
+    fs::write(dir.join("value.h"), "struct S { int x; };\n#define ADD 2\n").unwrap();
+    fs::write(
+        dir.join("lib.c"),
+        "#include \"value.h\"\nint size(void) { return sizeof(struct S); }
+int read(struct S *p) { return p->x + ADD; }
+int constant(void) { return 7; }",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("main.c"),
+        "#include \"value.h\"\nint size(void); int read(struct S *);
+struct S s = { .x = 36 };
+int main(void) { return read(&s) + size(); }",
+    )
+    .unwrap();
+    let args = ["-j2", "main.c", "lib.c"];
+    incremental_build(&dir, &args, 4, 0);
+    assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(42));
+    fs::write(dir.join("value.h"), "struct S { int x; };\n#define ADD 3\n").unwrap();
+    incremental_build(&dir, &args, 4, 3);
+    assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(43));
+    // The new object width also changes the tree for &s in main.
+    fs::write(
+        dir.join("value.h"),
+        "struct S { long y; int x; };\n#define ADD 3\n",
+    )
+    .unwrap();
+    incremental_build(&dir, &args, 4, 1);
+    assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(55));
+
+    let good = fs::read(dir.join("lib.c")).unwrap();
+    fs::write(
+        dir.join("lib.c"),
+        "int constant(void) { return 8; } int bad(void) { return missing; }",
+    )
+    .unwrap();
+    let failed = driver(&dir, &["--incremental", "cache", "-c", "lib.c"]);
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(text(&failed.stderr).contains("undeclared variable 'missing'"));
+    fs::write(dir.join("lib.c"), good).unwrap();
+    incremental_build(&dir, &["-j1", "lib.c", "main.c"], 4, 4);
+}
+
+#[test]
+fn incremental_ignores_damaged_snapshots_and_skips_preprocessing_only() {
+    let dir = incremental_dir("incremental-cache");
+    fs::write(dir.join("input.c"), "int main(void) { return 42; }").unwrap();
+    let missing = driver(&dir, &["input.c", "--incremental"]);
+    assert_eq!(missing.status.code(), Some(2));
+    incremental_build(&dir, &["-E", "input.c"], 0, 0);
+    assert!(!dir.join("cache").exists());
+    incremental_build(&dir, &["input.c"], 1, 0);
+    let path = fs::read_dir(dir.join("cache"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut bytes = fs::read(&path).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    for damaged in [&bytes[..], &bytes[..3]] {
+        fs::write(&path, damaged).unwrap();
+        incremental_build(&dir, &["input.c"], 1, 0);
+        incremental_build(&dir, &["input.c"], 1, 1);
+        assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(42));
+    }
+}
+
 #[test]
 fn stats_combine_workers_without_changing_output() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stats");

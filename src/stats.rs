@@ -18,6 +18,7 @@ pub enum Metric {
     Filter,
     Parse,
     Codegen,
+    Cache,
     Emit,
     Link,
     Write,
@@ -29,6 +30,7 @@ pub enum Metric {
     Lookups,
     Expansions,
     Functions,
+    Reused,
     Allocations,
     Reallocations,
 }
@@ -107,6 +109,7 @@ pub fn report(start: Instant) {
         (Filter, "  system declarations"),
         (Parse, "parsing (includes on-demand lexing)"),
         (Codegen, "machine code"),
+        (Cache, "function cache"),
         (Emit, "object/ELF generation"),
         (Link, "linking"),
         (Write, "output write"),
@@ -127,6 +130,7 @@ pub fn report(start: Instant) {
         (Lookups, "macro lookups"),
         (Expansions, "macro expansions"),
         (Functions, "functions emitted"),
+        (Reused, "functions reused"),
         (Allocations, "allocations"),
         (Reallocations, "reallocations"),
     ] {

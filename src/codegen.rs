@@ -29,6 +29,9 @@ pub struct Image {
 const SYS_EXIT_GROUP: i32 = 231;
 
 mod abi;
+mod cache;
+
+pub use cache::Cache;
 
 /// The integer argument registers, in order.
 const ARG_REGS: [Reg; REGISTER_ARGS as usize] =
@@ -36,6 +39,7 @@ const ARG_REGS: [Reg; REGISTER_ARGS as usize] =
 
 pub struct Codegen {
     asm: Asm,
+    recording: Option<cache::Recording>,
     /// Byte range of each function defined so far, by id.
     funcs: Vec<Option<Range<usize>>>,
     /// Calls to fill in at the end: where the displacement is, and the callee.
@@ -68,6 +72,7 @@ impl Codegen {
     pub fn new() -> Self {
         Codegen {
             asm: Asm::default(),
+            recording: None,
             funcs: Vec::new(),
             calls: Vec::new(),
             too_large: false,
@@ -80,13 +85,24 @@ impl Codegen {
         }
     }
 
-    pub fn function(&mut self, func: &Function, ast: &Ast) {
+    pub fn function(&mut self, func: &Function, ast: &Ast, cache: Option<&mut Cache<'_>>) {
+        use crate::stats::Metric;
+
         let index = func.id.0 as usize;
         if self.funcs.len() <= index {
             self.funcs.resize(index + 1, None);
         }
         let start = self.asm.code.len();
 
+        if let Some(cache) = cache {
+            cache.function(self, func, ast);
+        } else {
+            Metric::Codegen.time(|| self.generate(func, ast));
+        }
+        self.funcs[index] = Some(start..self.asm.code.len());
+    }
+
+    fn generate(&mut self, func: &Function, ast: &Ast) {
         self.prologue(func);
 
         // Reserve the parser's labels before allocating internal ones.
@@ -101,14 +117,13 @@ impl Codegen {
         if !ends_with_return {
             // Running off the end of main returns 0 (C11 5.1.2.2.3). For any
             // other function the caller may not use the value.
-            if func.is_main {
+            if func.name == "main" {
                 self.asm.xor(Reg::Rax, Reg::Rax);
             }
             self.asm.leave();
             self.asm.ret();
         }
 
-        self.funcs[index] = Some(start..self.asm.code.len());
         for (at, label) in std::mem::take(&mut self.jumps) {
             let target = self.labels[label.0 as usize].expect("every label is placed");
             self.patch(at, target);
@@ -464,12 +479,12 @@ impl Codegen {
                 self.target(ast, value, reg)
             }
             Expr::Function(func) => {
-                self.asm.data_address(reg, DataRef::Function(func));
+                self.data_address(reg, DataRef::Function(func), id);
                 (Mem::Indirect(reg), Width::Pointer)
             }
             Expr::Local(slot, width) => (Mem::Slot(slot), width),
             Expr::Global(data, width) => {
-                self.asm.data_address(reg, data);
+                self.data_address(reg, data, id);
                 (Mem::Indirect(reg), width)
             }
             Expr::Deref(address, width) => {
@@ -544,6 +559,14 @@ impl Codegen {
         }
     }
 
+    fn data_address(&mut self, reg: Reg, data: DataRef, id: ExprId) {
+        let at = self.asm.data_address(reg);
+        self.asm.addresses.push((at, data));
+        if let Some(recording) = &mut self.recording {
+            recording.address(at, id);
+        }
+    }
+
     /// Loads a constant or a variable into `reg`, touching nothing else.
     fn load_simple(&mut self, ast: &Ast, reg: Reg, id: ExprId) {
         match ast.expr(id) {
@@ -559,10 +582,10 @@ impl Codegen {
                     },
                 );
             }
-            Expr::Function(func) => self.asm.data_address(reg, DataRef::Function(func)),
+            Expr::Function(func) => self.data_address(reg, DataRef::Function(func), id),
             Expr::Local(slot, width) => self.asm.load(reg, Mem::Slot(slot), width),
             Expr::Global(data, width) => {
-                self.asm.data_address(reg, data);
+                self.data_address(reg, data, id);
                 self.asm.load(reg, Mem::Indirect(reg), width);
             }
             _ => unreachable!("not a constant or a variable"),
@@ -877,11 +900,12 @@ impl Asm {
 
     /// Use an absolute immediate: the offset of a global in BSS need not
     /// fit a signed 32-bit displacement from the instruction pointer.
-    fn data_address(&mut self, reg: Reg, data: DataRef) {
+    fn data_address(&mut self, reg: Reg) -> usize {
         self.code
             .extend([0x48 | u8::from(reg.is_extended()), 0xB8 | reg.low()]);
-        self.addresses.push((self.code.len(), data));
+        let at = self.code.len();
         self.code.extend([0; 8]);
+        at
     }
 
     fn address(&mut self, dst: Reg, mem: Mem) {

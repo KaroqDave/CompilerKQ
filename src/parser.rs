@@ -39,7 +39,7 @@ pub struct Parser<'a, 'input> {
     func_ids: HashMap<&'a str, FuncId>,
     globals: HashMap<&'a str, (Ty, DataRef)>,
     symbols: Vec<ObjectSymbol<'a>>,
-    inline_bodies: Vec<(Function, Ast)>,
+    inline_bodies: Vec<(Function<'a>, Ast)>,
     tags: Vec<(&'a str, Ty)>,
     defining: Vec<Ty>,
     types: Types<'a>,

@@ -186,6 +186,9 @@ impl Codegen {
         if let Expr::Function(id) = ast.expr(func) {
             let at = self.asm.call();
             self.calls.push((at, id));
+            if let Some(recording) = &mut self.recording {
+                recording.call(at, func);
+            }
         } else {
             self.asm.call_reg(Reg::R11);
         }

@@ -412,6 +412,46 @@ with 60 copies of `b` in the comment. End each line with LF.
 The remaining inputs use the [benchmark](#compilation-benchmarks) sources
 and flags, with only `sqlite3.c` for SQLite.
 
+#### Incremental compilation
+
+In step 16, `--incremental <dir>` stores each source's functions by name.
+The cache compares the full encoding of the resolved tree, including
+parameter locations, frame layout, widths, operations and constants.
+This keeps a change to a macro, record layout or calling convention
+visible even if the function's source text stays the same.
+
+Function IDs and data offsets can move between builds. Each cached call
+or address records its offset within the function and the index of the
+expression that supplied the target. On reuse, the generator takes the
+target from the current tree. The usual ELF and object writers handle
+the resulting references. Static data is built afresh.
+
+A successful compilation saves a snapshot with a checksum. Small edits
+go in a separate file tied to that snapshot. Once the updates reach half
+the snapshot size, kqcc writes a new snapshot. Replacing the compiler
+or failing a checksum makes old entries unavailable. Use `--stats` to
+see how many of the functions emitted were reused. The function cache
+timer includes validation, replay and cache I/O.
+
+| Serial build | No cache (ms) | Empty cache (ms) | Unchanged (ms) | One edit (ms) |
+|---|---:|---:|---:|---:|
+| Generated 3,000 | 122.579 | 137.511 | 119.969 | 119.918 |
+| SQLite 3.50.4 engine | 84.498 | 89.114 | 83.757 | 84.037 |
+
+These are median times for a release build on logical CPU 4 of the
+[README machine](README.md#compilation-benchmarks). Each case had one
+warm-up and 15 timed `-c` invocations, rotating the starting case each
+round. Use the generated benchmark file and `sqlite3.c` alone. Give
+the empty-cache case a fresh directory every time. For the edit case,
+append `int kqcc_check(void) { return 0; }` and increment the constant
+each round. Every object matched a build without caching byte for byte.
+
+The edit reused 3,001 functions in the generated file and 2,548 in
+SQLite. The time savings were small because preprocessing and parsing
+still dominate. Holding the snapshot also raised peak RSS. In separate
+`--stats` runs on unchanged files with the extra function, the generated
+input went from 26,432 to 45,564 KiB and SQLite from 28,740 to 35,616 KiB.
+
 ## Code style
 
 - `cargo fmt` decides the formatting.

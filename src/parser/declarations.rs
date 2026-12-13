@@ -74,7 +74,7 @@ impl<'a> HeaderTypes<'a> {
 }
 
 impl<'a> Parser<'a, '_> {
-    pub fn next_function(&mut self, ast: &mut Ast) -> Result<Option<Function>, Error> {
+    pub fn next_function(&mut self, ast: &mut Ast) -> Result<Option<Function<'a>>, Error> {
         loop {
             ast.clear();
             if self.tok.kind == TokenKind::Eof {
@@ -326,7 +326,7 @@ impl<'a> Parser<'a, '_> {
         token: Token,
         id: FuncId,
         params: Parameters,
-    ) -> Result<Function, Error> {
+    ) -> Result<Function<'a>, Error> {
         let name = self.text(token);
         self.bump()?;
         let info = &mut self.funcs[id.0 as usize];
@@ -351,7 +351,7 @@ impl<'a> Parser<'a, '_> {
         self.pop_scope();
         Ok(Function {
             id,
-            is_main: name == "main",
+            name,
             params: params.registers,
             result: self.types[self.return_ty].width(),
             va_save,

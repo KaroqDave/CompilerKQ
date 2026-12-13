@@ -7,15 +7,15 @@
 //! The parser resolves names and types. The generator only needs storage
 //! locations, access widths and the stride of each pointer operation.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ExprId(u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ExprId(pub u32);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct StmtId(u32);
 
 /// Identifies a function for the whole compilation, in order of first
 /// declaration.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FuncId(pub u32);
 
 /// Where a variable lives: its offset from the frame pointer, in bytes.
@@ -84,7 +84,7 @@ pub struct BitField {
 }
 
 /// Offset in initialized storage or in the zero-filled region after it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DataRef {
     Bytes(u32),
     Zero(u32),
@@ -103,7 +103,7 @@ pub struct Data {
     pub internal: std::collections::HashSet<usize>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Hash)]
 pub struct Argument {
     pub id: ExprId,
     pub width: Width,
@@ -136,20 +136,20 @@ impl Registers {
 }
 
 /// A run of expressions, such as the arguments of a call.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Hash)]
 pub struct ExprList {
     start: u32,
     len: u32,
 }
 
 /// A run of statements, such as the contents of a block.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Hash)]
 pub struct StmtList {
     start: u32,
     len: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Hash)]
 pub enum Expr {
     Int(i32),
     /// Raw bits of an integer or floating constant.
@@ -189,7 +189,7 @@ pub enum Expr {
     Comma(ExprId, ExprId),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UnaryOp {
     /// `+a`. Does nothing, but its result is not assignable.
     Plus,
@@ -200,7 +200,7 @@ pub enum UnaryOp {
     LogicalNot,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BinaryOp {
     Add,
     Sub,
@@ -230,7 +230,7 @@ pub enum BinaryOp {
     PtrGe,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Hash)]
 pub enum Stmt {
     Empty,
     Zero(Slot, u32),
@@ -260,6 +260,7 @@ pub enum Stmt {
 
 /// Cases can be interleaved with those of a nested switch. Each switch
 /// links only its own cases, independently of the shape of the body.
+#[derive(Hash)]
 pub struct Case {
     pub value: u64,
     pub label: u32,
@@ -277,6 +278,49 @@ pub struct Ast {
 }
 
 impl Ast {
+    /// Hash the inputs to code generation. Only relocation targets are
+    /// omitted. Their expression indices let us bind them again on reuse.
+    pub fn code_key(&self, func: &Function, key: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        let Function {
+            id: _,
+            name: _,
+            params,
+            result,
+            va_save,
+            stack_args,
+            frame_size,
+            body,
+        } = func;
+        (params, result, va_save, stack_args, frame_size, body).hash(key);
+        let Self {
+            exprs,
+            stmts,
+            expr_lists,
+            stmt_lists,
+            cases,
+            label_count,
+        } = self;
+        exprs.len().hash(key);
+        for &expr in exprs {
+            match expr {
+                Expr::Function(_) => Expr::Function(FuncId(0)),
+                Expr::Global(_, width) => Expr::Global(DataRef::Bytes(0), width),
+                other => other,
+            }
+            .hash(key);
+        }
+        (stmts, expr_lists, stmt_lists, cases, label_count).hash(key);
+    }
+
+    pub fn relocation(&self, index: u32) -> Option<DataRef> {
+        match *self.exprs.get(index as usize)? {
+            Expr::Function(id) => Some(DataRef::Function(id)),
+            Expr::Global(data, _) => Some(data),
+            _ => None,
+        }
+    }
+
     /// Forgets every node but keeps the memory.
     pub fn clear(&mut self) {
         self.exprs.clear();
@@ -351,9 +395,9 @@ pub const XMM_ARGS: u8 = 8;
 ///
 /// Only register parameters need spilling. Stack parameters stay in the
 /// caller's frame, from offset 16 upwards in steps of 8.
-pub struct Function {
+pub struct Function<'a> {
     pub id: FuncId,
-    pub is_main: bool,
+    pub name: &'a str,
     pub params: Vec<(Slot, Width)>,
     pub result: Width,
     /// Base of the SysV register-save area in a variadic function.

@@ -54,6 +54,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Reuse machine code between builds with `--incremental <dir>`. kqcc
+  checks each function after parsing and resolves its calls and addresses
+  again. `--stats` reports the number of functions reused.
+
 - Report compilation times, work counters and memory use with `--stats`.
   Run `tools/benchmark.py --extended` to compare startup, header-heavy and
   macro-heavy inputs, and serial and parallel multi-file builds.

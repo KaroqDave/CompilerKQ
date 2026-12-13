@@ -21,7 +21,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use codegen::Codegen;
+use codegen::{Cache, Codegen};
 use diag::Error;
 use parser::{Parser, TranslationUnit};
 use stats::Metric;
@@ -38,6 +38,7 @@ options:
   -I <dir>       search <dir> before system headers
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
+  --incremental <dir>  cache machine code for unchanged functions
   --stats        report compilation times and counters on stderr
   -h, --help     show this help
   -V, --version  show the version";
@@ -60,6 +61,7 @@ struct Options {
     jobs: usize,
     math: bool,
     stats: bool,
+    incremental: Option<PathBuf>,
     output: Option<PathBuf>,
     mode: Mode,
     pp: preprocess::Options,
@@ -151,14 +153,18 @@ fn object_path(input: &str) -> Result<PathBuf, String> {
     Ok(Path::new(name).with_extension("o"))
 }
 
-fn compile(lexer: lexer::Lexer<'_, '_>, object: bool) -> Result<Product, Error> {
+fn compile(
+    lexer: lexer::Lexer<'_, '_>,
+    object: bool,
+    mut cache: Option<&mut Cache<'_>>,
+) -> Result<Product, Error> {
     let mut parser = Metric::Parse.time(|| Parser::new(lexer))?;
     let mut codegen = Codegen::new();
     // One tree, reused: each function is parsed, turned into code and
     // forgotten before the next one is read.
     let mut ast = ast::Ast::default();
     while let Some(func) = Metric::Parse.time(|| parser.next_function(&mut ast))? {
-        Metric::Codegen.time(|| codegen.function(&func, &ast));
+        codegen.function(&func, &ast, cache.as_deref_mut());
         Metric::Functions.add(1);
     }
     let unit = Metric::Parse.time(|| parser.finish(object))?;
@@ -188,19 +194,55 @@ fn process(input: &str, opts: &Options, warnings: &mut Vec<String>) -> Result<Pr
     if input.ends_with(".o") {
         return Ok(Product::Object(src));
     }
-    let raw = opts.mode == Mode::Preprocess;
+    let Some(dir) = opts
+        .incremental
+        .as_deref()
+        .filter(|_| opts.mode != Mode::Preprocess)
+    else {
+        return translate(input, src, opts, warnings, None);
+    };
+    let mut bytes = Default::default();
+    let mut cache = Metric::Cache
+        .time(|| Cache::open(dir, input, &mut bytes))
+        .map_err(|e| format!("kqcc: error: cannot read function cache for '{input}': {e}"))?;
+    let result = translate(input, src, opts, warnings, Some(&mut cache))?;
+    let _timer = Metric::Cache.start();
+    if let Some((path, bytes)) = cache.finish() {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .and_then(|()| write_output(&opts.inputs, &path, &bytes, Mode::Object))
+            .map_err(|e| {
+                format!(
+                    "kqcc: error: cannot write function cache '{}': {e}",
+                    path.display()
+                )
+            })?;
+    }
+    Ok(result)
+}
+
+fn translate(
+    input: &str,
+    src: Vec<u8>,
+    opts: &Options,
+    warnings: &mut Vec<String>,
+    cache: Option<&mut Cache<'_>>,
+) -> Result<Product, String> {
     let object = opts.mode == Mode::Object || opts.inputs.len() > 1;
+    let raw = opts.mode == Mode::Preprocess;
     let timer = Metric::Preprocess.start();
     if !raw && !preprocess::needed(&src, &opts.pp) {
         drop(timer);
-        return compile(lexer::Lexer::new(&src), object).map_err(|e| e.render(input, &src));
+        return compile(lexer::Lexer::new(&src), object, cache).map_err(|e| e.render(input, &src));
     }
     let pp = preprocess::Preprocessor::new(input, src, &opts.pp, warnings)?;
     if raw {
         return pp.text().map(Product::Output);
     }
     drop(timer);
-    pp.with_tokens(|lexer| compile(lexer, object))
+    pp.with_tokens(|lexer| compile(lexer, object, cache))
 }
 
 fn compile_all(opts: &Options) -> Result<Vec<Product>, String> {
@@ -256,6 +298,7 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
     let mut jobs = None;
     let mut math = false;
     let mut stats = false;
+    let mut incremental = None;
     let mut output = None;
     let mut mode = Mode::Executable;
     let mut pp = preprocess::Options::default();
@@ -273,6 +316,12 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
             mode = next;
         } else if arg == "-lm" {
             math = true;
+        } else if arg == "--incremental" {
+            let dir = args
+                .next()
+                .filter(|s| !s.is_empty())
+                .ok_or("missing directory after '--incremental'")?;
+            incremental = Some(PathBuf::from(dir));
         } else if arg == "--stats" {
             stats = true;
         } else if arg.starts_with("-j")
@@ -343,6 +392,7 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
         jobs,
         math,
         stats,
+        incremental,
         output,
         mode,
         pp,

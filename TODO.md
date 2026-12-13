@@ -34,8 +34,9 @@ found in earlier versions and the tests that cover them.
 - [x] **15. Faster lexical scanning.** Compare word-at-a-time and SIMD scanning
       with the baseline x86-64 implementation.
       [Measurements](CONTRIBUTING.md#lexical-scanning).
-- [ ] **16. Incremental compilation.** Reuse machine code for unchanged
+- [x] **16. Incremental compilation.** Reuse machine code for unchanged
       functions after validating their dependencies.
+      [Measurements](CONTRIBUTING.md#incremental-compilation).
 
 Not planned: optimisation, other operating systems or processors, and C++.
 
