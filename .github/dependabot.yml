@@ -1,0 +1,12 @@
+version: 2
+updates:
+  # Keeps the workflow's actions current, including the security fixes in
+  # them. There is no entry for Cargo: the project has no dependencies.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"

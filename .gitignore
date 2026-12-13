@@ -1,0 +1,21 @@
+# Cargo build output
+/target
+
+# What kqcc and gcc write when no -o is given
+a.out
+
+# Editors
+.vscode/
+.idea/
+*.code-workspace
+
+# AI assistant local state. AGENTS.md and CLAUDE.md are the checked-in guidance.
+.claude/
+.cursor/
+.aider*
+
+# Local scratch
+*.log
+*.tmp
+*.bak
+.DS_Store
