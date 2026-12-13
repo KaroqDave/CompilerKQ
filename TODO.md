@@ -16,7 +16,7 @@ found in earlier versions and the tests that cover them.
       floating point, `switch`, `goto`, variadic functions, function pointers,
       initialisers.
 - [x] **6. Real programs.** Lua 5.4.8 and SQLite 3.50.4.
-- [ ] **7. Benchmarks** against `gcc -O0`, `clang -O0` and `tcc`.
+- [x] **7. Benchmarks** against `gcc -O0`, `clang -O0` and `tcc`.
 - [ ] **8. Built-in linker and parallel compilation.**
 
 Not planned: optimisation, other operating systems or processors, and C++.

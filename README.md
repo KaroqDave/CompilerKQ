@@ -133,6 +133,8 @@ syscall
 - **Real programs** tested against gcc include the Lua 5.4.8 interpreter and
   bytecode compiler and the SQLite 3.50.4 engine and shell.
   [Build and compare them locally](CONTRIBUTING.md#real-programs).
+- [Compilation benchmarks](#compilation-benchmarks) compare kqcc with
+  gcc, clang and tcc on small files, generated C, Lua and SQLite.
 - **Output:** direct static executables, relocatable ELF objects, or executables
   linked against the system C library.
 
@@ -243,6 +245,32 @@ The tests are C files, and gcc is the reference:
 the scripts in [`tools`](tools), which compare kqcc with gcc on random
 programs and check things the test suite cannot see.
 
+## Compilation benchmarks
+
+Median wall time in **milliseconds** for a serial build from C source to
+object files. Each compiler had one warm-up and eight timed runs. The
+timer includes process startup and preprocessing. Linking and checking
+the resulting programs happen afterwards.
+
+| Input | kqcc | gcc -O0 | clang -O0 | tcc |
+|-------|-----:|--------:|----------:|----:|
+| [Return 42](tests/run/return_42.c) | 0.356 | 4.805 | 6.074 | 0.467 |
+| [stdio.h and output](tests/run/stdio.c) | 2.454 | 6.089 | 7.135 | 0.909 |
+| 3,000 generated functions, one file | 120.8 | 5986.3 | 1295.6 | 104.5 |
+| Lua 5.4.8, 34 files | 301.7 | 764.1 | 455.6 | 71.7 |
+| SQLite 3.50.4, engine and shell | 191.2 | 1883.9 | 495.8 | 52.1 |
+
+On this machine kqcc compiled all five inputs faster than gcc and clang.
+tcc was fastest on four of them. The smallest input mostly measures the
+cost of starting a compiler.
+
+This run used one logical CPU on an AMD Ryzen 9 9950X3D running Linux
+7.3.8, Python 3.14.10, kqcc at `ba711bb` built with `cargo build --release`
+(rustc 1.100.1), gcc 16.2.1, clang 23.1.7 and tcc 0.9.28rc (2026-01-17).
+gcc and clang used `-std=c11 -O0`. The three reference compilers used
+`-w` to suppress warnings on the generated expressions and other inputs.
+[Reproduce the measurements](CONTRIBUTING.md#compilation-benchmarks).
+
 ## Roadmap
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
@@ -256,11 +284,8 @@ programs and check things the test suite cannot see.
       floating point, `switch`, `goto`, variadic functions, function pointers,
       initialisers.
 - [x] **6. Real programs.** Lua 5.4.8 and SQLite 3.50.4.
-- [ ] **7. Benchmarks** against `gcc -O0`, `clang -O0` and `tcc`.
+- [x] **7. Benchmarks** against `gcc -O0`, `clang -O0` and `tcc`.
 - [ ] **8. Built-in linker and parallel compilation.**
-
-There are no speed figures yet. The real-program checks compare results.
-Compilation benchmarks are the next step.
 
 ### Not planned
 

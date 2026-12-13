@@ -1,6 +1,9 @@
 # Cargo build output
 /target
 
+# Python tools
+__pycache__/
+
 # What kqcc and gcc write when no -o is given
 a.out
 *.o

@@ -60,52 +60,67 @@ PRAGMA integrity_check;
 """
 
 
-def build(compiler, source, output, *flags):
-    subprocess.run([*compiler, *flags, "-c", source, "-o", output], check=True, timeout=120)
-    return output
+def require_sources(src, *names):
+    for name in names:
+        if not (src / name).is_file():
+            raise SystemExit(f"missing source file {src / name}")
 
 
-def link(output, objects, *flags):
-    subprocess.run(["gcc", "-no-pie", *objects, *flags, "-o", output], check=True, timeout=60)
+def lua_sources(src):
+    require_sources(src, "lua.c", "luac.c")
+    flags = ["-DLUA_USE_LINUX", "-DLUA_COMPAT_5_3"]
+    return [(p, flags) for p in sorted(src.glob("*.c"))]
+
+
+def sqlite_sources(src):
+    require_sources(src, "sqlite3.c", "shell.c")
+    # Use native 64-bit off_t. glibc's macro redirect to readdir64 uses
+    # a different struct tag from the one used by the shell.
+    return [(src / "sqlite3.c", []),
+            (src / "shell.c", ["-D_DEFAULT_SOURCE", "-DSQLITE_DISABLE_LFS"])]
+
+
+def compile_commands(compiler, sources, work):
+    commands = {}
+    for source, flags in sources:
+        output = work / (source.stem + ".o")
+        commands[output] = [*compiler, *flags, "-c", source, "-o", output]
+    return commands
+
+
+def link(output, objects, *flags, extra=()):
+    subprocess.run(["gcc", "-no-pie", *objects, *flags, *extra, "-o", output],
+                   check=True, timeout=60)
 
 
 def run(exe, *args):
     return subprocess.check_output([exe, *args], cwd=exe.parent, timeout=30)
 
 
-def lua(compiler, src, work):
-    flags = ["-DLUA_USE_LINUX", "-DLUA_COMPAT_5_3"]
-    objects = {
-        p.stem: build(compiler, p, work / p.with_suffix(".o").name, *flags)
-        for p in sorted(src.glob("*.c"))
-    }
-    interpreter, compiler_obj = objects.pop("lua"), objects.pop("luac")
-    link(work / "lua", [interpreter, *objects.values()], "-Wl,-E", "-lm", "-ldl")
-    link(work / "luac", [compiler_obj, *objects.values()], "-lm", "-ldl")
-    (work / "test.lua").write_text(LUA, encoding="utf-8")
-    run(work / "luac", "-o", "test.luac", "test.lua")
-    return work / "lua"
-
-
-def sqlite(compiler, src, work):
-    engine = build(compiler, src / "sqlite3.c", work / "sqlite3.o")
-    # Use native 64-bit off_t. glibc's macro redirect to readdir64 uses
-    # a different struct tag from the one used by the shell.
-    shell = build(compiler, src / "shell.c", work / "shell.o",
-                  "-D_DEFAULT_SOURCE", "-DSQLITE_DISABLE_LFS")
-    link(work / "sqlite3", [shell, engine], "-lm", "-ldl", "-pthread")
-    run(work / "sqlite3", *SHELL_FLAGS, "test.db", CREATE)
-    return work / "sqlite3"
-
-
-def compare(program, compilers, src, root, inputs, args):
+def check_lua(builds):
     executables = []
-    for name, compiler in compilers.items():
-        work = root / program.__name__ / name
-        work.mkdir(parents=True)
-        executables.append(program(compiler, src, work))
+    for work, linker in builds.items():
+        library = sorted(p for p in work.glob("*.o") if p.stem not in ("lua", "luac"))
+        linker(work / "lua", [work / "lua.o", *library], "-Wl,-E", "-lm", "-ldl")
+        linker(work / "luac", [work / "luac.o", *library], "-lm", "-ldl")
+        (work / "test.lua").write_text(LUA, encoding="utf-8")
+        run(work / "luac", "-o", "test.luac", "test.lua")
+        executables.append(work / "lua")
+    return compare(executables, ["test.lua", "test.luac"], lambda path: ["-E", path])
 
-    # Each build reads both its own and the other compiler's output files.
+
+def check_sqlite(builds):
+    executables = []
+    for work, linker in builds.items():
+        linker(work / "sqlite3", [work / "shell.o", work / "sqlite3.o"],
+               "-lm", "-ldl", "-pthread")
+        run(work / "sqlite3", *SHELL_FLAGS, "test.db", CREATE)
+        executables.append(work / "sqlite3")
+    return compare(executables, ["test.db"], lambda path: [*SHELL_FLAGS, path, QUERY])
+
+
+def compare(executables, inputs, args):
+    # Each build reads its own output files and those from every other compiler.
     expected = None
     for exe in executables:
         for producer in executables:
@@ -116,7 +131,7 @@ def compare(program, compilers, src, root, inputs, args):
                     expected = output
                 if not output or output != expected:
                     raise SystemExit(f"{exe} reading {path}: expected {expected!r}, got {output!r}")
-    print(f"{program.__name__} passed\n{expected.decode().rstrip()}")
+    return expected.decode().rstrip()
 
 
 def main():
@@ -125,18 +140,21 @@ def main():
     parser.add_argument("sqlite_src", type=Path)
     parser.add_argument("--kqcc", type=Path, default=REPO / "target/release/kqcc")
     args = parser.parse_args()
-    for folder, files in [(args.lua_src, ["lua.c", "luac.c"]),
-                          (args.sqlite_src, ["sqlite3.c", "shell.c"])]:
-        for name in files:
-            if not (folder / name).is_file():
-                parser.error(f"missing source file {folder / name}")
+    programs = [
+        ("lua", lua_sources(args.lua_src.resolve()), check_lua),
+        ("sqlite", sqlite_sources(args.sqlite_src.resolve()), check_sqlite),
+    ]
     compilers = {"gcc": ["gcc", "-std=c11", "-O0"], "kqcc": [args.kqcc.resolve()]}
     with tempfile.TemporaryDirectory(prefix="kqcc-real-") as directory:
-        root = Path(directory)
-        compare(lua, compilers, args.lua_src.resolve(), root,
-                ["test.lua", "test.luac"], lambda path: ["-E", path])
-        compare(sqlite, compilers, args.sqlite_src.resolve(), root,
-                ["test.db"], lambda path: [*SHELL_FLAGS, path, QUERY])
+        for name, sources, check in programs:
+            builds = {}
+            for compiler, command in compilers.items():
+                work = Path(directory) / name / compiler
+                work.mkdir(parents=True)
+                for cmd in compile_commands(command, sources, work).values():
+                    subprocess.run(cmd, check=True, timeout=120)
+                builds[work] = link
+            print(f"{name} passed\n{check(builds)}")
 
 
 if __name__ == "__main__":

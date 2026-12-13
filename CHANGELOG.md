@@ -30,6 +30,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Compare compilation times against `gcc -O0`, `clang -O0` and `tcc` with
+  `tools/benchmark.py`. Check the resulting programs before reporting times.
 - Build Lua 5.4.8 and SQLite 3.50.4 from unmodified release sources. Use
   `tools/real_programs.py` to compare bytecode and database files with gcc.
 - Pass fixed-size integer and pointer records by value, including calls
