@@ -9,6 +9,9 @@ writes a statically linked ELF executable directly, with no assembler or linker.
   [README.md](README.md#how-it-works) says what each does.
 - `tests/run/` and `tests/errors/` hold the C test programs, and
   `tests/suite.rs` is the harness that runs them.
+- `tools/` holds Python scripts that test kqcc with random programs, check
+  stack alignment and feed it broken input. CONTRIBUTING.md says how to run
+  them.
 - [CONTRIBUTING.md](CONTRIBUTING.md) has the build and test commands, the code
   style, and the rules every change follows. Read it before making changes;
   this file only adds what is specific to automated assistants.
@@ -22,6 +25,9 @@ writes a statically linked ELF executable directly, with no assembler or linker.
   features from later steps as a side effect.
 - **Tests alongside the change.** Each new behaviour gets a file in `tests/run`
   or `tests/errors` in the same commit.
+- **Run the tools after changing the parser or the code generator,** and
+  extend `tools/random_programs.py` and `tools/malformed_inputs.py` when a
+  change adds syntax.
 - **Unsupported input is an error.** Never accept source that the code
   generator does not handle correctly.
 - **Keep the documents in step.** When a roadmap step is finished, tick it in

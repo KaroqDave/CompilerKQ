@@ -157,7 +157,9 @@ The tests are C files, and gcc is the reference:
 - Every program in [`tests/errors`](tests/errors) must be rejected, with the
   message and position named on its first line.
 
-[CONTRIBUTING.md](CONTRIBUTING.md) explains how to add one.
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how to add one. It also describes
+the scripts in [`tools`](tools), which compare kqcc with gcc on random
+programs and check things the test suite cannot see.
 
 ## Roadmap
 

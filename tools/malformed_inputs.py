@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Checks that kqcc never crashes, whatever it is given.
+
+Feeds kqcc thousands of inputs that are mostly not valid C: the test programs
+with pieces deleted, inserted or overwritten, random sequences of tokens, and
+random bytes. Each time kqcc must exit with status 0 (it compiled) or 1 (it
+reported an error). A panic, a signal or a hang is a bug; the input is kept.
+
+    tools/malformed_inputs.py
+    tools/malformed_inputs.py --seed 3 --count 20000
+    tools/malformed_inputs.py --kqcc target/debug/kqcc
+
+The debug build is worth a run of its own: it checks for integer overflow and
+has assertions that the release build leaves out.
+
+When kqcc learns new syntax, add its tokens to TOKENS.
+"""
+
+import argparse
+import glob
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+TOKENS = [
+    b"int", b"return", b"void", b"main", b"if", b"else", b"while", b"do", b"for", b"break",
+    b"continue", b"char", b"switch", b"x", b"a", b"_a1", b"helper(",
+    b"(", b")", b"{", b"}", b";", b",", b"?", b":",
+    b"=", b"+", b"-", b"*", b"/", b"%", b"++", b"--", b"<<", b">>=", b"<", b"==", b"!", b"~",
+    b"&&", b"||", b"&", b"|", b"^", b"+=",
+    b"0", b"42", b"0x", b"09", b"1uLl", b"2147483647", b"2147483648", b"18446744073709551616",
+    b"int x;", b"int x = 1;", b"x = ",
+    b"/*", b"*/", b"//", b"\n", b" ", b"#", b'"', b"'", b"\xff", b"\x00",
+]  # fmt: skip
+
+
+def mutated(rng, original):
+    """A test program with one to four random edits."""
+    data = bytearray(original)
+    for _ in range(rng.randint(1, 4)):
+        if not data:
+            break
+        at = rng.randrange(len(data))
+        edit = rng.random()
+        if edit < 0.3:
+            del data[at : at + rng.randint(1, 5)]
+        elif edit < 0.6:
+            data[at:at] = rng.choice(TOKENS)
+        elif edit < 0.8:
+            data[at] = rng.randrange(256)
+        else:
+            del data[at:]
+    return bytes(data)
+
+
+def random_input(rng, corpus):
+    kind = rng.random()
+    if kind < 0.4:
+        return mutated(rng, rng.choice(corpus))
+    if kind < 0.9:
+        return b" ".join(rng.choice(TOKENS) for _ in range(rng.randint(0, 30)))
+    return bytes(rng.randrange(256) for _ in range(rng.randint(0, 64)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Check that kqcc never crashes on malformed input.")
+    parser.add_argument(
+        "--kqcc",
+        default=os.path.join(REPO, "target", "release", "kqcc"),
+        help="the compiler to test (default: target/release/kqcc)",
+    )
+    parser.add_argument("--seed", type=int, default=0, help="seed for the inputs (default: 0)")
+    parser.add_argument("--count", type=int, default=5000, help="number of inputs (default: 5000)")
+    parser.add_argument(
+        "--keep",
+        default="kqcc-failures",
+        metavar="DIR",
+        help="where to keep inputs that crash kqcc (default: kqcc-failures)",
+    )
+    args = parser.parse_args()
+    if not os.path.isfile(args.kqcc):
+        parser.error(f"{args.kqcc} does not exist; build it with: cargo build --release")
+
+    corpus = []
+    for path in sorted(glob.glob(os.path.join(REPO, "tests", "*", "*.c"))):
+        with open(path, "rb") as f:
+            corpus.append(f.read())
+    if not corpus:
+        parser.error("no test programs found in tests/")
+
+    rng = random.Random(args.seed)
+    compiled = rejected = crashed = 0
+    with tempfile.TemporaryDirectory(prefix="kqcc-malformed-") as work:
+        source = os.path.join(work, "input.c")
+        output = os.path.join(work, "output")
+        for number in range(args.count):
+            data = random_input(rng, corpus)
+            with open(source, "wb") as f:
+                f.write(data)
+            try:
+                result = subprocess.run(
+                    [args.kqcc, source, "-o", output], capture_output=True, timeout=30
+                )
+                status = result.returncode
+                panicked = b"panicked" in result.stderr
+            except subprocess.TimeoutExpired:
+                status, panicked = "no end after 30 s", False
+
+            if status == 0 and not panicked:
+                compiled += 1
+            elif status == 1 and not panicked:
+                rejected += 1
+            else:
+                crashed += 1
+                os.makedirs(args.keep, exist_ok=True)
+                kept = os.path.join(args.keep, f"malformed-seed{args.seed}-{number}.c")
+                shutil.copy(source, kept)
+                print(f"input {number}: kqcc ended with {status}; input kept as {kept}")
+
+    print(f"{rejected} rejected, {compiled} compiled, {crashed} crashed")
+    return 1 if crashed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

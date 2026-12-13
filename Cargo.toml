@@ -9,7 +9,7 @@ repository = "https://github.com/KaroqDave/CompilerKQ"
 readme = "README.md"
 keywords = ["compiler", "c", "x86-64", "elf"]
 categories = ["compilers", "command-line-utilities"]
-exclude = ["/.github", "/AGENTS.md", "/CLAUDE.md"]
+exclude = ["/.github", "/tools", "/AGENTS.md", "/CLAUDE.md"]
 
 # No dependencies, on purpose. See CONTRIBUTING.md.
 [dependencies]

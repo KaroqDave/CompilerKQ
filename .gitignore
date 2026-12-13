@@ -4,6 +4,9 @@
 # What kqcc and gcc write when no -o is given
 a.out
 
+# Inputs kept by the scripts in tools/ when they find a problem
+kqcc-failures/
+
 # Editors
 .vscode/
 .idea/

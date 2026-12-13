@@ -64,6 +64,37 @@ int main(void) { return 42 }
 
 Keep each test to one behaviour and name the file after it.
 
+## Tools beyond the test suite
+
+Three scripts in [`tools`](tools) look for bugs the test suite cannot see.
+They need Python 3 and a release build (`cargo build --release`), and are run
+by hand; CI does not run them. Run them after changing the parser or the code
+generator.
+
+| Script | What it checks | Also needs |
+|--------|----------------|------------|
+| [`random_programs.py`](tools/random_programs.py) | Generates random C programs and compares what they do when built with kqcc and with gcc. | gcc |
+| [`check_alignment.py`](tools/check_alignment.py) | Steps through programs built by kqcc and checks that the stack is aligned whenever a function starts, as the ABI requires. Nothing else notices when it is not. | gdb |
+| [`malformed_inputs.py`](tools/malformed_inputs.py) | Feeds kqcc thousands of broken inputs. It must report an error each time, never crash. | |
+
+```sh
+tools/random_programs.py --count 2000
+tools/check_alignment.py tests/run/calls.c tests/run/stack_arguments.c
+tools/malformed_inputs.py
+tools/malformed_inputs.py --kqcc target/debug/kqcc
+```
+
+Each exits with status 1 when it finds a problem and keeps the input that
+showed it in `kqcc-failures/`. Once the bug is fixed, reduce that input to a
+small program and add it to `tests/run` or `tests/errors`.
+
+The first and the last only know the C that kqcc supported when they were
+last updated. A change that adds syntax should teach it to
+`random_programs.py`, and add its tokens to the list in `malformed_inputs.py`.
+
+`random_programs.py --emit 1 --functions 3000` prints one large program, which
+is useful for timing the compiler.
+
 ## Code style
 
 - `cargo fmt` decides the formatting.

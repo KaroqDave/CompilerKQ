@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""Compares kqcc with gcc on random C programs.
+
+Each program is generated from a seed, compiled with both compilers and run.
+The two executables must exit with the same status. A program that kqcc
+rejects, or that behaves differently, is kept for inspection.
+
+    tools/random_programs.py                    # seeds 0 to 199
+    tools/random_programs.py --seed 5000 --count 2000
+    tools/random_programs.py --emit 7           # print the program for seed 7
+    tools/random_programs.py --emit 1 --functions 3000 > big.c
+
+The last form writes one large program, as input for timing the compiler.
+
+The programs only use what kqcc supports, and their behaviour is fully
+defined, so that any difference is a bug in kqcc and not a liberty gcc took:
+
+- Every arithmetic result is reduced with `% 1024`, so nothing overflows.
+- Divisors are `(x & 7) + 1`, shift counts `x & 7`, shifted values `x & 255`.
+- Assignments inside an expression only go to "scratch" variables, each at
+  most once per expression, and scratch variables are never read inside an
+  expression. No order of evaluation can then change the result.
+- Every variable is initialised where it is declared.
+- Loops run a small fixed number of times, and functions are in levels that
+  only call lower levels, so every program ends quickly.
+
+When kqcc learns new syntax, teach it to this generator too.
+"""
+
+import argparse
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# How many levels of functions there are. A function calls only lower levels.
+CALL_LEVELS = 5
+
+COMPARISONS = ["<", "<=", ">", ">=", "==", "!="]
+
+
+class Generator:
+    def __init__(self, rng):
+        self.rng = rng
+        self.functions = []  # (name, parameter count, level)
+        self.level = 0  # level of the function being written
+        self.counter = 0
+        # Names declared in each open block, innermost last. A name may be
+        # declared again in an inner block, but not twice in the same one.
+        self.declared = []
+
+    def fresh(self, prefix):
+        self.counter += 1
+        return f"{prefix}{self.counter}"
+
+    # Expressions
+
+    def expr(self, depth, readable, scratch):
+        """An expression of at most `depth` levels.
+
+        `readable` are the variables it may read. `scratch` are the scratch
+        variables it may still assign; each one used is removed from the list.
+        """
+        rng = self.rng
+        if depth <= 0 or rng.random() < 0.15:
+            if readable and rng.random() < 0.6:
+                return rng.choice(readable)
+            return str(rng.choice([0, 1, 2, 3, 5, 7, 10, 100, 255, 1023, rng.randint(0, 1023)]))
+
+        def sub():
+            return self.expr(depth - 1, readable, scratch)
+
+        kind = rng.random()
+        if kind < 0.30:
+            op = rng.choice(["+", "-", "*", "&", "|", "^"])
+            return f"(({sub()} {op} {sub()}) % 1024)"
+        if kind < 0.36:
+            return f"({sub()} {rng.choice(['/', '%'])} (({sub()} & 7) + 1))"
+        if kind < 0.41:
+            if rng.random() < 0.5:
+                return f"(({sub()} & 255) << ({sub()} & 7))"
+            return f"({sub()} >> ({sub()} & 7))"
+        if kind < 0.53:
+            return f"({sub()} {rng.choice(COMPARISONS)} {sub()})"
+        if kind < 0.61:
+            return f"({sub()} {rng.choice(['&&', '||'])} {sub()})"
+        if kind < 0.68:
+            return f"({rng.choice(['-', '~', '!', '+'])}{sub()})"
+        if kind < 0.75:
+            return f"({sub()} ? {sub()} : {sub()})"
+        callable_ = [f for f in self.functions if f[2] < self.level]
+        if kind < 0.87 and callable_:
+            name, params, _ = rng.choice(callable_)
+            return f"{name}({', '.join(sub() for _ in range(params))})"
+        if kind < 0.94 and scratch:
+            target = scratch.pop(rng.randrange(len(scratch)))
+            form = rng.random()
+            if form < 0.4:
+                return f"({target} = {sub()})"
+            if form < 0.7:
+                op = rng.choice(["+=", "-=", "*=", "&=", "|=", "^="])
+                return f"({target} {op} {sub()})"
+            if form < 0.8:
+                return f"({target} {rng.choice(['/=', '%='])} (({sub()} & 7) + 1))"
+            return rng.choice([f"({target}++)", f"(++{target})", f"({target}--)", f"(--{target})"])
+        if kind < 0.97:
+            return f"({sub()}, {sub()})"
+        return f"(({sub()} + {sub()}) % 1024)"
+
+    def value(self, readable, scratch, depth=None):
+        """A full expression. `scratch` is not changed."""
+        if depth is None:
+            depth = self.rng.randint(1, 5)
+        return self.expr(depth, readable, list(scratch))
+
+    def condition(self, readable, scratch):
+        """A full expression for use as a condition, often built from !, && and ||."""
+        scratch = list(scratch)
+        if self.rng.random() < 0.4:
+            return self.expr(self.rng.randint(1, 3), readable, scratch)
+        return self.logic(self.rng.randint(1, 4), readable, scratch)
+
+    def logic(self, depth, readable, scratch):
+        rng = self.rng
+        if depth <= 0 or rng.random() < 0.2:
+            left = self.expr(1, readable, scratch)
+            right = self.expr(1, readable, scratch)
+            return rng.choice([f"{left} {rng.choice(COMPARISONS)} {right}", left])
+        if rng.random() < 0.25:
+            return f"!({self.logic(depth - 1, readable, scratch)})"
+        left = self.logic(depth - 1, readable, scratch)
+        right = self.logic(depth - 1, readable, scratch)
+        return f"({left}) {rng.choice(['&&', '||'])} ({right})"
+
+    # Statements
+
+    def rewrap(self, scratch, indent):
+        """Statements that bring the scratch variables back into range after
+        an expression may have assigned them."""
+        return "".join(f"{indent}{name} %= 1024;\n" for name in scratch)
+
+    def block(self, readable, assignable, scratch, indent, depth, in_loop):
+        """A few statements, as the contents of a new block."""
+        self.declared.append(set())
+        out = self.statements(list(readable), list(assignable), scratch, indent, depth, in_loop)
+        self.declared.pop()
+        return out
+
+    def statements(self, readable, assignable, scratch, indent, depth, in_loop):
+        rng = self.rng
+        inner = indent + "    "
+        out = ""
+        for _ in range(rng.randint(1, 4)):
+            kind = rng.random()
+            if kind < 0.25 or depth <= 0:
+                if assignable and rng.random() < 0.7:
+                    out += f"{indent}{rng.choice(assignable)} = {self.value(readable, scratch)};\n"
+                else:
+                    out += self.declaration(readable, assignable, scratch, indent)
+                out += self.rewrap(scratch, indent)
+            elif kind < 0.45:
+                out += f"{indent}if ({self.condition(readable, scratch)}) {{\n"
+                out += self.rewrap(scratch, inner)
+                out += self.block(readable, assignable, scratch, inner, depth - 1, in_loop)
+                if rng.random() < 0.6:
+                    out += f"{indent}}} else {{\n"
+                    out += self.rewrap(scratch, inner)
+                    out += self.block(readable, assignable, scratch, inner, depth - 1, in_loop)
+                out += f"{indent}}}\n"
+                out += self.rewrap(scratch, indent)
+            elif kind < 0.62:
+                counter = self.fresh("i")
+                out += f"{indent}for (int {counter} = 0; {counter} < {rng.randint(1, 4)}; {counter}++) {{\n"
+                # The body may read the counter but never assigns it.
+                out += self.block(readable + [counter], assignable, scratch, inner, depth - 1, True)
+                out += f"{indent}}}\n"
+            elif kind < 0.72:
+                out += self.counted_loop(readable, assignable, scratch, indent, depth)
+            elif kind < 0.80 and in_loop:
+                jump = rng.choice(["break", "continue"])
+                out += f"{indent}if ({self.condition(readable, scratch)}) {jump};\n"
+                out += self.rewrap(scratch, indent)
+            elif kind < 0.86:
+                result = self.value(readable, scratch, 2)
+                out += f"{indent}if ({self.condition(readable, scratch)}) return {result};\n"
+                out += self.rewrap(scratch, indent)
+            elif kind < 0.93:
+                out += f"{indent}{{\n"
+                out += self.block(readable, assignable, scratch, inner, depth - 1, in_loop)
+                out += f"{indent}}}\n"
+            else:
+                out += f"{indent}{self.value(readable, scratch)};\n"
+                out += self.rewrap(scratch, indent)
+        return out
+
+    def declaration(self, readable, assignable, scratch, indent):
+        """Declares a variable, sometimes hiding one of an outer block.
+        Adds it to `readable` and `assignable`."""
+        rng = self.rng
+        name = self.fresh("v")
+        if assignable and rng.random() < 0.3:
+            outer = rng.choice(assignable)
+            if outer not in self.declared[-1]:
+                name = outer
+        # The new variable is already in scope in its own initialiser, and
+        # has no value there yet.
+        usable = [v for v in readable if v != name]
+        out = f"{indent}int {name} = {self.value(usable, scratch)};\n"
+        self.declared[-1].add(name)
+        if name not in readable:
+            readable.append(name)
+        if name not in assignable:
+            assignable.append(name)
+        return out
+
+    def counted_loop(self, readable, assignable, scratch, indent, depth):
+        """A `while` or `do` loop that a counter ends after a few rounds."""
+        rng = self.rng
+        inner = indent + "    "
+        body_indent = inner + "    "
+        counter = self.fresh("c")
+        out = f"{indent}{{\n{inner}int {counter} = {rng.randint(1, 4)};\n"
+        if rng.random() < 0.5:
+            extra = ""
+            if rng.random() < 0.3:
+                extra = f" && ({self.condition(readable, scratch)})"
+            out += f"{inner}while ({counter}-- > 0{extra}) {{\n"
+            out += self.block(readable, assignable, scratch, body_indent, depth - 1, True)
+            out += f"{inner}}}\n"
+        else:
+            extra = rng.choice(["", "", " && ({})", " && !({})"])
+            if extra:
+                extra = extra.format(self.condition(readable, scratch))
+            out += f"{inner}do {{\n"
+            out += self.block(readable, assignable, scratch, body_indent, depth - 1, True)
+            out += f"{inner}}} while (--{counter} > 0{extra});\n"
+        return out + f"{indent}}}\n"
+
+    def function(self):
+        rng = self.rng
+        index = len(self.functions)
+        self.level = index % CALL_LEVELS
+        name = f"f{index}"
+        params = [f"p{i}" for i in range(rng.choice([0, 1, 1, 2, 2, 3, 4, 6, 7, 8, 9, 11]))]
+        scratch = [self.fresh("s") for _ in range(3)]
+
+        out = f"int {name}({', '.join('int ' + p for p in params) or 'void'}) {{\n"
+        # An argument can be any int; bring each into range first.
+        for param in params:
+            out += f"    {param} %= 1024;\n"
+        for name_ in scratch:
+            out += f"    int {name_} = {rng.randint(0, 9)};\n"
+        self.declared = [set(params) | set(scratch)]
+        out += self.statements(list(params), list(params), scratch, "    ", rng.randint(1, 3), False)
+        out += f"    return {self.value(params, scratch)};\n}}\n\n"
+
+        self.functions.append((name, len(params), self.level))
+        return out
+
+
+def program(seed, function_count=None):
+    """The source of the program for `seed`."""
+    rng = random.Random(seed)
+    generator = Generator(rng)
+    if function_count is None:
+        function_count = rng.randint(1, 5)
+        calls = rng.randint(2, 6)
+    else:
+        calls = min(function_count, 30)
+    source = "".join(generator.function() for _ in range(function_count))
+
+    # main folds a few results into one number. Its low 16 bits are mixed
+    # into the 8 bits of the exit status.
+    source += "int main(void) {\n    int h = 7;\n"
+    for _ in range(calls):
+        name, params, _ = rng.choice(generator.functions)
+        args = ", ".join(str(rng.randint(-2000, 2000)) for _ in range(params))
+        source += f"    h = (h * 31 + {name}({args}) % 1024 + 1024) % 65521;\n"
+    source += "    return h % 256 ^ h / 256;\n}\n"
+    return source
+
+
+def compare(kqcc, seeds, keep_dir, timeout):
+    counts = {"same": 0, "different": 0, "rejected by kqcc": 0, "rejected by gcc": 0, "too slow": 0}
+
+    def keep(source_path, seed, why):
+        os.makedirs(keep_dir, exist_ok=True)
+        kept = os.path.join(keep_dir, f"seed{seed}.c")
+        shutil.copy(source_path, kept)
+        print(f"seed {seed}: {why}; program kept as {kept}")
+
+    with tempfile.TemporaryDirectory(prefix="kqcc-random-") as work:
+        source_path = os.path.join(work, "program.c")
+        ours = os.path.join(work, "program.kqcc")
+        theirs = os.path.join(work, "program.gcc")
+        for seed in seeds:
+            with open(source_path, "w") as f:
+                f.write(program(seed))
+
+            reference = subprocess.run(
+                ["gcc", "-O0", "-w", "-o", theirs, source_path], capture_output=True, text=True
+            )
+            if reference.returncode != 0:
+                # The generator wrote something that is not valid C.
+                counts["rejected by gcc"] += 1
+                keep(source_path, seed, "gcc rejects it: " + reference.stderr.strip().splitlines()[0])
+                continue
+            compiled = subprocess.run([kqcc, source_path, "-o", ours], capture_output=True, text=True)
+            if compiled.returncode != 0:
+                counts["rejected by kqcc"] += 1
+                first_line = (compiled.stderr.strip().splitlines() or ["no message"])[0]
+                keep(source_path, seed, f"kqcc exits with {compiled.returncode}: {first_line}")
+                continue
+
+            try:
+                expected = subprocess.run([theirs], timeout=timeout).returncode
+            except subprocess.TimeoutExpired:
+                counts["too slow"] += 1
+                continue
+            try:
+                actual = subprocess.run([ours], timeout=timeout).returncode
+            except subprocess.TimeoutExpired:
+                counts["different"] += 1
+                keep(source_path, seed, f"does not end with kqcc, exits with {expected} with gcc")
+                continue
+            if actual == expected:
+                counts["same"] += 1
+            else:
+                counts["different"] += 1
+                keep(source_path, seed, f"exit status {actual} with kqcc, {expected} with gcc")
+    return counts
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Compare kqcc with gcc on random C programs.")
+    parser.add_argument(
+        "--kqcc",
+        default=os.path.join(REPO, "target", "release", "kqcc"),
+        help="the compiler to test (default: target/release/kqcc)",
+    )
+    parser.add_argument("--seed", type=int, default=0, help="first seed (default: 0)")
+    parser.add_argument("--count", type=int, default=200, help="number of programs (default: 200)")
+    parser.add_argument(
+        "--keep",
+        default="kqcc-failures",
+        metavar="DIR",
+        help="where to keep programs that fail (default: kqcc-failures)",
+    )
+    parser.add_argument(
+        "--timeout", type=float, default=10, help="seconds a program may run (default: 10)"
+    )
+    parser.add_argument("--emit", type=int, metavar="SEED", help="print the program for SEED and exit")
+    parser.add_argument(
+        "--functions", type=int, metavar="N", help="with --emit: a program of N functions"
+    )
+    args = parser.parse_args()
+
+    if args.emit is not None:
+        sys.stdout.write(program(args.emit, args.functions))
+        return 0
+    if args.functions is not None:
+        parser.error("--functions needs --emit")
+    if not os.path.isfile(args.kqcc):
+        parser.error(f"{args.kqcc} does not exist; build it with: cargo build --release")
+    if shutil.which("gcc") is None:
+        parser.error("gcc is not installed")
+
+    counts = compare(
+        os.path.abspath(args.kqcc), range(args.seed, args.seed + args.count), args.keep, args.timeout
+    )
+    print(", ".join(f"{n} {what}" for what, n in counts.items() if n or what == "same"))
+    failed = counts["different"] + counts["rejected by kqcc"] + counts["rejected by gcc"]
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
