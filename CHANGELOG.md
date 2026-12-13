@@ -30,6 +30,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Align standalone arrays of 16 bytes or more for the x86-64 ABI.
+
 - Keep aliases of imported library data at one address so glibc can
   initialise variables such as `environ`.
 - Check input file identities once per build and preserve missing-source

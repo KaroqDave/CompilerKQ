@@ -77,6 +77,12 @@ impl Parser<'_, '_> {
             let Kind::Array(element, count) = self.types[ty].kind else {
                 unreachable!()
             };
+            // Inferred bounds are unknown until the string has been read.
+            if persistent && (count == 0 || count >= 16) {
+                self.data
+                    .bytes
+                    .resize(self.data.bytes.len().next_multiple_of(16), 0);
+            }
             let (data, size) = self.string(count)?;
             if count == 0 {
                 ty = self.types.array(element, size, pos)?;
@@ -212,7 +218,7 @@ impl Parser<'_, '_> {
         } else {
             self.data.bss
         };
-        let offset = start.next_multiple_of(layout.align);
+        let offset = start.next_multiple_of(layout.object_align());
         let end = offset
             .checked_add(size)
             .filter(|&n| n <= i32::MAX as u32)

@@ -84,6 +84,16 @@ pub struct Layout {
 }
 
 impl Layout {
+    // SysV raises alignment for standalone arrays, without changing
+    // _Alignof or the layout of arrays inside records.
+    pub fn object_align(self) -> u32 {
+        if matches!(self.kind, Kind::Array(..)) && self.size >= 16 {
+            16
+        } else {
+            self.align
+        }
+    }
+
     pub fn width(self) -> Width {
         match self.kind {
             Kind::Scalar(width) => width,

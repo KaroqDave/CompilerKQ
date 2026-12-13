@@ -218,6 +218,24 @@ int main(void) {
 }
 
 #[test]
+fn array_alignment_across_objects() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("array-alignment");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("library.c"),
+        "int pad; int a[4]; int n = 1; int b[4] = {2};",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("caller.c"),
+        "extern int a[4], b[4];
+        int main(void) { return ((unsigned long)a | (unsigned long)b) & 15; }",
+    )
+    .unwrap();
+    check_objects(&dir, 0, b"");
+}
+
+#[test]
 fn shared_inline_definitions_link_once() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("inline");
     fs::create_dir_all(&dir).unwrap();

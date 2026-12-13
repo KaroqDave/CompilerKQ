@@ -42,11 +42,11 @@ pub fn executable(image: Image, symbols: &[DataRef]) -> Result<Vec<u8>, Error> {
     };
     let initialized = data.bytes.len() as u64;
     // The parser aligns each object relative to its own area. The zeroed
-    // area must itself start at pointer alignment, even after a string.
+    // area must itself preserve array alignment, even after a string.
     let bss_offset = if data.bss == 0 {
         initialized
     } else {
-        initialized.next_multiple_of(8)
+        initialized.next_multiple_of(16)
     };
     let mut out = Vec::with_capacity((data_offset + initialized) as usize);
 

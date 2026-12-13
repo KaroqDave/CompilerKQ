@@ -276,7 +276,7 @@ impl<'a, 'input> Parser<'a, 'input> {
     fn new_slot(&mut self, ty: Ty, pos: u32) -> Result<Slot, Error> {
         let layout = self.types[ty];
         let size = layout.complete_size(pos)?;
-        self.reserve(size, layout.align, pos)
+        self.reserve(size, layout.object_align(), pos)
     }
 
     fn reserve(&mut self, size: u32, align: u32, pos: u32) -> Result<Slot, Error> {
