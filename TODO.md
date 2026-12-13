@@ -38,10 +38,46 @@ found in earlier versions and the tests that cover them.
       functions after validating their dependencies.
       [Measurements](CONTRIBUTING.md#incremental-compilation).
 
+### Compilation speed and C compatibility
+
+The next milestone is to beat `tcc` on median serial build time for at
+least three of the five existing benchmarks. Keep kqcc dependency-free
+and retain the built-in linker.
+
+- [ ] **17. Fresh benchmarks and profiling.** Repeat the five benchmarks
+      against gcc, clang and tcc after step 16. Update the published
+      results and identify where kqcc spends the most time.
+- [ ] **18. Faster parsing.** Reduce the cost of parsing expressions,
+      allocating memory and looking up types.
+- [ ] **19. Incremental parsing.** Skip parsing unchanged functions when
+      their dependencies can be validated. Check that incremental builds
+      preserve diagnostics and match clean builds.
+- [ ] **20. Persistent header cache.** Reuse scanned system headers across
+      invocations. Detect header changes and evaluate directives in each
+      translation unit's macro environment.
+- [ ] **21. Code generation fast paths.** Reduce the time it takes to
+      emit machine code for common expressions.
+- [ ] **22. C11 compatibility.** Address remaining language and ABI gaps.
+      Test calls between kqcc and gcc in both directions.
+- [ ] **23. More real programs.** Try building and testing larger projects
+      such as Git, Redis and BusyBox. Record the remaining blockers.
+
 Not planned: optimisation, other operating systems or processors, and C++.
 
 This is a copy of the [roadmap in the README](README.md#roadmap). Tick a step
 in both places when it is finished.
+
+## Next up — step 17
+
+The [published results](README.md#compilation-benchmarks) are from step 9.
+Use the [benchmark instructions](CONTRIBUTING.md#compilation-benchmarks)
+to repeat the eight-run comparison with Lua 5.4.8 and SQLite 3.50.4.
+Keep incremental caching off for the serial comparison.
+
+Run `tools/benchmark.py --extended` and collect
+[profiles](CONTRIBUTING.md#profiling-kqcc) separately from the timed runs.
+Record the compiler versions, machine, medians and ranges. Use the profiles
+to choose the first parsing bottleneck to investigate in step 18.
 
 ## Review findings
 
