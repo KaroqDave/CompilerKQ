@@ -858,6 +858,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejected_declaration_does_not_complete_a_forward_tag() {
+        let loc = Loc {
+            file: 0,
+            line: 1,
+            column: 1,
+        };
+        let mut headers = headers::Declarations::default();
+        let mut out = Output::default();
+        // Fail after creating an array layout and a function signature. The
+        // next definition must get a fresh size, even with the same tag ID.
+        let system = "\
+            struct Cell; \
+            typedef struct Cell { char x; } Pair[2], *(*Callback)(int), *; \
+            struct Cell { long x; }; \
+            typedef struct Cell Pair[2]; \
+            typedef int (*Callback)(int); \
+            struct Box { _Static_assert(sizeof(Pair) == 16, \"stale array\"); \
+                         Pair pair; Callback cb; };";
+        headers
+            .feed(tokenize(system, loc).unwrap().into_iter(), &mut out)
+            .unwrap();
+        let user = "_Static_assert(sizeof(struct Box) == 24, \"wrong layout\");";
+        out.emit(&tokenize(user, loc).unwrap(), false).unwrap();
+        headers.filter(&mut out);
+        let mut parser = crate::parser::Parser::new(&out.bytes, Some(&out.tokens)).unwrap();
+        assert!(
+            parser
+                .next_function(&mut crate::ast::Ast::default())
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
     fn guarded_header_is_read_again_only_after_undef() {
         let path = "tests/run/pp_guard_undef.c";
         let result = run(

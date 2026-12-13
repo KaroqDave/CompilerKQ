@@ -13,3 +13,7 @@ exclude = ["/.github", "/tools", "/AGENTS.md", "/CLAUDE.md"]
 
 # No dependencies, on purpose. See CONTRIBUTING.md.
 [dependencies]
+
+[profile.release]
+codegen-units = 1
+lto = "thin"

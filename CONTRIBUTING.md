@@ -231,6 +231,52 @@ The complete change reduced compilation time by 27% for stdio, 32% for Lua
 and 29% for SQLite relative to the baseline. The experimental goals of
 1.2 ms, 150 ms and 125 ms for those three workloads remain open.
 
+#### Release tuning
+
+The release profile uses ThinLTO and one code generation unit. These settings
+optimise kqcc itself, not the C programs it compiles. The table shows median
+milliseconds for the step 10 compiler on logical CPU 4 of the README machine.
+Each case used one warm-up and 12 timed `-c` runs, rotating the starting
+compiler. These are small comparisons, not replacements for the full benchmark.
+
+| Release build | stdio | Four headers | Macros | Generated 70 |
+|---|---:|---:|---:|---:|
+| Cargo defaults | 1.581 | 2.264 | 3.305 | 3.245 |
+| One unit | 1.588 | 2.279 | 3.313 | 3.307 |
+| One unit, ThinLTO | 1.560 | 2.224 | 3.207 | 3.171 |
+| One unit, fat LTO | 1.560 | 2.249 | 3.195 | 3.161 |
+| One unit, native CPU | 1.562 | 2.241 | 3.308 | 3.268 |
+| One unit, PGO | 1.538 | 2.178 | 3.003 | 2.653 |
+
+The inputs were `tests/run/stdio.c`, `part0.c` and `macros.c` from
+`tools/benchmark.py`'s `frontend_inputs`, and seed 1 from
+`tools/random_programs.py --emit 1 --functions 70`. Fat LTO took longer to
+build without a consistent advantage over ThinLTO. Native CPU tuning ties
+the binary to a particular processor. Profile-guided optimisation (PGO)
+needs a separate training build. To try the PGO row with `llvm-profdata`
+matching rustc's LLVM version, use a fresh profile directory:
+
+```sh
+work=$(mktemp -d)
+(
+    export CARGO_PROFILE_RELEASE_LTO=false
+    export CARGO_TARGET_DIR="$work/build"
+    RUSTFLAGS="-Cprofile-generate=$work/data" cargo build --release
+    tools/random_programs.py --emit 7 --functions 70 > "$work/train.c"
+    for src in tests/run/{stdio_streams,header_records,c11_headers,header_callback,header_setjmp,pp_header_macros}.c "$work/train.c"; do
+        "$work/build/release/kqcc" -c "$src" -o "$work/train.o"
+    done
+    llvm-profdata merge -o "$work/merged.profdata" "$work/data"
+    RUSTFLAGS="-Cprofile-use=$work/merged.profdata" cargo build --release
+)
+tools/benchmark.py --kqcc "$work/build/release/kqcc" --extended
+```
+
+A trial parsing a contiguous block of system declarations once still needed
+the individual checks on the measured headers. We kept the checks. With
+the same ThinLTO settings, `--stats` reported 4,328 → 3,884 allocations
+for stdio and 7,653 → 6,804 for the four-header input after step 11.
+
 ## Code style
 
 - `cargo fmt` decides the formatting.

@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Use ThinLTO for release builds and reduce allocations when compiling
+  programs that include system headers.
+
 - Speed up compilation by skipping repeated reads of guarded headers,
   storing short token spellings inline and passing expanded tokens directly
   to the parser. The `-E` option still writes preprocessed C text.

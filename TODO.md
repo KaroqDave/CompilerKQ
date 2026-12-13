@@ -22,7 +22,7 @@ found in earlier versions and the tests that cover them.
       tokens inline and pass expanded tokens directly to the parser.
 - [x] **10. Performance observatory.** Measure compiler stages, memory and
       work done. Compare startup, header-heavy, macro-heavy and parallel builds.
-- [ ] **11. Release tuning and redundant work.** Compare release profiles and
+- [x] **11. Release tuning and redundant work.** Compare release profiles and
       investigate parsing supported system declarations only once.
 - [ ] **12. KQ Atoms.** Evaluate compact tokens and interned identifiers for
       macro and symbol lookup.

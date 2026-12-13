@@ -132,6 +132,8 @@ syscall
   glibc's `FILE` pointers, `jmp_buf`, `struct tm`, character classification
   macros and signal handlers. Declarations needing unsupported types are
   unavailable. This is not general libc support.
+  [Release tuning and header measurements](CONTRIBUTING.md#release-tuning)
+  cover the cost of importing these declarations.
 - **Real programs** tested against gcc include the Lua 5.4.8 interpreter and
   bytecode compiler and the SQLite 3.50.4 engine and shell.
   [Build and compare them locally](CONTRIBUTING.md#real-programs).
@@ -321,7 +323,7 @@ headers, macro expansion and native multi-file builds separately.
       tokens inline and pass expanded tokens directly to the parser.
 - [x] **10. Performance observatory.** Measure compiler stages, memory and
       work done. Compare startup, header-heavy, macro-heavy and parallel builds.
-- [ ] **11. Release tuning and redundant work.** Compare release profiles and
+- [x] **11. Release tuning and redundant work.** Compare release profiles and
       investigate parsing supported system declarations only once.
 - [ ] **12. KQ Atoms.** Evaluate compact tokens and interned identifiers for
       macro and symbol lookup.

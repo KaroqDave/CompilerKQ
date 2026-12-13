@@ -141,7 +141,11 @@ impl<'a> Parser<'a> {
     pub fn new(src: &'a [u8], tokens: Option<&'a [LocatedToken]>) -> Result<Self, Error> {
         let mut lexer = Lexer::new(src, tokens);
         let tok = lexer.next_token()?;
-        Ok(Parser {
+        Ok(Self::with_types(src, lexer, tok, Types::new()))
+    }
+
+    fn with_types(src: &'a [u8], lexer: Lexer<'a>, tok: Token, types: Types<'a>) -> Self {
+        Parser {
             src,
             lexer,
             tok,
@@ -152,7 +156,7 @@ impl<'a> Parser<'a> {
             inline_bodies: Vec::new(),
             tags: Vec::new(),
             defining: Vec::new(),
-            types: Types::new(),
+            types,
             data: Data::default(),
             function_name: None,
             return_ty: Ty::INT,
@@ -174,7 +178,7 @@ impl<'a> Parser<'a> {
             depth: 0,
             pending_exprs: Vec::new(),
             pending_stmts: Vec::new(),
-        })
+        }
     }
 
     pub fn finish(mut self, object: bool) -> Result<TranslationUnit<'a>, Error> {

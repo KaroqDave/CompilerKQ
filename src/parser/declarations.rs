@@ -40,10 +40,12 @@ impl<'a> Parser<'a> {
         }
         let mut ast = Ast::default();
         let mut types = Types::new();
+        let mut incomplete = Vec::new();
         let (mut tags, mut aliases, mut enumerators) = (Vec::new(), Vec::new(), Vec::new());
         for range in ranges {
             let input = &tokens[range.clone()];
-            let Ok(mut parser) = Parser::new(src, Some(input)) else {
+            let mut lexer = Lexer::new(src, Some(input));
+            let Ok(tok) = lexer.next_token() else {
                 skip.push(range);
                 continue;
             };
@@ -51,11 +53,15 @@ impl<'a> Parser<'a> {
             // by a failed declaration. Only a definition can change an
             // existing layout (by completing a forward-declared record).
             let before = (tags.len(), aliases.len(), enumerators.len());
-            let backup = input
-                .iter()
-                .any(|t| t.token.kind == TokenKind::LBrace)
-                .then(|| types.clone());
-            parser.types = types;
+            let checkpoint = types.checkpoint();
+            incomplete.clear();
+            if input.iter().any(|t| t.token.kind == TokenKind::LBrace) {
+                incomplete.extend(tags.iter().filter_map(|&(_, ty)| {
+                    let layout = types[ty];
+                    (layout.size == 0 && matches!(layout.kind, Kind::Struct(_))).then_some(ty)
+                }));
+            }
+            let mut parser = Self::with_types(src, lexer, tok, types);
             parser.tags = tags;
             parser.aliases = aliases;
             parser.enumerators = enumerators;
@@ -69,9 +75,7 @@ impl<'a> Parser<'a> {
                 tags.truncate(before.0);
                 aliases.truncate(before.1);
                 enumerators.truncate(before.2);
-                if let Some(old) = backup {
-                    types = old;
-                }
+                types.rollback(checkpoint, &incomplete);
             }
         }
         skip

@@ -117,7 +117,6 @@ impl Field<'_> {
     }
 }
 
-#[derive(Clone)]
 struct Record<'a> {
     union: bool,
     flexible: bool,
@@ -125,14 +124,18 @@ struct Record<'a> {
     fields: Vec<Field<'a>>,
 }
 
-#[derive(Clone)]
 pub struct Signature {
     pub params: Vec<Ty>,
     pub result: Ty,
     pub variadic: bool,
 }
 
-#[derive(Clone)]
+pub struct Checkpoint {
+    layouts: usize,
+    records: usize,
+    signatures: usize,
+}
+
 pub struct Types<'a> {
     layouts: Vec<Layout>,
     derived: HashMap<Kind, Ty>,
@@ -187,6 +190,38 @@ impl<'a> Types<'a> {
         let list = types.intern(Kind::Array(cursor, 1), 24, 8);
         debug_assert_eq!(list, Ty::VA_LIST);
         types
+    }
+
+    pub fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            layouts: self.layouts.len(),
+            records: self.records.len(),
+            signatures: self.signatures.len(),
+        }
+    }
+
+    pub fn rollback(&mut self, checkpoint: Checkpoint, incomplete: &[Ty]) {
+        // Remove interned keys too: their indices may be reused by the next
+        // declaration, including arrays sized from a rejected definition.
+        for layout in self.layouts.drain(checkpoint.layouts..) {
+            if !matches!(layout.kind, Kind::Struct(_)) {
+                self.derived.remove(&layout.kind);
+            }
+        }
+        self.records.truncate(checkpoint.records);
+        self.signatures.truncate(checkpoint.signatures);
+        for &ty in incomplete {
+            let layout = &mut self.layouts[ty.0];
+            let Kind::Struct(index) = layout.kind else {
+                unreachable!()
+            };
+            layout.size = 0;
+            layout.align = 1;
+            let record = &mut self.records[index];
+            record.fields.clear();
+            record.flexible = false;
+            record.has_float = false;
+        }
     }
 
     fn intern(&mut self, kind: Kind, size: u32, align: u32) -> Ty {
