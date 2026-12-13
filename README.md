@@ -12,24 +12,47 @@ is to compile as fast as possible; making the compiled program fast is left to
 gcc and clang.
 
 > [!NOTE]
-> **kqcc is at the very start.** Today it compiles functions that return an
-> integer constant, and nothing else: no variables, no expressions, no
-> `#include`. The [roadmap](#roadmap) shows what comes next. Everything it does
-> not understand yet is reported as an error, never silently accepted.
+> **kqcc is at an early stage.** Today it compiles programs made of `int`
+> functions: arithmetic, local variables, `if`, loops and calls. There are no
+> other types, no pointers and no `#include` yet, so a program can only report
+> its result through its exit status. The [roadmap](#roadmap) shows what comes
+> next. Everything kqcc does not understand yet is reported as an error, never
+> silently accepted.
 
 ## Example
 
 ```console
-$ cat answer.c
-int main(void) { return 42; }
+$ cat primes.c
+int is_prime(int n) {
+    if (n < 2) return 0;
+    for (int d = 2; d * d <= n; d++)
+        if (n % d == 0) return 0;
+    return 1;
+}
 
-$ kqcc answer.c -o answer
-$ ./answer; echo $?
-42
+int main(void) {
+    int count = 0;
+    for (int n = 0; n < 1000; n++)
+        count += is_prime(n);
+    return count;
+}
+
+$ kqcc primes.c -o primes
+$ ./primes; echo $?
+168
 ```
 
-The resulting file is 198 bytes: 176 bytes of ELF headers and these 22 bytes of
-code.
+Mistakes are reported with the place they were found:
+
+```console
+$ kqcc broken.c
+broken.c:3:16: error: use of undeclared variable 'y'
+    3 |     return x + y;
+      |                ^
+```
+
+The output contains nothing but the program. `int main(void) { return 42; }`
+becomes a 203-byte file: 176 bytes of ELF headers and these 27 bytes of code.
 
 ```asm
 xor   %ebp,%ebp       ; program entry: mark the outermost stack frame
@@ -39,27 +62,36 @@ mov   $231,%eax       ; exit_group
 syscall
 
 main:
+push  %rbp
+mov   %rsp,%rbp
 mov   $42,%eax
+leave
 ret
-```
-
-Mistakes are reported with the place they were found:
-
-```console
-$ kqcc broken.c
-broken.c:1:28: error: expected ';', found '}'
-    1 | int main(void) { return 42 }
-      |                            ^
 ```
 
 ## What works today
 
-- Functions that return `int` and take no parameters, including `main`.
-- `return` with an integer constant: decimal, hexadecimal (`0x2A`) or octal
-  (`052`), with the `u`, `l` and `ll` suffixes.
-- Running off the end of `main` returns 0, as the C standard requires.
+Every value is an `int`.
+
+- **Functions** with any number of `int` parameters, recursion, and
+  prototypes for calling a function before its definition.
+- **Local variables**, with initialisers, block scope and shadowing.
+- **Operators:** `+ - * / %`, `<< >>`, `& | ^ ~`, `< <= > >= == !=`,
+  `! && ||`, `?:`, the comma operator, `=` and the compound assignments
+  such as `+=`, and `++`/`--` before and after a variable.
+- **Statements:** `if`/`else`, `while`, `do`/`while`, `for`, `break`,
+  `continue`, `return`, blocks.
+- **Integer constants** in decimal, hexadecimal (`0x2A`) and octal (`052`), up
+  to 2147483647.
 - `//` and `/* */` comments.
 - Statically linked ELF executables, written directly.
+
+Two things differ from what a C11 compiler does:
+
+- A parameter list written `()` means no parameters, as `(void)` does. That is
+  the C23 rule, and what gcc 15 and later do by default.
+- Expressions and statements may nest 10,000 levels deep. `a + b + c` counts
+  as two levels.
 
 ## Requirements
 
@@ -101,13 +133,16 @@ and 2 when the command line is wrong.
 | Stage | File | What it does |
 |-------|------|--------------|
 | Lexer | [`src/lexer.rs`](src/lexer.rs) | Splits the source into tokens on demand. A token is a position and a length, so lexing allocates nothing. |
-| Parser | [`src/parser.rs`](src/parser.rs) | Recursive descent, straight from tokens to a syntax tree. |
+| Parser | [`src/parser.rs`](src/parser.rs) | Recursive descent. Checks names as it goes: each variable becomes its place in the stack frame, each call the function it refers to. |
+| Syntax tree | [`src/ast.rs`](src/ast.rs) | The tree of one function, as flat arrays that are reused for the next function. |
 | Code generator | [`src/codegen.rs`](src/codegen.rs) | Emits x86-64 machine code from the tree, plus the few instructions that call `main` and exit. |
 | ELF writer | [`src/elf.rs`](src/elf.rs) | Wraps the code in an ELF header and two program headers. |
 | Diagnostics | [`src/diag.rs`](src/diag.rs) | Turns a byte offset into `file:line:col`, the source line and a caret. |
 
 There is no intermediate representation and no optimiser. A function is
-parsed, turned into machine code and forgotten.
+parsed, turned into machine code and forgotten before the next one is read.
+The generated code is simple: every value is computed into `eax`, and
+variables live in memory.
 
 ## Testing
 
@@ -127,20 +162,21 @@ The tests are C files, and gcc is the reference:
 ## Roadmap
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
-- [ ] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
+- [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
       loops, function calls.
 - [ ] **3. Data.** Pointers, arrays, structs, strings, globals.
 - [ ] **4. Preprocessor.** `#include`, `#define` and the rest, up to a hello
       world through the system's `<stdio.h>`. Until kqcc has its own linker,
       this step writes object files and hands them to the system linker.
-- [ ] **5. The rest of C11.** Unions, bitfields, floating point, variadic
-      functions, function pointers, initialisers.
+- [ ] **5. The rest of C11.** The other integer types, unions, bitfields,
+      floating point, `switch`, `goto`, variadic functions, function pointers,
+      initialisers.
 - [ ] **6. Real programs.** Lua, then SQLite.
 - [ ] **7. Benchmarks** against `gcc -O0`, `clang -O0` and `tcc`.
 - [ ] **8. Built-in linker and parallel compilation.**
 
-There are no speed figures yet. A fair comparison needs programs larger than
-kqcc can compile today.
+There are no speed figures yet. A fair comparison needs real programs, and
+kqcc cannot compile those yet.
 
 ### Not planned
 

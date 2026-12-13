@@ -8,8 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- Compiles functions that return `int` and take no parameters, with `return`
-  statements whose value is a decimal, hexadecimal or octal integer constant.
+- Functions with `int` parameters, calls with any number of arguments,
+  recursion, and prototypes.
+- Local variables with initialisers, block scope and shadowing.
+- The arithmetic, bitwise, shift, comparison and logical operators, `?:`, the
+  comma operator, assignment and the compound assignments, `++` and `--`.
+- `if`/`else`, `while`, `do`/`while`, `for`, `break` and `continue`.
+- Errors for undeclared names, wrong argument counts, assignments to
+  something that is not a variable, and for the parts of C that are not
+  supported yet, named as such.
+- A limit of 10,000 nesting levels, reported as an error when exceeded.
 - Writes a statically linked ELF executable for x86-64 Linux directly, without
   an assembler or a linker.
 - Reports errors as `file:line:col`, with the source line and a caret under

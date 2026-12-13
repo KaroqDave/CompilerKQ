@@ -112,3 +112,71 @@ fn bad_programs_are_rejected() {
 
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
+
+/// Compiles `source` with kqcc and returns the compiler's result and, when
+/// it succeeded, the exit status of the program.
+fn compile_and_run(name: &str, source: &str) -> (Output, Option<i32>) {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let src = tmp.join(format!("{name}.c"));
+    let exe = tmp.join(format!("{name}.generated"));
+    fs::write(&src, source).unwrap();
+
+    let compile = run(Command::new(KQCC).arg(&src).arg("-o").arg(&exe));
+    let status = compile.status.success().then(|| {
+        run(&mut Command::new(&exe))
+            .status
+            .code()
+            .expect("program exited")
+    });
+    (compile, status)
+}
+
+/// Sources that nest far deeper than a person would write, built here
+/// because they are too repetitive to keep as files. Up to the limit they
+/// must compile; past it they must be rejected, not overflow the stack.
+#[test]
+fn deep_nesting_is_compiled_or_rejected() {
+    const LIMIT: usize = 10_000;
+    let wrap = |body: &str| format!("int main(void) {{ {body} }}\n");
+
+    let parentheses = |n: usize| wrap(&format!("return {}7{};", "(".repeat(n), ")".repeat(n)));
+    let sum = |n: usize| wrap(&format!("return 1{};", " + 1".repeat(n)));
+    let negations = |n: usize| wrap(&format!("return {}1;", "!".repeat(n)));
+    let assignments = |n: usize| wrap(&format!("int x; return {}3;", "x = ".repeat(n)));
+    let blocks = |n: usize| wrap(&format!("{}return 9;{}", "{".repeat(n), "}".repeat(n)));
+    let else_ifs = |n: usize| {
+        let chain: String = (0..n)
+            .map(|i| format!("if (x == {i}) x = 0; else "))
+            .collect();
+        wrap(&format!("int x = -1; {chain}x = 5; return x;"))
+    };
+
+    type Case<'a> = (&'a str, &'a dyn Fn(usize) -> String, i32);
+    let cases: [Case; 6] = [
+        ("parentheses", &parentheses, 7),
+        ("sum", &sum, (1 + (LIMIT - 100) as i32) % 256),
+        ("negations", &negations, 1),
+        ("assignments", &assignments, 3),
+        ("blocks", &blocks, 9),
+        ("else_ifs", &else_ifs, 5),
+    ];
+
+    for (name, source, expected) in cases {
+        // Each case has a few levels of its own around the repeated part.
+        let (compile, status) = compile_and_run(&format!("deep_{name}"), &source(LIMIT - 100));
+        assert!(
+            compile.status.success(),
+            "{name} below the limit: {}",
+            text(&compile.stderr)
+        );
+        assert_eq!(status, Some(expected), "{name} below the limit");
+
+        let (compile, _) = compile_and_run(&format!("too_deep_{name}"), &source(LIMIT + 100));
+        assert_eq!(compile.status.code(), Some(1), "{name} past the limit");
+        assert!(
+            text(&compile.stderr).contains("nesting is too deep"),
+            "{name} past the limit: {}",
+            text(&compile.stderr)
+        );
+    }
+}

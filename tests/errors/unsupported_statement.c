@@ -1,2 +1,5 @@
-// expect-error: 2:18: error: expected a statement, found 'int'
-int main(void) { int x; }
+// expect-error: 3:5: error: 'switch' is not supported yet
+int main(void) {
+    switch (1) {}
+    return 0;
+}

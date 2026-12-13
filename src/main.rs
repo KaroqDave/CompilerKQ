@@ -1,5 +1,6 @@
 //! kqcc: a small, fast C compiler for x86-64 Linux.
 
+mod ast;
 mod codegen;
 mod diag;
 mod elf;
@@ -10,6 +11,11 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::process::ExitCode;
+use std::thread;
+
+use codegen::{Codegen, Image};
+use diag::Error;
+use parser::Parser;
 
 const USAGE: &str = "\
 usage: kqcc <file.c> [-o <output>]
@@ -18,6 +24,12 @@ options:
   -o <output>    write the executable to <output> (default: a.out)
   -h, --help     show this help
   -V, --version  show the version";
+
+/// Stack for the thread that compiles. Parsing and code generation recurse
+/// once per nesting level of the source, up to `parser::MAX_DEPTH` levels,
+/// which needs more than the stack a main thread gets by default. Only the
+/// part that is actually used takes up memory.
+const COMPILE_STACK_SIZE: usize = 256 << 20;
 
 struct Options {
     input: String,
@@ -54,7 +66,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let image = match parser::parse(&src).and_then(|prog| codegen::generate(&prog)) {
+    let image = match compile_on_big_stack(&src) {
         Ok(image) => image,
         Err(e) => {
             eprint!("{}", e.render(&opts.input, &src));
@@ -68,6 +80,32 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+fn compile(src: &[u8]) -> Result<Image, Error> {
+    let mut parser = Parser::new(src)?;
+    let mut codegen = Codegen::new();
+    // One tree, reused: each function is parsed, turned into code and
+    // forgotten before the next one is read.
+    let mut ast = ast::Ast::default();
+    while let Some(func) = parser.next_function(&mut ast)? {
+        codegen.function(&func, &ast);
+    }
+    let main = parser.finish()?;
+    codegen.finish(main)
+}
+
+fn compile_on_big_stack(src: &[u8]) -> Result<Image, Error> {
+    thread::scope(|scope| {
+        let worker = thread::Builder::new()
+            .stack_size(COMPILE_STACK_SIZE)
+            .spawn_scoped(scope, || compile(src))
+            .map_err(|e| Error::global(format!("cannot start the compiler thread: {e}")))?;
+        // A panic in the compiler is a bug; let it surface as one.
+        worker
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
 }
 
 fn parse_args(args: Vec<String>) -> Result<Options, String> {
