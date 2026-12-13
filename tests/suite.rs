@@ -643,6 +643,118 @@ fn stats_combine_workers_without_changing_output() {
 }
 
 #[test]
+fn shared_headers_expand_macros_per_translation_unit() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("header-tape");
+    fs::create_dir_all(dir.join("pp")).unwrap();
+    fs::write(dir.join("pp/guarded.h"), include_str!("run/pp/guarded.h")).unwrap();
+    fs::write(dir.join("pp/tape.h"), include_str!("run/pp/tape.h")).unwrap();
+    fs::write(dir.join("first.c"), include_str!("run/pp_tape.c")).unwrap();
+    fs::write(
+        dir.join("second.c"),
+        r#"
+#define MODE 2
+#define START 700
+#define NAME "second.h"
+#define INITIAL 's'
+#include "pp/tape.h"
+int other(void) { return shared_value_from_header(); }
+"#,
+    )
+    .unwrap();
+
+    let mut expanded = Vec::new();
+    for src in ["first.c", "second.c"] {
+        let single = driver(&dir, &["-E", src]);
+        assert!(single.status.success(), "{}", text(&single.stderr));
+        expanded.extend(single.stdout);
+        let object = driver(&dir, &["-c", src, "-o", &format!("{src}.ref")]);
+        assert!(object.status.success(), "{}", text(&object.stderr));
+    }
+    for jobs in ["-j1", "-j2"] {
+        let result = driver(&dir, &[jobs, "-E", "first.c", "second.c", "--stats"]);
+        let stats = text(&result.stderr);
+        assert!(result.status.success(), "{stats}");
+        assert_eq!(result.stdout, expanded);
+        assert!(stats.contains("headers read: 2\n"), "{stats}");
+        assert!(stats.contains("header cache hits: 2\n"), "{stats}");
+
+        let result = driver(&dir, &[jobs, "-c", "second.c", "first.c"]);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        for name in ["first", "second"] {
+            assert_eq!(
+                fs::read(dir.join(format!("{name}.o"))).unwrap(),
+                fs::read(dir.join(format!("{name}.c.ref"))).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn shared_header_errors_follow_branch_selection_and_file_numbers() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("header-tape-errors");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("bad.h"), include_str!("errors/pp_tape.h")).unwrap();
+    fs::write(dir.join("empty.h"), "").unwrap();
+    fs::write(dir.join("ok.c"), "#include \"bad.h\"\nint x = VALUE;\n").unwrap();
+    fs::write(
+        dir.join("bad.c"),
+        "#include \"empty.h\"\n#define BROKEN\n#include \"bad.h\"\n",
+    )
+    .unwrap();
+    let single = driver(&dir, &["-E", "bad.c"]);
+    assert_eq!(single.status.code(), Some(1));
+    assert!(text(&single.stderr).contains("broken.h:501:5: error: unterminated string literal"));
+    for jobs in ["-j1", "-j2"] {
+        for mode in ["-E", "-c"] {
+            let result = driver(&dir, &[jobs, mode, "ok.c", "bad.c"]);
+            assert_eq!(result.status.code(), Some(1));
+            assert_eq!(text(&result.stderr), text(&single.stderr));
+        }
+    }
+}
+
+#[test]
+fn shared_headers_scan_tokens_once_across_page_boundaries() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("header-tape-pages");
+    fs::create_dir_all(&dir).unwrap();
+    let header = format!(
+        r#"/*
+{}*/
+#if 0
+#if "unused
+#endif
+%:elif 1
+#define N {}\
+42
+#elif "unused
+#endif
+#warning Don't panic
+N __LINE__
+"#,
+        "ignored\n".repeat(1000),
+        " ".repeat(8192)
+    )
+    .replace('\n', "\r\n");
+    fs::write(dir.join("large.h"), header).unwrap();
+    fs::write(dir.join("unit.c"), "#include \"large.h\"\n").unwrap();
+    let single = driver(&dir, &["-E", "unit.c"]);
+    assert!(single.status.success(), "{}", text(&single.stderr));
+    assert_eq!(text(&single.stdout), "42 1012\n");
+    for jobs in ["-j1", "-j2"] {
+        let result = driver(&dir, &[jobs, "-E", "--stats", "unit.c", "unit.c"]);
+        let stats = text(&result.stderr);
+        assert!(result.status.success(), "{stats}");
+        assert_eq!(result.stdout, single.stdout.repeat(2));
+        assert!(
+            stats.starts_with(&text(&single.stderr).repeat(2)),
+            "{stats}"
+        );
+        // Two three-token includes and one scan of the header.
+        assert!(stats.contains("tokens scanned: 29\n"), "{stats}");
+    }
+}
+
+#[test]
 fn parallel_and_serial_builds_agree() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("parallel");
     fs::create_dir_all(&dir).unwrap();

@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Reuse scanned headers across C files in the same invocation, including
+  parallel builds and `-E`. Each file keeps its own macros and include guards.
+  `--stats` now reports header cache hits.
+
 - Stream preprocessed tokens to the parser and expand macros on demand.
   This reduces peak memory on large inputs and lets an early C error
   surface before a later preprocessing error. Full builds can take longer.

@@ -127,6 +127,8 @@ syscall
   continuations, `__FILE__`, `__LINE__`, `__DATE__` and `__TIME__`. Within one
   translation unit, kqcc skips rereading a header enclosed by a matching
   `#ifndef`, `#define` and `#endif` while the guard macro remains defined.
+  When one invocation processes several C files, they share scanned header
+  tokens. Each file evaluates directives and expands macros independently.
   The parser requests tokens in batches. Macro expansion and inclusion
   stop when parsing fails, so later directives may go unread. Use `-E`
   to preprocess the entire input without parsing it.
@@ -334,8 +336,9 @@ headers, macro expansion and native multi-file builds separately.
       macro and symbol lookup. [Measurements](CONTRIBUTING.md#identifier-lookup).
 - [x] **13. KQ Flow.** Stream tokens to the parser and expand macros on demand.
       [Measurements](CONTRIBUTING.md#streaming-preprocessing).
-- [ ] **14. KQ Header Tape.** Reuse scanned headers across translation units
+- [x] **14. KQ Header Tape.** Reuse scanned headers across translation units
       while evaluating directives in each file's own macro environment.
+      [Measurements](CONTRIBUTING.md#shared-header-scanning).
 - [ ] **15. Faster lexical scanning.** Compare word-at-a-time and SIMD scanning
       with the baseline x86-64 implementation.
 - [ ] **16. Incremental compilation.** Reuse machine code for unchanged

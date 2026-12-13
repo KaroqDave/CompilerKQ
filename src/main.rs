@@ -327,6 +327,9 @@ fn parse_args(args: Vec<String>) -> Result<Options, String> {
             }
         }
     }
+    if inputs.iter().filter(|s| !s.ends_with(".o")).count() > 1 {
+        pp.cache = Some(Default::default());
+    }
     let jobs = jobs.unwrap_or_else(|| {
         if inputs.len() == 1 {
             1

@@ -23,6 +23,7 @@ pub enum Metric {
     Write,
     InputBytes,
     Headers,
+    HeaderHits,
     HeaderBytes,
     Tokens,
     Lookups,
@@ -120,6 +121,7 @@ pub fn report(start: Instant) {
     for (metric, label) in [
         (InputBytes, "input bytes"),
         (Headers, "headers read"),
+        (HeaderHits, "header cache hits"),
         (HeaderBytes, "header bytes"),
         (Tokens, "tokens scanned"),
         (Lookups, "macro lookups"),

@@ -3,16 +3,16 @@
 
 use super::{Failure, Group, Loc, Token};
 use crate::lexer::{self, TokenKind};
-use std::rc::Rc;
+use std::sync::Arc;
 
-// Rc<str> already needs two words plus the enum tag. Use the same
+// Arc<str> already needs two words plus the enum tag. Use the same
 // space for short spellings, including punctuation and most identifiers.
 const INLINE: usize = 22;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Spelling {
     Short { len: u8, bytes: [u8; INLINE] },
-    Long(Rc<str>),
+    Long(Arc<str>),
 }
 
 impl Spelling {
@@ -27,7 +27,7 @@ impl Spelling {
 impl From<&str> for Spelling {
     fn from(s: &str) -> Self {
         if s.len() > INLINE {
-            return Self::Long(Rc::from(s));
+            return Self::Long(Arc::from(s));
         }
         let mut bytes = [0; INLINE];
         if s.len() == 1 {
@@ -199,23 +199,23 @@ fn tokenize_into(line: &str, loc: Loc, out: &mut Vec<Token>) -> Result<(), Failu
 }
 
 pub(super) struct Lines {
-    pos: usize,
-    file: u32,
+    pub pos: usize,
+    pub file: u32,
     pub line: u32,
-    block: Option<Loc>,
+    pub block: Option<Loc>,
     cr: bool,
     buffer: Vec<u8>,
     runs: Vec<(usize, u32)>,
 }
 
 impl Lines {
-    pub fn new(rest: &str, file: u32) -> Self {
+    pub fn new(cr: bool, file: u32) -> Self {
         Self {
             pos: 0,
             file,
             line: 1,
             block: None,
-            cr: rest.as_bytes().contains(&b'\r'),
+            cr,
             buffer: Vec::new(),
             runs: Vec::new(),
         }
@@ -231,20 +231,8 @@ impl Lines {
         }
     }
 
-    pub fn next(
-        &mut self,
-        text: &str,
-        group: Option<&Group>,
-        tokens: &mut Vec<Token>,
-    ) -> Result<bool, Failure> {
-        tokens.clear();
+    pub fn read<'a>(&'a mut self, text: &'a str) -> LogicalLine<'a> {
         let mut rest = &text[self.pos..];
-        if rest.is_empty() {
-            if let Some(loc) = self.block {
-                return Err(Failure::at(loc, "unterminated comment"));
-            }
-            return Ok(false);
-        }
         self.buffer.clear();
         self.runs.clear();
         while !rest.is_empty() {
@@ -270,9 +258,9 @@ impl Lines {
                     .extend_from_slice(&part.as_bytes()[..part.len() - 1]);
             } else if self.runs.len() == 1 && !part.as_bytes().contains(&b'/') {
                 if self.block.is_some() || part.is_empty() {
-                    return Ok(true);
+                    return self.logical("");
                 }
-                return self.scan(part, group, tokens);
+                return self.logical(part);
             } else {
                 self.buffer.extend_from_slice(part.as_bytes());
                 break;
@@ -311,64 +299,106 @@ impl Lines {
             }
             i += 1;
         }
-        let line = std::str::from_utf8(&self.buffer).expect("comments replaced by ASCII spaces");
-        self.scan(line, group, tokens)
+        self.logical(std::str::from_utf8(&self.buffer).expect("comments replaced by ASCII spaces"))
     }
 
-    fn scan(
-        &self,
-        line: &str,
-        group: Option<&Group>,
-        tokens: &mut Vec<Token>,
-    ) -> Result<bool, Failure> {
-        let trimmed = line.trim_start();
-        let active = group.is_none_or(|g| g.active);
-        let mut raw = None;
-        let mut input = line;
-        if let Some(rest) = trimmed
+    fn logical<'a>(&'a self, text: &'a str) -> LogicalLine<'a> {
+        let trimmed = text.trim_start();
+        let directive = trimmed
             .strip_prefix('#')
-            .or_else(|| trimmed.strip_prefix("%:"))
-        {
-            let rest = rest.trim_start();
-            let name = first_word(rest);
-            let end = line.len() - rest.len() + name.len();
-            // Skipped groups need only their nesting directives. An #elif
-            // condition matters only if its branch could still be selected.
-            match name {
-                "elif" if group.is_some_and(|g| !g.parent || g.taken) => input = &line[..end],
-                "elif" | "else" | "endif" => {}
-                "if" | "ifdef" | "ifndef" if !active => input = &line[..end],
-                _ if !active => return Ok(true),
-                "error" | "warning" | "pragma" => {
-                    input = &line[..end];
-                    let text = line[end..].trim_start();
-                    if !text.is_empty() {
-                        raw = Some(Token::new(
-                            TokenKind::Invalid,
-                            text.trim_end(),
-                            true,
-                            self.location(line.len() - text.len()),
-                        ));
-                    }
-                }
-                _ => {}
-            }
-        } else if !active {
-            return Ok(true);
+            .or_else(|| trimmed.strip_prefix("%:"));
+        let rest = directive.unwrap_or_default().trim_start();
+        let name = first_word(rest);
+        let kind = match name {
+            "if" | "ifdef" | "ifndef" => LineKind::If,
+            "elif" => LineKind::Elif,
+            "else" | "endif" => LineKind::Always,
+            "error" | "warning" | "pragma" => LineKind::Raw,
+            _ => LineKind::Other,
+        };
+        LogicalLine {
+            lines: self,
+            text,
+            kind,
+            end: text.len() - rest.len() + name.len(),
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum LineKind {
+    If,
+    Elif,
+    Always,
+    Raw,
+    Other,
+}
+
+pub(super) enum Selection {
+    Skip,
+    Prefix,
+    Full,
+}
+
+impl LineKind {
+    // In a skipped group only nesting matters. An #elif condition matters
+    // only if its branch could still be selected.
+    pub fn select(self, group: Option<&Group>) -> Selection {
+        let active = group.is_none_or(|g| g.active);
+        match self {
+            Self::Elif if group.is_some_and(|g| !g.parent || g.taken) => Selection::Prefix,
+            Self::Elif | Self::Always => Selection::Full,
+            Self::If if !active => Selection::Prefix,
+            _ if !active => Selection::Skip,
+            _ => Selection::Full,
+        }
+    }
+}
+
+pub(super) struct LogicalLine<'a> {
+    lines: &'a Lines,
+    text: &'a str,
+    pub kind: LineKind,
+    end: usize,
+}
+
+impl LogicalLine<'_> {
+    pub fn scan(&self, selection: Selection, tokens: &mut Vec<Token>) -> Result<(), Failure> {
+        let line = self.text;
+        let mut raw = None;
+        let input = match selection {
+            Selection::Skip => return Ok(()),
+            Selection::Prefix => &line[..self.end],
+            Selection::Full if matches!(self.kind, LineKind::Raw) => {
+                let text = line[self.end..].trim_start();
+                if !text.is_empty() {
+                    raw = Some(Token::new(
+                        TokenKind::Invalid,
+                        text.trim_end(),
+                        true,
+                        self.lines.location(line.len() - text.len()),
+                    ));
+                }
+                &line[..self.end]
+            }
+            Selection::Full => line,
+        };
         let base = Loc {
-            file: self.file,
-            line: self.runs[0].1,
+            file: self.lines.file,
+            line: self.lines.runs[0].1,
             column: 1,
         };
-        tokenize_into(input, base, tokens)
-            .map_err(|e| Failure::at(self.location((e.loc.column - 1) as usize), e.msg))?;
-        if self.runs.len() > 1 {
-            for token in tokens.iter_mut() {
-                token.loc = self.location((token.loc.column - 1) as usize);
+        let start = tokens.len();
+        // A skipped conditional may still need the directive prefix even
+        // when tokenising the rest of the line failed.
+        let result = tokenize_into(input, base, tokens);
+        if self.lines.runs.len() > 1 {
+            for token in &mut tokens[start..] {
+                token.loc = self.lines.location((token.loc.column - 1) as usize);
             }
         }
+        result.map_err(|e| Failure::at(self.lines.location((e.loc.column - 1) as usize), e.msg))?;
         tokens.extend(raw);
-        Ok(true)
+        Ok(())
     }
 }

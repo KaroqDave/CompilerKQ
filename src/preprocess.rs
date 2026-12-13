@@ -5,6 +5,7 @@ mod condition;
 mod headers;
 mod macros;
 mod stream;
+mod tape;
 mod tokens;
 
 pub use stream::Stream;
@@ -17,12 +18,14 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokens::{Lines, Spelling, is_ident, tokenize};
+use tape::{Contents, Reader};
+use tokens::{Spelling, is_ident, tokenize};
 
 #[derive(Default)]
 pub struct Options {
     pub includes: Vec<PathBuf>,
     pub definitions: Vec<(bool, String)>,
+    pub cache: Option<tape::Cache>,
 }
 
 #[derive(Clone, Debug)]
@@ -66,7 +69,7 @@ struct Builtins<'a> {
 
 struct Source {
     name: String,
-    text: String,
+    contents: Contents,
     // First physical line affected, replacement line number and filename.
     remaps: Vec<(u32, u32, String)>,
 }
@@ -149,7 +152,8 @@ impl Preprocessor<'_> {
                 (name.as_str(), number + (loc.line - start))
             });
         let text = src
-            .text
+            .contents
+            .text()
             .split('\n')
             .nth((loc.line - 1) as usize)
             .unwrap_or("");
@@ -172,7 +176,10 @@ impl Preprocessor<'_> {
                 return self.diagnostic(loc, &error.msg);
             }
         }
-        error.render(&self.files[0].name, self.files[0].text.as_bytes())
+        error.render(
+            &self.files[0].name,
+            self.files[0].contents.text().as_bytes(),
+        )
     }
 }
 
@@ -229,7 +236,7 @@ struct Frame {
 
 struct FileInput {
     file: u32,
-    lines: Lines,
+    lines: Reader,
     guard: Guard,
     groups: Vec<Group>,
     line: Vec<Token>,
@@ -240,25 +247,25 @@ impl FileInput {
     // A directive ends the current rescan. Leave it for the driver so it
     // cannot change the macro environment underneath a pending replacement.
     #[inline(always)]
-    fn next(&mut self, text: &str) -> Result<Option<Token>, Failure> {
+    fn next(&mut self, source: &Source) -> Result<Option<Token>, Failure> {
         if self.boundary {
             return Ok(None);
         }
         if self.line.is_empty() {
-            self.scan(text)?;
+            self.scan(source)?;
         }
         Ok(if self.boundary { None } else { self.line.pop() })
     }
 
-    fn scan(&mut self, text: &str) -> Result<(), Failure> {
+    fn scan(&mut self, source: &Source) -> Result<(), Failure> {
         while self.line.is_empty() {
-            if !Metric::Tokenize
-                .time(|| self.lines.next(text, self.groups.last(), &mut self.line))?
-            {
+            if !Metric::Tokenize.time(|| {
+                self.lines
+                    .next(&source.contents, self.groups.last(), &mut self.line)
+            })? {
                 self.boundary = true;
                 return Ok(());
             }
-            Metric::Tokens.add(self.line.len());
             if self.line.is_empty() {
                 continue;
             }
@@ -386,7 +393,7 @@ impl<'a> Preprocessor<'a> {
             column: 1,
         })
         .map_err(|e| format!("kqcc: error: {}\n", e.msg))?;
-        let main = pp.open(PathBuf::from(path), text, false);
+        let main = pp.open(PathBuf::from(path), Contents::Local(text), false);
         pp.stack.push(main);
         Ok(pp)
     }
@@ -491,13 +498,13 @@ impl<'a> Preprocessor<'a> {
         Ok(())
     }
 
-    fn open(&mut self, path: PathBuf, text: String, system: bool) -> Frame {
+    fn open(&mut self, path: PathBuf, contents: Contents, system: bool) -> Frame {
         let filename = path.to_string_lossy().into_owned();
         let file = self.files.len() as u32;
-        let lines = Lines::new(&text, file);
+        let lines = Reader::new(&contents, file);
         self.files.push(Source {
             name: filename.clone(),
-            text,
+            contents,
             remaps: Vec::new(),
         });
         Frame {
@@ -526,7 +533,7 @@ impl<'a> Preprocessor<'a> {
             // prefix straight to parser input without constructing hide sets.
             if !raw && !frame.system && self.rescan.idle() && !input.boundary {
                 if input.line.is_empty() {
-                    input.scan(&source.text)?;
+                    input.scan(source)?;
                 }
                 if !input.boundary {
                     while let Some(t) = input.line.last() {
@@ -559,7 +566,7 @@ impl<'a> Preprocessor<'a> {
             };
             let mut next = || {
                 self.rescan
-                    .next(&self.macros, &builtins, || input.next(&source.text))
+                    .next(&self.macros, &builtins, || input.next(source))
             };
             let Some(token) = next()? else {
                 if self.output.last_line.take().is_some() {
@@ -613,10 +620,10 @@ impl<'a> Preprocessor<'a> {
             self.guards.insert(frame.path, name);
         }
         if self.stack.is_empty() && !raw {
-            let text = &self.files[0].text;
+            let text = self.files[0].contents.text();
             self.output.mark(Loc {
                 file: 0,
-                line: input.lines.line
+                line: input.lines.line()
                     - u32::from(!text.is_empty() && !text.ends_with(['\n', '\r'])),
                 column: text.rsplit(['\n', '\r']).next().unwrap().len() as u32 + 1,
             });
@@ -733,12 +740,10 @@ impl<'a> Preprocessor<'a> {
                     return Err(Failure::at(loc, "include nesting exceeds 128 files"));
                 }
                 let included = Metric::HeaderRead
-                    .time(|| fs::read_to_string(&target))
+                    .time(|| Contents::read(&target, self.options.cache.as_ref()))
                     .map_err(|e| {
                         Failure::at(loc, format!("cannot read '{}': {e}", target.display()))
                     })?;
-                Metric::Headers.add(1);
-                Metric::HeaderBytes.add(included.len());
                 return Ok(Some(self.open(target, included, installed)));
             }
             "error" => return Err(Failure::at(loc, format!("#error {}", spell(args)))),
@@ -767,7 +772,7 @@ impl<'a> Preprocessor<'a> {
                 } else if args.len() != 1 {
                     return Err(Failure::at(loc, "invalid #line directive"));
                 }
-                let next = frame.input.lines.line;
+                let next = frame.input.lines.line();
                 frame.delta = i64::from(number) - i64::from(next);
                 self.files[frame.input.file as usize].remaps.push((
                     next,

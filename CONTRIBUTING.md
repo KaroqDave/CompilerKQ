@@ -201,9 +201,14 @@ further lines of a call. System declarations include collecting candidates
 and trial parsing. Files that bypass preprocessing are lexed on demand
 during parsing.
 
+Headers read and header bytes count filesystem reads. A header cache hit
+counts an inclusion that reuses a header already requested in this build.
+Includes skipped by guards or `#pragma once` count towards neither total.
 Tokens scanned count source and header tokens before expansion, including
-directives and repeated on-demand lookahead, not replacement tokens. Macro
-lookups count identifier probes during expansion (including the preliminary
+directives and repeated on-demand lookahead. Shared header tokens count
+once when scanned, including tokens in branches that may be skipped.
+Replaying tokens and expanding replacements do not add to the count.
+Macro lookups count identifier probes during expansion (including the preliminary
 scan) and definedness tests. Allocations include zeroed requests, with
 reallocations reported separately. Peak RSS is the whole process's resident
 high-water mark from Linux `/proc`, not just the heap.
@@ -341,6 +346,34 @@ With `int main(void) { return missing; }` added before the first line,
 both compilers reported the undeclared name. Time to reject the file fell
 from 28.946 ms to 0.515 ms. Successful builds used less memory but took
 longer, particularly when each macro call produced only a few tokens.
+
+#### Shared header scanning
+
+Step 14 shares unexpanded header tokens when an invocation has at least
+two C inputs. Workers read each header path once and scan it on demand
+in 4 KiB pages, finishing the last logical line of each page. Each inclusion
+evaluates conditionals, expands macros and applies line directives locally.
+A lexical error in a skipped branch stays silent. The cache lasts for one
+invocation, so changes to a header are visible on the next build.
+
+| Input | Jobs | Step 13 (ms) | Step 14 (ms) | Step 13 peak RSS (KiB) | Step 14 peak RSS (KiB) |
+|-------|-----:|-------------:|-------------:|-----------------------:|-----------------------:|
+| Nine files sharing four headers | 1 | 15.685 | 10.387 | 3,688 | 5,212 |
+| Nine files sharing four headers | 4 | 5.626 | 4.883 | 5,904 | 6,188 |
+| Lua 5.4.8, 34 files | 1 | 162.689 | 116.576 | 7,396 | 11,348 |
+| Lua 5.4.8, 34 files | 4 | 53.135 | 40.346 | 14,716 | 16,580 |
+
+These are medians on logical CPUs 4–7 of the README machine. Each build
+used one `kqcc -c` invocation with the [extended benchmark](#compilation-benchmarks)
+inputs and flags. After one warm-up, the two release builds alternated
+starting order for 12 timed rounds using `benchmark.py`'s `sample` and
+`measure`. Peak RSS uses five separate runs with `--stats`. The final
+objects matched byte for byte.
+
+Retaining tokens raised peak memory. On the nine-file input, header
+reads fell from 423 to 34 and tokens scanned from 122,525 to 25,545.
+For Lua, reads fell from 3,504 to 148 and tokens scanned from 1,227,227
+to 208,252.
 
 ## Code style
 
