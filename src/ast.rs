@@ -42,6 +42,18 @@ pub enum Width {
 }
 
 impl Width {
+    /// Register representation after extracting a bit-field.
+    pub fn scalar(self) -> Self {
+        let Self::Bits(field) = self else { return self };
+        match (field.bits > 32, field.signed) {
+            _ if field.boolean => Self::Bool,
+            (false, true) => Self::Int,
+            (false, false) => Self::UInt,
+            (true, true) => Self::Long,
+            (true, false) => Self::ULong,
+        }
+    }
+
     pub fn floating(self) -> bool {
         matches!(self, Self::Float | Self::Double)
     }
@@ -69,8 +81,8 @@ pub struct BitField {
 pub enum DataRef {
     Bytes(u32),
     Zero(u32),
-    /// Symbol table index for an object declared with `extern`.
-    External(u32),
+    /// Index of an extern or tentative definition whose storage is undecided.
+    Symbol(u32),
     Function(FuncId),
 }
 

@@ -506,8 +506,8 @@ impl Codegen {
         self.asm.prepare_store(mem, width, op.is_some());
         if let Some((op, common)) = op {
             self.asm.cast(width, common);
-            self.binary_op(op, common);
-            self.asm.cast(common, width);
+            self.binary_op(op, common.scalar());
+            self.asm.cast(common.scalar(), width);
         } else if let Width::Bits(_) = width {
             // Conversion to the declared type alone doesn't limit the
             // assignment expression to the width of the field.

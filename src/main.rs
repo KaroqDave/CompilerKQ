@@ -119,8 +119,9 @@ fn compile(src: &[u8], object: bool) -> Result<Product, Error> {
         codegen.function(&func, &ast);
     }
     match parser.finish(object)? {
-        TranslationUnit::Direct(main, data) => Ok(Product::Output(elf::executable(
+        TranslationUnit::Direct(main, data, symbols) => Ok(Product::Output(elf::executable(
             codegen.finish(main, data)?,
+            &symbols,
         )?)),
         TranslationUnit::Object {
             names,

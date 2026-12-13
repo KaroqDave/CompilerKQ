@@ -23,7 +23,7 @@ const PF_X: u32 = 1;
 const PF_W: u32 = 2;
 const PF_R: u32 = 4;
 
-pub fn executable(image: Image) -> Result<Vec<u8>, Error> {
+pub fn executable(image: Image, symbols: &[DataRef]) -> Result<Vec<u8>, Error> {
     let Image {
         code,
         entry,
@@ -99,6 +99,10 @@ pub fn executable(image: Image) -> Result<Vec<u8>, Error> {
     out.resize(data_offset as usize, 0);
     out.extend_from_slice(&data.bytes);
     let address = |target| {
+        let target = match target {
+            DataRef::Symbol(i) => symbols[i as usize],
+            other => other,
+        };
         BASE_ADDR
             + match target {
                 DataRef::Bytes(offset) => data_offset + u64::from(offset),
@@ -110,7 +114,7 @@ pub fn executable(image: Image) -> Result<Vec<u8>, Error> {
                             .expect("defined function")
                             .start as u64
                 }
-                DataRef::External(_) => unreachable!("external symbols require linking"),
+                DataRef::Symbol(_) => unreachable!("external symbols require linking"),
             }
     };
     for (at, target) in addresses {

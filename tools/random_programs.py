@@ -59,14 +59,18 @@ class Generator:
         rng = self.rng
         shift = rng.randrange(1, 64)
         bits = rng.randrange(2, 15)
+        wide = rng.randrange(33, 64)
         index = rng.randrange(4)
         scale = rng.choice([".5f", "1.25", "0x1.8p+0"])
         return f"""
 #include <stdarg.h>
 typedef unsigned long long Word;
 union Choice {{ Word wide; double real; }};
-struct Parts {{ unsigned low : {bits}; signed high : 7; }};
-static Word scramble(Word x) {{ return (x << {shift}) ^ (x >> {64 - shift}); }}
+struct Parts {{ unsigned low : {bits}; signed long high : 7; Word part : {wide}; }};
+enum Mode {{ OFF, ON }};
+static enum Mode mode;
+static enum Mode mode = {rng.choice(["OFF", "ON"])};
+static Word inline scramble(Word x) {{ return (x << {shift}) ^ (x >> {64 - shift}); }}
 static int fold(int n, ...) {{
     va_list ap;
     va_start(ap, n);
@@ -74,7 +78,8 @@ static int fold(int n, ...) {{
     double f = va_arg(ap, double);
     va_end(ap);
     union Choice u = {{ .wide = word }};
-    Word (*op)(Word) = scramble;
+    Word (*op)(Word) = mode ? scramble : (void *)0;
+    if (!op) op = scramble;
     struct Parts b = {{ .low = (unsigned)op(u.wide), .high = {rng.randrange(-64, 64)} }};
     int v[4] = {{ [{index}] = (int)(f * {scale}) }};
     switch (n & 3) {{
@@ -84,7 +89,13 @@ static int fold(int n, ...) {{
     }}
     b.high = -1;
 done:
-    return ((int)b.low + b.high + v[{index}]) & 1023;
+    n = (b.high += 0) < 0L;
+    n += 2 * ((b.low += 0) - (1 << {bits}) < 0);
+    n += 4 * ((unsigned)b.low - (1 << {bits}) > 0);
+    n += 8 * (mode - 1 < 0);
+    b.part = word;
+    n += 16 * ((b.part << 1) != ((word << 1) & ((1ULL << {wide}) - 1)));
+    return ((int)b.low + b.high + v[{index}] + n) & 1023;
 }}
 """
 

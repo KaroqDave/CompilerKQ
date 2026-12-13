@@ -195,6 +195,41 @@ int main(void) {
 }
 
 #[test]
+fn shared_inline_definitions_link_once() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("inline");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("shared.h"),
+        "inline int sq(int x) { return x * x; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("library.c"),
+        r#"#include "shared.h"
+extern inline int sq(int x);
+int (*address)(int) = sq;
+int value;
+int *alias = &value;
+int value = 6;
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("caller.c"),
+        r#"#include "shared.h"
+extern int (*address)(int);
+extern int *alias;
+int main(void) {
+    if (address != sq) return 1;
+    return sq(*alias) + *alias;
+}
+"#,
+    )
+    .unwrap();
+    check_objects(&dir, 42, b"");
+}
+
+#[test]
 fn records_and_local_symbols_interoperate_with_gcc() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("record_abi");
     fs::create_dir_all(&dir).unwrap();

@@ -18,6 +18,8 @@ impl Parser<'_> {
             height,
             ty,
             place,
+            bitfield: None,
+            null_cast: false,
         })
     }
 
@@ -74,25 +76,60 @@ impl Parser<'_> {
     // and removes addressability but needs no instructions.
     fn cast(&mut self, ast: &mut Ast, ty: Ty, value: ParsedExpr) -> Result<ParsedExpr, Error> {
         let source = self.types.decay(value.ty);
-        let from = match value.bitfield(ast) {
-            Some(field) if field.bits <= 32 && self.types[source].size == 8 => {
-                if field.signed {
-                    Width::Int
-                } else {
-                    Width::UInt
-                }
-            }
-            _ => self.types[source].width(),
-        };
+        let from = value.bitfield.map_or_else(
+            || self.types[source].width(),
+            |field| Width::Bits(field).scalar(),
+        );
         let to = self.types[ty].width();
         if from == to || ty == Ty::VOID {
             return Ok(ParsedExpr {
                 ty,
                 place: false,
+                bitfield: None,
+                null_cast: false,
                 ..value
             });
         }
         self.node(ast, Expr::Cast(value.id, from, to), ty, value.height + 1)
+    }
+
+    // Extended integer types retain their precision after promotion. Use
+    // the same truncation as a field store, without accessing any storage.
+    fn field_result(
+        &self,
+        ast: &mut Ast,
+        mut value: ParsedExpr,
+        field: Option<BitField>,
+    ) -> Result<ParsedExpr, Error> {
+        if let Some(bits) = field {
+            let from = self.types[value.ty].width();
+            value = self.node(
+                ast,
+                Expr::Cast(value.id, from, Width::Bits(bits)),
+                value.ty,
+                value.height + 1,
+            )?;
+            value.bitfield = field;
+        }
+        Ok(value)
+    }
+
+    fn arithmetic_operand(
+        &mut self,
+        ast: &mut Ast,
+        ty: Ty,
+        field: Option<BitField>,
+        value: ParsedExpr,
+    ) -> Result<ParsedExpr, Error> {
+        // Only conversion of a negative signed operand to an unsigned
+        // extended type can change its value after widening to 64 bits.
+        let truncate = field.is_some_and(|f| !f.signed) && !value.ty.unsigned();
+        let value = self.cast(ast, ty, value)?;
+        if truncate {
+            self.field_result(ast, value, field)
+        } else {
+            Ok(value)
+        }
     }
 
     pub(super) fn expr(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
@@ -106,6 +143,7 @@ impl Parser<'_> {
                 ty,
                 1 + left.height.max(right.height),
             )?;
+            left.bitfield = right.bitfield;
         }
         Ok(left)
     }
@@ -138,21 +176,23 @@ impl Parser<'_> {
                             }
                         };
                         right = self.cast(ast, Ty::LONG, right)?;
-                        (op, left.ty)
+                        (op, Width::Pointer)
                     }
                     _ if left.ty.arithmetic() && right.ty.arithmetic() => {
-                        let common = self.arithmetic_type(op, left, right, ast, pos)?;
-                        right = self.cast(ast, common, right)?;
-                        (op, common)
+                        let (ty, field) = self.arithmetic_type(op, left, right, pos)?;
+                        right = self.arithmetic_operand(ast, ty, field, right)?;
+                        (op, field.map_or(self.types[ty].width(), Width::Bits))
                     }
                     _ => return Err(Error::at(pos, "invalid operands for compound assignment")),
                 };
-                Expr::AssignOp(op, left.id, right.id, self.types[common].width())
+                Expr::AssignOp(op, left.id, right.id, common)
             } else {
                 right = self.convert(ast, left.ty, right, pos)?;
                 Expr::Assign(left.id, right.id)
             };
+            let field = left.bitfield;
             left = self.node(ast, expr, left.ty, 1 + left.height.max(right.height))?;
+            left.bitfield = field;
         }
         self.depth -= 1;
         Ok(left)
@@ -172,25 +212,26 @@ impl Parser<'_> {
         self.depth -= 1;
         let a = self.types.decay(then.ty);
         let b = self.types.decay(other.ty);
-        let ty = if a.arithmetic() && b.arithmetic() {
-            then.promoted(ast).usual(other.promoted(ast))
+        let (ty, field) = if a.arithmetic() && b.arithmetic() {
+            then.usual(other)
         } else if a == b || matches!(self.types[a].kind, Kind::Pointer(_)) && other.is_null(ast) {
-            a
+            (a, None)
         } else if matches!(self.types[b].kind, Kind::Pointer(_)) && then.is_null(ast) {
-            b
+            (b, None)
         } else if self.pointer_pair(a, b) {
-            self.types.pointer(Ty::VOID)
+            (self.types.pointer(Ty::VOID), None)
         } else {
             return Err(Error::at(pos, "incompatible conditional operands"));
         };
         let then = self.cast(ast, ty, then)?;
         let other = self.cast(ast, ty, other)?;
-        self.node(
+        let result = self.node(
             ast,
             Expr::Conditional(cond.id, then.id, other.id),
             ty,
             1 + cond.height.max(then.height).max(other.height),
-        )
+        )?;
+        self.field_result(ast, result, field)
     }
 
     fn binary(&mut self, ast: &mut Ast, min_prec: u8) -> Result<ParsedExpr, Error> {
@@ -224,20 +265,18 @@ impl Parser<'_> {
         op: BinaryOp,
         left: ParsedExpr,
         right: ParsedExpr,
-        ast: &Ast,
         pos: u32,
-    ) -> Result<Ty, Error> {
+    ) -> Result<(Ty, Option<BitField>), Error> {
         use BinaryOp::*;
         if matches!(op, Rem | Shl | Shr | BitAnd | BitOr | BitXor)
             && (left.ty.floating() || right.ty.floating())
         {
             return Err(Error::at(pos, "operator requires integer operands"));
         }
-        let ty = left.promoted(ast);
         Ok(if matches!(op, Shl | Shr) {
-            ty
+            (left.promoted(), left.extended_field())
         } else {
-            ty.usual(right.promoted(ast))
+            left.usual(right)
         })
     }
 
@@ -256,16 +295,18 @@ impl Parser<'_> {
             std::mem::swap(&mut left, &mut right);
         }
         let invalid = || Error::at(pos, "invalid operands for binary operator");
+        let mut result_field = None;
         let (op, result, width) = match (self.types[left.ty].kind, self.types[right.ty].kind) {
             _ if left.ty.arithmetic() && right.ty.arithmetic() => {
-                let ty = self.arithmetic_type(op, left, right, ast, pos)?;
-                left = self.cast(ast, ty, left)?;
-                right = self.cast(ast, ty, right)?;
+                let (ty, field) = self.arithmetic_type(op, left, right, pos)?;
+                left = self.arithmetic_operand(ast, ty, field, left)?;
+                right = self.arithmetic_operand(ast, ty, field, right)?;
                 (
                     op,
                     if matches!(op, Eq | Ne | Lt | Le | Gt | Ge) {
                         Ty::INT
                     } else {
+                        result_field = field;
                         ty
                     },
                     self.types[ty].width(),
@@ -314,6 +355,13 @@ impl Parser<'_> {
                     || matches!(self.types[right.ty].kind, Kind::Pointer(_))
                         && left.is_null(ast)) =>
             {
+                // Fold both operand orders as pointer comparisons, including
+                // a null integer constant on the left of a static initializer.
+                if left.ty.integer() {
+                    left = self.cast(ast, right.ty, left)?;
+                } else if right.ty.integer() {
+                    right = self.cast(ast, left.ty, right)?;
+                }
                 (
                     if op == Eq { PtrEq } else { PtrNe },
                     Ty::INT,
@@ -322,12 +370,13 @@ impl Parser<'_> {
             }
             _ => return Err(invalid()),
         };
-        self.node(
+        let value = self.node(
             ast,
             Expr::Binary(op, left.id, right.id, width),
             result,
             1 + left.height.max(right.height),
-        )
+        )?;
+        self.field_result(ast, value, result_field)
     }
 
     fn parenthesized_type(&self) -> Result<bool, Error> {
@@ -358,7 +407,11 @@ impl Parser<'_> {
             {
                 return Err(Error::at(pos, "invalid cast"));
             }
-            return self.cast(ast, ty, arg);
+            let mut result = self.cast(ast, ty, arg)?;
+            // C11 6.3.2.3 also permits an integer constant zero cast to void *.
+            result.null_cast =
+                self.types[ty].kind == Kind::Pointer(Ty::VOID) && src.integer() && arg.is_null(ast);
+            return Ok(result);
         }
         if !matches!(
             self.tok.kind,
@@ -376,7 +429,7 @@ impl Parser<'_> {
                 self.expect(RParen, "')'")?;
                 if tok.kind == KwSizeof && self.tok.kind == LBrace {
                     let value = self.compound_literal(ast, ty, tok.start)?;
-                    self.postfix(ast, value)?.ty
+                    self.postfix(ast, value)?.sizeof_type(ast, tok.start)?
                 } else {
                     ty
                 }
@@ -385,10 +438,7 @@ impl Parser<'_> {
                     return Err(self.unexpected("a parenthesized type"));
                 }
                 let v = self.unary(ast)?;
-                if v.bitfield(ast).is_some() {
-                    return Err(Error::at(tok.start, "sizeof applied to a bit-field"));
-                }
-                v.ty
+                v.sizeof_type(ast, tok.start)?
             };
             self.depth -= 1;
             let layout = self.types[ty];
@@ -400,6 +450,18 @@ impl Parser<'_> {
             };
             return self.node(ast, Expr::Number(u64::from(n), Width::ULong), Ty::ULONG, 0);
         }
+        // C11 6.5.3.2 cancels &* even for null pointers or pointers to
+        // incomplete types. No load or object layout is needed.
+        if tok.kind == Amp && self.tok.kind == Star {
+            let star = self.bump()?;
+            let pointer = self.unary(ast)?;
+            self.depth -= 1;
+            let ty = self.types.decay(pointer.ty);
+            if !matches!(self.types[ty].kind, Kind::Pointer(_)) {
+                return Err(Error::at(star.start, "cannot dereference a non-pointer"));
+            }
+            return self.cast(ast, ty, pointer);
+        }
         let operand = self.unary(ast)?;
         self.depth -= 1;
         let op = match tok.kind {
@@ -408,7 +470,7 @@ impl Parser<'_> {
                 if matches!(self.types[operand.ty].kind, Kind::Function(_)) {
                     return Ok(ParsedExpr { ty, ..operand });
                 }
-                if !operand.place || operand.bitfield(ast).is_some() {
+                if !operand.place || operand.bitfield.is_some() {
                     return Err(Error::at(
                         tok.start,
                         "cannot take the address of this expression",
@@ -435,17 +497,19 @@ impl Parser<'_> {
             Tilde => UnaryOp::BitNot,
             _ => unreachable!(),
         };
-        let ty = operand.promoted(ast);
+        let field = operand.extended_field();
+        let ty = operand.promoted();
         let operand = self.cast(ast, ty, operand)?;
         if let (UnaryOp::Negate, Expr::Int(value)) = (op, ast.expr(operand.id)) {
             return self.node(ast, Expr::Int(value.wrapping_neg()), Ty::INT, 0);
         }
-        self.node(
+        let result = self.node(
             ast,
             Expr::Unary(op, operand.id, self.types[ty].width()),
             ty,
             1 + operand.height,
-        )
+        )?;
+        self.field_result(ast, result, field)
     }
 
     fn deref(&mut self, ast: &mut Ast, pointer: ParsedExpr, pos: u32) -> Result<ParsedExpr, Error> {
@@ -515,6 +579,7 @@ impl Parser<'_> {
                         height + 1,
                     )?;
                     value.place = place;
+                    value.bitfield = field.bits;
                 }
                 _ => return Ok(value),
             }
@@ -545,7 +610,7 @@ impl Parser<'_> {
         } else {
             -step
         };
-        self.node(
+        let mut result = self.node(
             ast,
             Expr::Increment {
                 target: operand.id,
@@ -554,7 +619,9 @@ impl Parser<'_> {
             },
             operand.ty,
             operand.height + 1,
-        )
+        )?;
+        result.bitfield = operand.bitfield;
+        Ok(result)
     }
 
     fn primary(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
@@ -679,7 +746,7 @@ impl Parser<'_> {
                     let promoted = if arg.ty == Ty::FLOAT {
                         Ty::DOUBLE
                     } else if arg.ty.integer() {
-                        arg.promoted(ast)
+                        arg.promoted()
                     } else {
                         self.types.decay(arg.ty)
                     };
@@ -723,18 +790,47 @@ impl Parser<'_> {
 
 impl ParsedExpr {
     fn is_null(self, ast: &Ast) -> bool {
-        self.ty.integer() && constants::integer(ast, self.id) == Some(0)
+        self.null_cast || self.ty.integer() && constants::integer(ast, self.id) == Some(0)
     }
 
-    fn bitfield(self, ast: &Ast) -> Option<crate::ast::BitField> {
-        match ast.expr(self.id) {
-            Expr::Deref(_, Width::Bits(bits)) => Some(bits),
-            _ => None,
+    fn sizeof_type(self, ast: &Ast, pos: u32) -> Result<Ty, Error> {
+        let Some(field) = self.bitfield else {
+            return Ok(self.ty);
+        };
+        if matches!(ast.expr(self.id), Expr::Deref(..)) {
+            return Err(Error::at(pos, "sizeof applied to a bit-field"));
         }
+        // GCC sizes non-lvalue results such as (s.b = 1) by field precision.
+        Ok(match field.bits {
+            ..=8 => Ty::CHAR,
+            9..=16 => Ty::SHORT,
+            17..=32 => Ty::INT,
+            _ => Ty::LONG,
+        })
     }
 
-    fn promoted(self, ast: &Ast) -> Ty {
-        if let Some(field) = self.bitfield(ast) {
+    pub(super) fn extended_field(self) -> Option<BitField> {
+        self.bitfield.filter(|f| (33..64).contains(&f.bits))
+    }
+
+    // GCC gives a 33..63-bit field a rank above int but below long.
+    // The wider type wins, with unsigned winning a tie in precision.
+    fn usual(self, other: Self) -> (Ty, Option<BitField>) {
+        let a = self.promoted();
+        let b = other.promoted();
+        let wide = |ty: Ty| !matches!(ty, Ty::INT | Ty::UINT);
+        let field = match (self.extended_field(), other.extended_field()) {
+            (None, None) => return (a.usual(b), None),
+            (Some(_), None) if wide(b) => return (b, None),
+            (None, Some(_)) if wide(a) => return (a, None),
+            (Some(x), Some(y)) if (y.bits, !y.signed) > (x.bits, !x.signed) => y,
+            (Some(x), _) | (_, Some(x)) => x,
+        };
+        (if field.signed { Ty::LONG } else { Ty::ULONG }, Some(field))
+    }
+
+    pub(super) fn promoted(self) -> Ty {
+        if let Some(field) = self.bitfield {
             if field.bits < 32 || field.bits == 32 && field.signed {
                 return Ty::INT;
             }

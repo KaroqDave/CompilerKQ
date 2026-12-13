@@ -1,7 +1,12 @@
 //! Declaration specifiers, scoped type names, and SysV record layout.
 
 use super::*;
-use crate::ast::BitField;
+
+#[derive(Default)]
+pub(super) struct Storage {
+    pub class: Option<TokenKind>,
+    pub inline: bool,
+}
 
 impl<'a> Parser<'a> {
     fn visible(&self, name: &str, depth: usize) -> bool {
@@ -116,6 +121,14 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn specifier(&mut self, ast: &mut Ast) -> Result<Ty, Error> {
+        self.specifiers(ast, None)
+    }
+
+    pub(super) fn specifiers(
+        &mut self,
+        ast: &mut Ast,
+        mut storage: Option<&mut Storage>,
+    ) -> Result<Ty, Error> {
         use TokenKind::*;
         let pos = self.tok.start;
         let mut sign = None;
@@ -126,6 +139,16 @@ impl<'a> Parser<'a> {
         let mut enumeration = false;
         loop {
             match self.tok.kind {
+                KwTypedef | KwExtern | KwStatic | KwInline => {
+                    let Some(storage) = storage.as_mut() else {
+                        break;
+                    };
+                    if self.tok.kind == KwInline {
+                        storage.inline = true;
+                    } else if storage.class.replace(self.tok.kind).is_some() {
+                        return Err(Error::at(self.tok.start, "multiple storage classes"));
+                    }
+                }
                 KwConst | KwVolatile | KwRestrict => (),
                 KwSigned | KwUnsigned if sign.is_none() => sign = Some(self.tok.kind == KwUnsigned),
                 KwShort if !short && longs == 0 => short = true,
@@ -207,7 +230,7 @@ impl<'a> Parser<'a> {
                 0
             };
             if let Some(&(_, ty)) = self.tags[start..].iter().rev().find(|e| e.0 == name) {
-                if definition || ty != Ty::INT {
+                if definition || !ty.integer() {
                     return Err(Error::at(t.start, "conflicting enum tag"));
                 }
                 return Ok(ty);
@@ -215,11 +238,11 @@ impl<'a> Parser<'a> {
             if !definition {
                 return Err(Error::at(t.start, "unknown enum tag"));
             }
-            self.tags.push((name, Ty::INT));
         } else if !definition {
             return Err(self.unexpected("an enum name or '{'"));
         }
         let mut next = Some(0i32);
+        let mut ty = Ty::UINT;
         loop {
             let token = self.expect(Ident, "an enumerator")?;
             self.check_name(token)?;
@@ -232,13 +255,19 @@ impl<'a> Parser<'a> {
             .ok_or_else(|| Error::at(token.start, "enumerator must be an int constant"))?;
             self.enumerators
                 .push((self.text(token), n, self.scopes.len()));
+            if n < 0 {
+                ty = Ty::INT;
+            }
             next = n.checked_add(1);
             if !self.eat(Comma)? || self.tok.kind == RBrace {
                 break;
             }
         }
         self.expect(RBrace, "'}'")?;
-        Ok(Ty::INT)
+        if let Some(t) = tag {
+            self.tags.push((self.text(t), ty));
+        }
+        Ok(ty)
     }
 
     pub(super) fn static_assert(&mut self, ast: &mut Ast) -> Result<(), Error> {

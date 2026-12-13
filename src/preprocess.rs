@@ -313,6 +313,29 @@ impl Preprocessor<'_> {
         Ok(())
     }
 
+    fn pragma(&mut self, text: &str, loc: Loc) -> Result<(), Failure> {
+        // Comments inside the string of an _Pragma survive line scanning.
+        let mut text = text.trim_start();
+        while let Some(comment) = text.strip_prefix("/*") {
+            let (_, rest) = comment
+                .split_once("*/")
+                .ok_or_else(|| Failure::at(loc, "unterminated comment in pragma"))?;
+            text = rest.trim_start();
+        }
+        let name = tokens::first_word(text);
+        match name {
+            "once" => {
+                let path = PathBuf::from(&self.output.files[loc.file].name);
+                self.once.insert(path.canonicalize().unwrap_or(path));
+            }
+            "pack" | "ms_struct" | "scalar_storage_order" => {
+                return Err(Failure::at(loc, format!("#pragma {name} is not supported")));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn flush(
         &mut self,
         pending: &mut Vec<Token>,
@@ -339,10 +362,7 @@ impl Preprocessor<'_> {
                 if open.text.as_ref() != "(" || close.text.as_ref() != ")" {
                     return Err(invalid());
                 }
-                if value.trim() == "once" {
-                    let path = PathBuf::from(&self.output.files[t.loc.file].name);
-                    self.once.insert(path.canonicalize().unwrap_or(path));
-                }
+                self.pragma(value, t.loc)?;
             }
         }
         if self.raw {
@@ -385,7 +405,7 @@ impl Preprocessor<'_> {
                 date: &date,
                 time: &time,
             };
-            let Some(mut line) = lines.next(active)? else {
+            let Some(mut line) = lines.next(groups.last())? else {
                 self.flush(&mut pending, &builtins, system)?;
                 break;
             };
@@ -492,11 +512,7 @@ impl Preprocessor<'_> {
                     i64::from(loc.line) + delta,
                     spell(args)
                 ),
-                "pragma" if args.first().is_some_and(|t| t.text.as_ref() == "once") => {
-                    self.once
-                        .insert(path.canonicalize().unwrap_or_else(|_| path.to_owned()));
-                }
-                "pragma" => {}
+                "pragma" => self.pragma(&spell(args), loc)?,
                 "line" => {
                     let args = self.macros.expand(args.to_vec(), &builtins)?;
                     let number = args

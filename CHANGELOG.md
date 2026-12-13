@@ -8,6 +8,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Preserve bit-field values through assignments, increments and comma
+  expressions. Honour casts and field widths in arithmetic, `switch`,
+  `sizeof` and `_Generic`.
+- Use `unsigned int` for enums without negative values. Enumerator constants
+  still have type `int`.
+- Accept `(void *)0` as a null pointer constant for callbacks and conditional
+  expressions. Fold comparisons with zero on either side.
+- Resolve tentative globals to their final definitions, including references
+  made before the initialiser.
+- Emit a single external definition for shared inline functions and accept
+  storage and function specifiers in any order.
+- Skip unused directive text, preserve diagnostic text and give independent
+  macro invocations separate expansion budgets.
+- Reject unsupported layout pragmas including `pack`, `ms_struct` and
+  `scalar_storage_order` in both `#pragma` and `_Pragma`.
 - Refuse to overwrite the input source and preserve an existing executable
   if writing its replacement fails.
 - Enforce the nesting limit across combinations of expression operators.

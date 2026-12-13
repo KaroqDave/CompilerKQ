@@ -1,5 +1,6 @@
 //! Type specifiers, declarators and the layout of local and static objects.
 
+use super::specifiers::Storage;
 use super::*;
 
 // Read from the name outwards, then apply in reverse: *a[3] is an array
@@ -31,6 +32,16 @@ impl<'a> Parser<'a> {
         loop {
             ast.clear();
             if self.tok.kind == TokenKind::Eof {
+                // A later file-scope declaration can turn an inline body
+                // into the external definition (C11 6.7.4).
+                while let Some((func, body)) = self.inline_bodies.pop() {
+                    let info = &mut self.funcs[func.id.0 as usize];
+                    if !info.inline_only {
+                        *ast = body;
+                        return Ok(Some(func));
+                    }
+                    info.defined = false;
+                }
                 return Ok(None);
             }
             if self.tok.kind == TokenKind::KwStaticAssert {
@@ -38,25 +49,15 @@ impl<'a> Parser<'a> {
                 continue;
             }
 
-            let mut storage = None;
-            let mut inline = false;
-            loop {
-                match self.tok.kind {
-                    TokenKind::KwTypedef | TokenKind::KwExtern | TokenKind::KwStatic => {
-                        if storage.replace(self.tok.kind).is_some() {
-                            return Err(Error::at(self.tok.start, "multiple storage classes"));
-                        }
-                    }
-                    TokenKind::KwInline => inline = true,
-                    TokenKind::KwConst | TokenKind::KwVolatile | TokenKind::KwRestrict => {}
-                    _ => break,
-                }
-                self.bump()?;
-            }
             if !self.starts_type() {
                 return Err(self.unexpected("a function"));
             }
-            let base = self.specifier(ast)?;
+            let mut spec = Storage::default();
+            let base = self.specifiers(ast, Some(&mut spec))?;
+            let Storage {
+                class: storage,
+                inline,
+            } = spec;
             if storage.is_none() && !inline && self.tag_only(base)? {
                 continue;
             }
@@ -82,6 +83,10 @@ impl<'a> Parser<'a> {
                     self.add_typedef(token, ty)?;
                 } else if is_function {
                     let id = self.declare_function(token, ty)?;
+                    let inline_only = inline
+                        && storage != Some(TokenKind::KwExtern)
+                        && !self.internal.contains(self.text(token));
+                    self.funcs[id.0 as usize].inline_only &= inline_only;
                     if first && self.tok.kind == TokenKind::LBrace {
                         let Declarator::External(Some(params)) = context else {
                             return Err(Error::at(
@@ -89,28 +94,25 @@ impl<'a> Parser<'a> {
                                 "a function definition requires a parameter list",
                             ));
                         };
-                        return self.function(ast, token, id, params).map(Some);
+                        let func = self.function(ast, token, id, params)?;
+                        if self.funcs[id.0 as usize].inline_only {
+                            self.inline_bodies.push((func, std::mem::take(ast)));
+                            break;
+                        }
+                        return Ok(Some(func));
                     }
                     if first && !matches!(self.tok.kind, TokenKind::Semi | TokenKind::Comma) {
                         return Err(self.unexpected("'{' or ';'"));
                     }
-                } else if storage == Some(TokenKind::KwExtern) && self.tok.kind != TokenKind::Assign
-                {
-                    self.declare_extern(token, ty)?;
+                } else if self.tok.kind != TokenKind::Assign {
+                    self.declare_object(token, ty, storage != Some(TokenKind::KwExtern))?;
                 } else {
                     let name = self.text(token);
                     let ty = self.object_type(token, ty)?;
-                    match self.globals.get(name) {
-                        None | Some((_, DataRef::External(_))) => self.global(ast, token, ty)?,
-                        // A repeated tentative definition names the same object.
-                        Some(_) if matches!(self.tok.kind, TokenKind::Semi | TokenKind::Comma) => {}
-                        Some(_) => {
-                            return Err(Error::at(
-                                token.start,
-                                format!("redefinition of '{name}'"),
-                            ));
-                        }
+                    if let Some((_, DataRef::Bytes(_))) = self.globals.get(name) {
+                        return Err(Error::at(token.start, format!("redefinition of '{name}'")));
                     }
+                    self.object(ast, Some(token), ty, token.start, true)?;
                 }
                 if !self.eat(TokenKind::Comma)? {
                     self.expect(TokenKind::Semi, "';'")?;
@@ -166,15 +168,48 @@ impl<'a> Parser<'a> {
         Ok(ty)
     }
 
-    pub(super) fn declare_extern(&mut self, token: Token, ty: Ty) -> Result<(), Error> {
+    fn declare_object(&mut self, token: Token, ty: Ty, tentative: bool) -> Result<(), Error> {
         let name = self.text(token);
         let ty = self.object_type(token, ty)?;
-        if let Some((old, _)) = self.globals.get_mut(name) {
+        if let Some((old, data)) = self.globals.get_mut(name) {
             *old = ty;
+            if let (true, DataRef::Symbol(i)) = (tentative, *data) {
+                self.symbols[i as usize]
+                    .tentative
+                    .get_or_insert(token.start);
+            }
         } else {
-            let index = self.externs.len() as u32;
-            self.externs.push(name);
-            self.globals.insert(name, (ty, DataRef::External(index)));
+            let index = self.symbols.len() as u32;
+            self.symbols.push(ObjectSymbol {
+                name,
+                tentative: tentative.then_some(token.start),
+            });
+            self.globals.insert(name, (ty, DataRef::Symbol(index)));
+        }
+        Ok(())
+    }
+
+    // Only objects still tentative at the end of the translation unit
+    // need zero-filled storage. An incomplete array then has one element.
+    pub(super) fn finish_tentatives(&mut self) -> Result<(), Error> {
+        for i in 0..self.symbols.len() {
+            let ObjectSymbol {
+                name,
+                tentative: Some(pos),
+            } = self.symbols[i]
+            else {
+                continue;
+            };
+            let (mut ty, DataRef::Symbol(_)) = self.globals[name] else {
+                continue;
+            };
+            if let Kind::Array(element, 0) = self.types[ty].kind {
+                ty = self.types.array(element, 1, pos)?;
+            }
+            let Expr::Global(data, _) = self.allocate_object(ty, pos, true, false)? else {
+                unreachable!()
+            };
+            self.globals.insert(name, (ty, data));
         }
         Ok(())
     }
@@ -229,6 +264,7 @@ impl<'a> Parser<'a> {
             ty,
             defined: false,
             called: false,
+            inline_only: true,
         });
         self.func_ids.insert(name, id);
         Ok(id)
@@ -504,22 +540,20 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn declaration(&mut self, ast: &mut Ast) -> Result<StmtId, Error> {
-        while matches!(
-            self.tok.kind,
-            TokenKind::KwConst | TokenKind::KwRestrict | TokenKind::KwVolatile
-        ) {
-            self.bump()?;
-        }
-        let typedef = self.eat(TokenKind::KwTypedef)?;
-        let external = !typedef && self.eat(TokenKind::KwExtern)?;
-        let persistent = !typedef && !external && self.eat(TokenKind::KwStatic)?;
-        let base = self.specifier(ast)?;
-        if !typedef && !external && !persistent && self.tag_only(base)? {
+        let mut storage = Storage::default();
+        let base = self.specifiers(ast, Some(&mut storage))?;
+        let typedef = storage.class == Some(TokenKind::KwTypedef);
+        let external = storage.class == Some(TokenKind::KwExtern);
+        let persistent = storage.class == Some(TokenKind::KwStatic);
+        if storage.class.is_none() && !storage.inline && self.tag_only(base)? {
             return Ok(ast.add_stmt(Stmt::Empty));
         }
         let bottom = self.pending_stmts.len();
         loop {
             let (token, ty) = self.named(ast, base)?;
+            if storage.inline && (typedef || !matches!(self.types[ty].kind, Kind::Function(_))) {
+                return Err(Error::at(token.start, "'inline' requires a function"));
+            }
             if typedef {
                 self.add_typedef(token, ty)?;
             } else if matches!(self.types[ty].kind, Kind::Function(_)) {
@@ -544,7 +578,7 @@ impl<'a> Parser<'a> {
                         "block-scope extern cannot have an initializer",
                     ));
                 }
-                self.declare_extern(token, ty)?;
+                self.declare_object(token, ty, false)?;
                 let (ty, data) = self.globals[self.text(token)];
                 self.add_static(token, data, ty)?;
             } else {
@@ -565,11 +599,6 @@ impl<'a> Parser<'a> {
         };
         self.pending_stmts.truncate(bottom);
         Ok(stmt)
-    }
-
-    fn global(&mut self, ast: &mut Ast, token: Token, ty: Ty) -> Result<(), Error> {
-        self.object(ast, Some(token), ty, token.start, true)?;
-        Ok(())
     }
 
     pub(super) fn string(&mut self, count: u32) -> Result<(DataRef, u32), Error> {

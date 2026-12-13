@@ -1,7 +1,14 @@
 //! Translation phases 2 and 3: splice physical lines before looking for
 //! comments. Keep the original position of each run, including after a splice.
 
-use super::{Failure, Loc, Token};
+use super::{Failure, Group, Loc, Token};
+
+pub(super) fn first_word(text: &str) -> &str {
+    let end = text
+        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .unwrap_or(text.len());
+    &text[..end]
+}
 
 pub(super) fn is_ident(s: &str) -> bool {
     let mut bytes = s.bytes();
@@ -125,7 +132,7 @@ impl<'a> Lines<'a> {
         }
     }
 
-    pub fn next(&mut self, active: bool) -> Result<Option<Vec<Token>>, Failure> {
+    pub fn next(&mut self, group: Option<&Group>) -> Result<Option<Vec<Token>>, Failure> {
         if self.rest.is_empty() {
             if let Some(loc) = self.block {
                 return Err(Failure::at(loc, "unterminated comment"));
@@ -186,7 +193,37 @@ impl<'a> Lines<'a> {
         }
         let line = std::str::from_utf8(&self.buffer).expect("comments replaced by ASCII spaces");
         let trimmed = line.trim_start();
-        if !active && !trimmed.starts_with('#') && !trimmed.starts_with("%:") {
+        let active = group.is_none_or(|g| g.active);
+        let mut raw = None;
+        let mut input = line;
+        if let Some(rest) = trimmed
+            .strip_prefix('#')
+            .or_else(|| trimmed.strip_prefix("%:"))
+        {
+            let rest = rest.trim_start();
+            let name = first_word(rest);
+            let end = line.len() - rest.len() + name.len();
+            // Skipped groups need only their nesting directives. An #elif
+            // condition matters only if its branch could still be selected.
+            match name {
+                "elif" if group.is_some_and(|g| !g.parent || g.taken) => input = &line[..end],
+                "elif" | "else" | "endif" => {}
+                "if" | "ifdef" | "ifndef" if !active => input = &line[..end],
+                _ if !active => return Ok(Some(Vec::new())),
+                "error" | "warning" | "pragma" => {
+                    input = &line[..end];
+                    let text = line[end..].trim_start();
+                    if !text.is_empty() {
+                        raw = Some(Token::new(
+                            text.trim_end(),
+                            true,
+                            self.location(line.len() - text.len()),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        } else if !active {
             return Ok(Some(Vec::new()));
         }
         let base = Loc {
@@ -194,13 +231,14 @@ impl<'a> Lines<'a> {
             line: self.runs[0].1,
             column: 1,
         };
-        let mut tokens = tokenize(line, base)
+        let mut tokens = tokenize(input, base)
             .map_err(|e| Failure::at(self.location((e.loc.column - 1) as usize), e.msg))?;
         if self.runs.len() > 1 {
             for token in &mut tokens {
                 token.loc = self.location((token.loc.column - 1) as usize);
             }
         }
+        tokens.extend(raw);
         Ok(Some(tokens))
     }
 }

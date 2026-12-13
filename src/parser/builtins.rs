@@ -8,7 +8,18 @@ impl Parser<'_> {
         let pos = self.bump()?.start;
         self.expect(LParen, "'('")?;
         let controlling = self.assignment(ast)?;
-        let ty = self.types.decay(controlling.ty);
+        // Match the field's precision without promoting it. A nonstandard
+        // width has no corresponding named type in a generic association.
+        let ty = match controlling.bitfield {
+            None => Some(self.types.decay(controlling.ty)),
+            Some(f) if f.boolean || f.bits == f.bytes * 8 => Some(controlling.ty),
+            Some(f) => match f.bits {
+                8 => Some(if f.signed { Ty::SCHAR } else { Ty::UCHAR }),
+                16 => Some(if f.signed { Ty::SHORT } else { Ty::USHORT }),
+                32 => Some(if f.signed { Ty::INT } else { Ty::UINT }),
+                _ => None,
+            },
+        };
         let mut choices = HashSet::new();
         let mut selected = None;
         let mut default = None;
@@ -29,7 +40,7 @@ impl Parser<'_> {
             let expr = self.assignment(ast)?;
             match key {
                 None => default = Some(expr),
-                Some(k) if k == ty => selected = Some(expr),
+                Some(k) if Some(k) == ty => selected = Some(expr),
                 _ => {}
             }
             if self.eat(RParen)? {

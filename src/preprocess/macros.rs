@@ -218,7 +218,7 @@ struct Argument {
     expanded: Option<Vec<Item>>,
 }
 
-// Bound both nested argument prescans and the work of a whole rescan. A
+// Bound both nested argument prescans and the work of one invocation. A
 // depth limit alone does not catch short chains of doubling replacements.
 const MAX_DEPTH: usize = 256;
 const MAX_WORK: usize = 64 << 20;
@@ -249,7 +249,14 @@ impl Expansion<'_> {
         let mut pending = Vec::new();
         let mut output = Vec::new();
         let mut space = false;
-        while let Some(mut item) = pending.pop().or_else(|| source.next()) {
+        while let Some(mut item) = pending.pop().or_else(|| {
+            // Only a fresh source token starts a new budget. Replacement
+            // tokens and recursive argument prescans share the caller's.
+            if depth == 0 {
+                self.remaining = MAX_WORK;
+            }
+            source.next()
+        }) {
             item.token.space |= std::mem::take(&mut space);
             let name = &item.token.text;
             if !is_ident(name) {

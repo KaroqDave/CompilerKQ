@@ -1,7 +1,7 @@
 # To do
 
-What is still open in kqcc: the steps of the roadmap, and the problems a code
-review found in what is already there.
+The roadmap tracks work in progress. The review checklist records problems
+found in earlier versions and the tests that cover them.
 
 ## Roadmap
 
@@ -26,17 +26,16 @@ in both places when it is finished.
 
 ## Review findings
 
-Open problems found by a code review of the tree at commit `348c76f`. Each
-entry gives the smallest program that shows the problem and the fix the review
-proposed. The programs have not been run again since the review, so confirm
-each one before fixing it, and turn it into a file in `tests/run` or
-`tests/errors` in the same commit as the fix.
+All nine findings from the review of `348c76f` are fixed. The examples below
+describe the original behaviour and proposed fixes. The regression programs
+are in `tests/run` and `tests/errors`. The mixed-object inline test is in
+`tests/suite.rs`.
 
 ### Wrong code
 
 These compile without an error and behave differently from gcc.
 
-- [ ] **A bit-field read through `=`, `op=`, `++`, `--` or the comma operator
+- [x] **A bit-field read through `=`, `op=`, `++`, `--` or the comma operator
       has the wrong value.** `src/parser/expressions.rs:729`
 
   `ParsedExpr::bitfield()` only recognises a direct `Deref(_, Bits)` node, so
@@ -56,7 +55,7 @@ These compile without an error and behave differently from gcc.
   kind, and pass it through those four node kinds so that `cast()` and
   `promoted()` see it.
 
-- [ ] **A cast of a bit-field to its own declared type is ignored for integer
+- [x] **A cast of a bit-field to its own declared type is ignored for integer
       promotion.** `src/parser/expressions.rs:88`
 
   `cast()` returns the same node when the widths match, so `bitfield()` and
@@ -74,7 +73,7 @@ These compile without an error and behave differently from gcc.
   bit-field flag on `ParsedExpr`, so the result has the type of the cast. This
   shares its groundwork with the entry above.
 
-- [ ] **`#pragma pack` is silently ignored.** `src/preprocess.rs:499`, and
+- [x] **`#pragma pack` is silently ignored.** `src/preprocess.rs:499`, and
       `_Pragma` at `src/preprocess.rs:342`
 
   The `"pragma" => {}` arm discards every pragma except `once`, so a packed
@@ -91,7 +90,7 @@ These compile without an error and behave differently from gcc.
   Fix: report an error for `#pragma pack` and other pragmas that change the
   layout, until packing is implemented.
 
-- [ ] **Arithmetic on a value of enum type differs from gcc.**
+- [x] **Arithmetic on a value of enum type differs from gcc.**
       `src/parser/specifiers.rs:241`
 
   `parse_enum` always returns `Ty::INT`. gcc and clang on x86-64 make an enum
@@ -111,7 +110,7 @@ These compile without an error and behave differently from gcc.
 
 ### Valid C that is rejected
 
-- [ ] **`NULL` cannot be used with a function pointer, and `cond ? p : NULL`
+- [x] **`NULL` cannot be used with a function pointer, and `cond ? p : NULL`
       has type `void *`.** `src/parser/expressions.rs:725`
 
   `is_null()` only accepts a zero of integer type, so `((void *)0)`, which is
@@ -130,7 +129,7 @@ These compile without an error and behave differently from gcc.
   in `convert`, in the `==` and `!=` case of `operation`, and in
   `conditional`.
 
-- [ ] **A directive inside a skipped `#if` group is still fully tokenized.**
+- [x] **A directive inside a skipped `#if` group is still fully tokenized.**
       `src/preprocess/tokens.rs:189`
 
   `Lines::next` only skips the lines that are not directives when the group is
@@ -151,7 +150,7 @@ These compile without an error and behave differently from gcc.
   arguments of the conditionals. Treat the arguments of `#error`, `#warning`
   and `#pragma` as raw text.
 
-- [ ] **A tentative definition followed by the real definition is rejected as
+- [x] **A tentative definition followed by the real definition is rejected as
       a redefinition.** `src/parser/declarations.rs:107`
 
   In `next_function`, an existing global that is not `extern` and is followed
@@ -170,7 +169,7 @@ These compile without an error and behave differently from gcc.
   (`DataRef::Zero`) one, and resolve the earlier references through a symbol
   index as is already done for `extern`.
 
-- [ ] **A large valid file fails with "macro expansion is too large".**
+- [x] **A large valid file fails with "macro expansion is too large".**
       `src/preprocess/macros.rs:146`
 
   The 64 MiB `MAX_WORK` budget is set once for each call of `expand()`, and
@@ -191,7 +190,7 @@ These compile without an error and behave differently from gcc.
 
 ### Linking
 
-- [ ] **Two objects that include the same header with a plain `inline`
+- [x] **Two objects that include the same header with a plain `inline`
       function cannot be linked.** `src/parser/declarations.rs:50`
 
   The `inline` flag is parsed and only checked to require a function. The

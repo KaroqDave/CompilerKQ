@@ -195,7 +195,7 @@ impl Parser<'_> {
         Ok((object, ty, list.height))
     }
 
-    fn allocate_object(
+    pub(super) fn allocate_object(
         &mut self,
         ty: Ty,
         pos: u32,

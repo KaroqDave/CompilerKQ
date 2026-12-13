@@ -62,7 +62,7 @@ pub fn relocatable(
         .chain(data.pointers.iter().map(|&(_, target, _)| target))
     {
         match target {
-            DataRef::External(i) => indices[names.len() + i as usize] = 1,
+            DataRef::Symbol(i) => indices[names.len() + i as usize] = 1,
             DataRef::Function(id) => indices[id.0 as usize] = 1,
             _ => {}
         }
@@ -79,7 +79,7 @@ pub fn relocatable(
         let (section, value, size) = match target {
             DataRef::Bytes(at) => (DATA, at, size),
             DataRef::Zero(at) => (BSS, at, size),
-            DataRef::External(_) => (UNDEF, 0, 0),
+            DataRef::Symbol(_) => (UNDEF, 0, 0),
             DataRef::Function(_) => unreachable!("object symbol"),
         };
         (name, STT_OBJECT, section, value as usize, size as usize)
@@ -163,7 +163,7 @@ pub fn relocatable(
         DataRef::Bytes(at) => (u32::from(DATA), i64::from(at)),
         DataRef::Zero(at) => (u32::from(BSS), i64::from(at)),
         // A use before a later definition still refers to the same symbol.
-        DataRef::External(i) => (indices[names.len() + i as usize], 0),
+        DataRef::Symbol(i) => (indices[names.len() + i as usize], 0),
         DataRef::Function(id) => (indices[id.0 as usize], 0),
     };
     for &(at, target) in addresses {

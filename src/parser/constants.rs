@@ -65,7 +65,7 @@ impl Value {
     }
 }
 
-fn narrow(n: i128, width: Width) -> Option<i128> {
+pub(super) fn narrow(n: i128, width: Width) -> Option<i128> {
     Some(match width {
         Width::Bool => i128::from(n != 0),
         Width::Char => i128::from(n as i8),
@@ -76,6 +76,14 @@ fn narrow(n: i128, width: Width) -> Option<i128> {
         Width::UInt => i128::from(n as u32),
         Width::Long => i128::from(n as i64),
         Width::ULong => i128::from(n as u64),
+        Width::Bits(field) => {
+            let shift = 128 - field.bits;
+            if field.signed {
+                (n << shift) >> shift
+            } else {
+                n & ((1 << field.bits) - 1)
+            }
+        }
         _ => return None,
     })
 }

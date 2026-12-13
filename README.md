@@ -87,9 +87,13 @@ syscall
 - **Types:** `_Bool`, signed and unsigned integers from `char` to `long long`,
   `float`, `double`, `void`, enums, typedefs and 64-bit pointers. Plain `char`
   is signed; `short` is 16 bits, `int` 32, and `long` and `long long` 64.
+  Enum objects use `unsigned int` unless an enumerator is negative. The
+  enumerator constants themselves have type `int`.
 - **Functions** with scalar parameters and scalar or void results, recursion,
   prototypes, array parameters, function pointers and variadic definitions
   using `<stdarg.h>`. `main` takes no arguments or `(int, char **)`.
+  For a plain `inline` definition in a header, supply an `extern inline`
+  declaration in one source file. `static inline` functions stay local.
 - **Local and global variables**, block scope, shadowing and `static` storage.
   Initialisers include brace lists, array and member designators, nested
   aggregates, strings, constant expressions and addresses. Omitted elements
@@ -114,7 +118,7 @@ syscall
 - `//` and `/* */` comments.
 - **Preprocessing:** quoted and angle-bracket includes, `#pragma once`,
   `#define`, `#undef`, object-like, function-like and variadic macros,
-  `#` and `##`, conditional groups, `defined`, `#error`, `#line`, line
+  `#` and `##`, conditional groups, `defined`, `#error`, `#warning`, `#line`, line
   continuations, `__FILE__`, `__LINE__`, `__DATE__` and `__TIME__`.
 - **External declarations and calls:** `extern` objects and functions,
   including mixed integer, pointer and floating-point arguments.
@@ -130,6 +134,7 @@ Other differences from C11:
 - This is not a conforming C11 implementation. In particular, `long double`,
   complex numbers, variable-length arrays, atomics and thread-local storage
   are unsupported. Type qualifiers are accepted but not enforced.
+- Layout pragmas such as `#pragma pack` are rejected.
 
 - A parameter list written `()` means no parameters, as `(void)` does. That is
   the C23 rule, and what gcc 15 and later do by default.
@@ -206,8 +211,10 @@ replaced only after the new one has been written successfully.
 | Object writer | [`src/object.rs`](src/object.rs) | Emits ELF sections, symbols and relocations for the system linker. |
 | Diagnostics | [`src/diag.rs`](src/diag.rs) | Turns a byte offset into `file:line:col`, the source line and a caret. |
 
-There is no intermediate representation and no optimiser. A function is
+There is no intermediate representation and no optimiser. Most functions are
 parsed, turned into machine code and forgotten before the next one is read.
+Plain `inline` bodies wait until the end of the file because a later
+declaration can make the definition external.
 Scalar expressions use `rax` for their bits. Floating-point operations use
 SSE2. Arguments and results cross function boundaries using the System V
 AMD64 calling convention.

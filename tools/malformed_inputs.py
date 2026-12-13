@@ -45,6 +45,7 @@ TOKENS = [
     b"int x;", b"int x = 1;", b"x = ",
     b"#define F(x) x", b"#define", b"#undef", b"#include", b'"absent.h"', b"<stdio.h>",
     b"#if", b"#ifdef", b"#ifndef", b"#elif", b"#else", b"#endif", b"defined", b"#error",
+    b"#warning Don't", b"#pragma pack(1)", b'_Pragma("pack")', b"(void *)0", b"extern inline",
     b"#line", b"#pragma once", b"_Pragma", b"##", b"__VA_ARGS__", b"__LINE__", b"__FILE__",
     b"\\\n", b"...", b"extern", b"%:", b"F(", b"#define A B\n#define B A\n",
     b"/*", b"*/", b"//", b"\n", b" ", b"#", b'"', b"'", b"\xff", b"\x00",

@@ -13,8 +13,8 @@ mod specifiers;
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    Ast, BinaryOp, Data, DataRef, Expr, ExprId, FuncId, Function, REGISTER_ARGS, Slot, Stmt,
-    StmtId, StmtList, UnaryOp, Width,
+    Ast, BinaryOp, BitField, Data, DataRef, Expr, ExprId, FuncId, Function, REGISTER_ARGS, Slot,
+    Stmt, StmtId, StmtList, UnaryOp, Width,
 };
 use crate::diag::Error;
 use crate::lexer::{Lexer, Token, TokenKind, decode_literal};
@@ -37,7 +37,8 @@ pub struct Parser<'a> {
     funcs: Vec<FuncInfo>,
     func_ids: HashMap<&'a str, FuncId>,
     globals: HashMap<&'a str, (Ty, DataRef)>,
-    externs: Vec<&'a str>,
+    symbols: Vec<ObjectSymbol<'a>>,
+    inline_bodies: Vec<(Function, Ast)>,
     tags: Vec<(&'a str, Ty)>,
     defining: Vec<Ty>,
     types: Types<'a>,
@@ -75,7 +76,7 @@ pub struct Parser<'a> {
 
 struct Switch {
     pos: u32,
-    wide: bool,
+    width: Width,
     cases: Option<u32>,
     default: Option<u32>,
 }
@@ -94,12 +95,20 @@ struct ParsedExpr {
     height: u32,
     ty: Ty,
     place: bool,
+    bitfield: Option<BitField>,
+    null_cast: bool,
 }
 
 struct FuncInfo {
     ty: Ty,
     defined: bool,
     called: bool,
+    inline_only: bool,
+}
+
+struct ObjectSymbol<'a> {
+    name: &'a str,
+    tentative: Option<u32>,
 }
 
 struct Local<'a> {
@@ -119,7 +128,7 @@ struct Scope {
 }
 
 pub enum TranslationUnit<'a> {
-    Direct(FuncId, Data),
+    Direct(FuncId, Data, Vec<DataRef>),
     Object {
         names: Vec<&'a str>,
         globals: Vec<(&'a str, DataRef, u32)>,
@@ -138,7 +147,8 @@ impl<'a> Parser<'a> {
             funcs: Vec::new(),
             func_ids: HashMap::new(),
             globals: HashMap::new(),
-            externs: Vec::new(),
+            symbols: Vec::new(),
+            inline_bodies: Vec::new(),
             tags: Vec::new(),
             defining: Vec::new(),
             types: Types::new(),
@@ -166,6 +176,7 @@ impl<'a> Parser<'a> {
     }
 
     pub fn finish(mut self, object: bool) -> Result<TranslationUnit<'a>, Error> {
+        self.finish_tentatives()?;
         let main = self
             .func_ids
             .get("main")
@@ -185,12 +196,19 @@ impl<'a> Parser<'a> {
             }
         }
         let link = self.hosted_main
-            || !self.externs.is_empty()
+            || self
+                .symbols
+                .iter()
+                .any(|s| matches!(self.globals[s.name].1, DataRef::Symbol(_)))
             || self.funcs.iter().any(|f| f.called && !f.defined);
         if !link && !object {
             return Ok(TranslationUnit::Direct(
                 main.expect("checked above"),
                 self.data,
+                self.symbols
+                    .iter()
+                    .map(|s| self.globals[s.name].1)
+                    .collect(),
             ));
         }
         let mut names = vec![""; self.funcs.len()];
@@ -199,9 +217,9 @@ impl<'a> Parser<'a> {
         }
         let mut objects = self.globals;
         let mut globals = Vec::with_capacity(objects.len());
-        // Earlier uses of an extern still refer to its original symbol index
+        // Earlier uses of an object still refer to its original symbol index
         // even if this translation unit supplied a definition later on.
-        for name in self.externs {
+        for ObjectSymbol { name, .. } in self.symbols {
             let (ty, data) = objects.remove(name).expect("declared object");
             globals.push((name, data, self.types[ty].size));
         }
@@ -346,11 +364,14 @@ impl<'a> Parser<'a> {
                 "'switch' expression must have integer type",
             ));
         }
-        let ty = value.ty.promote();
+        let ty = value.promoted();
+        let width = value
+            .extended_field()
+            .map_or(self.types[ty].width(), Width::Bits);
         let value = self.convert(ast, ty, value, start)?;
         let outer = self.switch.replace(Switch {
             pos,
-            wide: self.types[ty].size == 8,
+            width,
             cases: None,
             default: None,
         });
@@ -389,7 +410,8 @@ impl<'a> Parser<'a> {
             let switch = self.switch.as_mut().expect("inside a switch");
             // The converted case value must match the register representation
             // of the promoted controlling expression, including for negatives.
-            let value = if switch.wide {
+            let value = constants::narrow(value, switch.width).expect("integer switch type");
+            let value = if switch.width.scalar().wide() {
                 value as u64
             } else {
                 value as u32 as u64

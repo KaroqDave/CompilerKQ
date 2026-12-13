@@ -6,18 +6,6 @@ use super::{Asm, BinaryOp, Cond, Mem, Reg, Width};
 use crate::ast::BitField;
 
 impl Width {
-    /// Register representation after extracting a bit-field.
-    pub(super) fn scalar(self) -> Self {
-        let Self::Bits(field) = self else { return self };
-        match (field.bits > 32, field.signed) {
-            _ if field.boolean => Self::Bool,
-            (false, true) => Self::Int,
-            (false, false) => Self::UInt,
-            (true, true) => Self::Long,
-            (true, false) => Self::ULong,
-        }
-    }
-
     pub(super) fn unsigned(self) -> bool {
         matches!(
             self.scalar(),
