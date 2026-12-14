@@ -201,9 +201,14 @@ further lines of a call. System declarations include collecting candidates
 and trial parsing. Files that bypass preprocessing are lexed on demand
 during parsing.
 
-Headers read and header bytes count filesystem reads. A header cache hit
-counts an inclusion that reuses a header already requested in this build.
-Includes skipped by guards or `#pragma once` count towards neither total.
+Headers read and header bytes count reads of the headers themselves.
+A header cache hit counts an inclusion that reuses a header already
+requested in this build. With `--incremental`, a persistent header hit
+counts a system header whose scanned tokens were loaded from disk.
+It also counts as a read because kqcc compares the current contents.
+Header read time includes this check. Header cache write time includes
+encoding and saving new entries once the workers finish. Includes skipped
+by guards or `#pragma once` contribute to none of these counts.
 Tokens scanned count source and header tokens before expansion, including
 directives and repeated on-demand lookahead. Shared header tokens count
 once when scanned, including tokens in branches that may be skipped.
@@ -504,8 +509,9 @@ Step 14 shares unexpanded header tokens when an invocation has at least
 two C inputs. Workers read each header path once and scan it on demand
 in 4 KiB pages, finishing the last logical line of each page. Each inclusion
 evaluates conditionals, expands macros and applies line directives locally.
-A lexical error in a skipped branch stays silent. The cache lasts for one
-invocation, so changes to a header are visible on the next build.
+A lexical error in a skipped branch stays silent. This in-memory cache
+lasts for one invocation. [Step 20](#persistent-header-cache) also saves
+system headers on disk for incremental builds.
 
 | Input | Jobs | Step 13 (ms) | Step 14 (ms) | Step 13 peak RSS (KiB) | Step 14 peak RSS (KiB) |
 |-------|-----:|-------------:|-------------:|-----------------------:|-----------------------:|
@@ -645,6 +651,51 @@ Saving the extra inputs took more time on an empty cache and more
 memory on a warm build. In five separate `--stats` runs on unchanged
 inputs, median peak RSS rose from 45,260 to 52,908 KiB for the generated
 file and from 35,632 to 41,000 KiB for SQLite.
+
+#### Persistent header cache
+
+Step 20 saves logical lines from the [shared scanner](#shared-header-scanning)
+for installed headers. A path hash selects a file in the `--incremental`
+directory. Reuse requires an exact match of the compiler
+identity and header bytes, plus a valid checksum. This catches edits
+even when file size and modification time stay the same. Include lookup
+still runs for every directive, so a new `-I` directory can override an
+installed header.
+
+Each line records the next physical line number, directive kind and
+unexpanded tokens with spacing and source positions. A reader can skip
+a whole line or unpack just the directive prefix in an inactive group.
+An unterminated literal is reported only if the reader selects that part
+of the line. Each translation unit applies its own macro definitions,
+include guards and `#line` mappings. Workers share the same saved bytes.
+After successful compilation, kqcc writes new entries atomically using
+the same input checks as the function cache.
+
+| Serial build | Step 20, no cache (ms) | Step 19, warm (ms) | Step 20, empty (ms) | Step 20, warm (ms) |
+|---|---:|---:|---:|---:|
+| stdio | 1.899 | 1.912 | 2.939 | 1.821 |
+| Four headers | 2.148 | 2.171 | 3.333 | 2.007 |
+| Nine files sharing four headers | 19.162 | 19.435 | 19.422 | 18.008 |
+| Lua 5.4.8, 34 files | 181.042 | 178.361 | 180.243 | 169.287 |
+
+These are medians for release builds of `011a2c0` and step 20 on logical
+CPU 4 of the [README machine](README.md#compilation-benchmarks). Use
+[stdio.c](tests/run/stdio.c), `part0.c` and all nine header inputs from
+`benchmark.py`'s `frontend_inputs`, and the usual Lua sources and flags.
+Run one `-c` process per file. Give each incremental case its own cache
+directory shared by all files in that build. The cache and objects were
+on tmpfs under `/tmp`. Clear the empty case before each build. Use
+`benchmark.py`'s `sample` and `measure` with one warm-up and 16 timed
+rounds, rotating the starting case. The final objects matched
+byte for byte across all four cases.
+
+Warm incremental builds took 5–8% less time than in step 19. Populating
+the cache cost more on a single file. In a serial multi-file build, later
+processes could already reuse headers from the first file. In separate
+`--stats` runs, stdio reused 25 system headers and scanned 84 tokens,
+down from 8,043. The four-header input reused 34 headers and scanned 43
+tokens, down from 13,605. Median peak RSS over five warm runs rose from
+3,796 to 4,220 KiB for stdio and from 3,972 to 4,564 KiB for four headers.
 
 #### Code generation fast paths
 

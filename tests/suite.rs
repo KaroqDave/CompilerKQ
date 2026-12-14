@@ -1004,6 +1004,109 @@ fn stats_combine_workers_without_changing_output() {
     assert!(!text(&failed.stderr).contains("kqcc: stats"));
 }
 
+fn header_entry(dir: &Path) -> PathBuf {
+    fs::read_dir(dir.join("cache"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "header"))
+        .unwrap()
+}
+
+#[test]
+fn persistent_headers_follow_macros_and_include_paths() {
+    let dir = incremental_dir("persistent-headers");
+    let source = include_str!("run/pp_persistent.c");
+    fs::write(dir.join("first.c"), source).unwrap();
+    fs::write(dir.join("second.c"), format!("#define NDEBUG\n{source}")).unwrap();
+    let build = |args: &[&str], names: &[&str]| {
+        let objects = || {
+            names
+                .iter()
+                .map(|name| fs::read(dir.join(name).with_extension("o")).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let mut flags = vec!["-c"];
+        flags.extend(args);
+        flags.extend(names);
+        let clean = driver(&dir, &flags);
+        assert!(clean.status.success(), "{}", text(&clean.stderr));
+        let expected = objects();
+        flags.extend(["--incremental", "cache", "--stats"]);
+        let cached = driver(&dir, &flags);
+        let stats = text(&cached.stderr);
+        assert!(cached.status.success(), "{stats}");
+        assert_eq!(objects(), expected);
+        stats
+            .lines()
+            .find_map(|s| s.trim().strip_prefix("persistent header hits: "))
+            .unwrap()
+            .parse::<usize>()
+            .unwrap()
+    };
+
+    let raw = driver(&dir, &["--incremental", "cache", "-E", "first.c"]);
+    assert!(raw.status.success(), "{}", text(&raw.stderr));
+    assert!(!dir.join("cache").exists());
+    assert_eq!(build(&[], &["first.c"]), 0);
+    let hits = build(&[], &["second.c"]);
+    assert!(hits > 0);
+    assert_eq!(build(&["-DNDEBUG"], &["first.c"]), hits);
+    for jobs in ["-j1", "-j2"] {
+        assert!(build(&[jobs], &["first.c", "second.c"]) >= hits);
+    }
+
+    fs::create_dir_all(dir.join("override")).unwrap();
+    fs::write(
+        dir.join("override/assert.h"),
+        "#define assert(x) (value = 7)\n",
+    )
+    .unwrap();
+    assert_eq!(build(&["-Ioverride"], &["first.c"]), 0);
+    assert!(build(&[], &["first.c"]) > 0);
+
+    let entry = header_entry(&dir);
+    let mut bytes = fs::read(&entry).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    let all = build(&[], &["first.c", "second.c"]);
+    for damaged in [&bytes[..], &bytes[..3]] {
+        fs::write(&entry, damaged).unwrap();
+        assert_eq!(build(&[], &["first.c", "second.c"]), all - 1);
+        assert_eq!(build(&[], &["first.c", "second.c"]), all);
+    }
+}
+
+#[test]
+fn persistent_headers_preserve_diagnostics_and_inputs() {
+    let dir = incremental_dir("persistent-diagnostics");
+    fs::write(dir.join("input.c"), include_str!("errors/pp_persistent.c")).unwrap();
+    check_incremental_error(&dir);
+    assert!(!dir.join("cache").exists());
+    incremental_build(&dir, &["-DNDEBUG", "-c", "input.c"], 1, 0);
+    check_incremental_error(&dir);
+
+    // Another worker can include a file that aliases a damaged entry.
+    let entry = header_entry(&dir);
+    fs::remove_file(&entry).unwrap();
+    fs::write(dir.join("value.h"), "#define VALUE 42\n").unwrap();
+    fs::hard_link(dir.join("value.h"), &entry).unwrap();
+    fs::write(dir.join("other.c"), "#include \"value.h\"\nint n = VALUE;").unwrap();
+    let result = driver(
+        &dir,
+        &[
+            "--incremental",
+            "cache",
+            "-DNDEBUG",
+            "-j2",
+            "-c",
+            "input.c",
+            "other.c",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(1));
+    assert!(text(&result.stderr).contains("input and output are the same file"));
+    assert_eq!(fs::read_to_string(entry).unwrap(), "#define VALUE 42\n");
+}
+
 #[test]
 fn shared_headers_expand_macros_per_translation_unit() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("header-tape");

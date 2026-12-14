@@ -163,10 +163,10 @@ syscall
   stage timings, token and macro counts, allocations and peak resident memory.
 - **Parallel compilation** of independent source files with a shared job
   limit. Each file has its own preprocessor, parser and code generator.
-- **Incremental compilation** with `--incremental <dir>`. Skip parsing
-  unchanged function bodies when their dependencies match. For bodies
-  parsed again, reuse machine code when the resolved trees match.
-  `--stats` reports both counts.
+- **Incremental compilation** with `--incremental <dir>`. Reuse scanned
+  system headers across builds and skip parsing unchanged function bodies
+  when their dependencies match. For bodies parsed again, reuse machine
+  code when the resolved trees match. `--stats` reports all three counts.
 - **Built-in linker** for x86-64 ELF objects. Combine C sources and object
   files into a static executable or import functions and data from glibc
   and, with `-lm`, libm. Use `-c` to keep the relocatable objects.
@@ -222,7 +222,7 @@ kqcc [options] <file.c|file.o> ...
   -I <dir>       search <dir> before system headers
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
-  --incremental <dir>  skip parsing and reuse code for unchanged functions
+  --incremental <dir>  reuse scanned system headers and unchanged functions
   --stats        report compilation times and counters on stderr
   -h, --help     show this help
   -V, --version  show the version
@@ -252,14 +252,20 @@ kqcc --incremental target/kq-cache --stats -j4 main.c helper.c -o program
 ```
 
 This works with executables and `-c`. The first build populates the cache.
-Later builds still preprocess each file and parse its declarations.
-kqcc can skip a function body when both the body and the preceding
-declarations match. A change to a declaration can cause later bodies
-to be parsed again, even if they do not use that name. Functions that
-add static data or declare external symbols are always parsed.
-`-E` skips the cache. See the [time and memory measurements](CONTRIBUTING.md#incremental-parsing).
+Later builds search the current include paths and reread each system
+header. If its bytes match, kqcc reuses the scanned tokens. Each source
+still evaluates directives and expands macros independently. Headers
+found through `-I` or next to a user source stay out of the disk cache.
 
-The directory contains source text, expanded tokens and machine code.
+kqcc parses each file's declarations. It can skip a function body when
+both the body and the preceding declarations match. A change to a
+declaration can cause later bodies to be parsed again, even if they do
+not use that name. Functions that add static data or declare external
+symbols are always parsed. `-E` skips the disk cache. See the measurements
+for [headers](CONTRIBUTING.md#persistent-header-cache) and
+[functions](CONTRIBUTING.md#incremental-parsing).
+
+The directory contains source and header text, tokens and machine code.
 Use a directory you trust and keep it separate from sources and outputs.
 You can delete it between builds.
 
@@ -283,6 +289,7 @@ replaced only after the new one has been written successfully.
 | Stage | File | What it does |
 |-------|------|--------------|
 | Preprocessor | [`src/preprocess.rs`](src/preprocess.rs), [`src/preprocess/`](src/preprocess/) | Expands macros and includes on demand, retaining original source locations. Writes text for `-E`. |
+| Header cache | [`src/preprocess/tape.rs`](src/preprocess/tape.rs), [`disk.rs`](src/preprocess/tape/disk.rs) | Shares scanned headers between workers and saves system headers for incremental builds. |
 | Lexer | [`src/lexer.rs`](src/lexer.rs), [`src/scan.rs`](src/scan.rs) | Pulls batches of expanded tokens or scans source bytes directly when preprocessing is unnecessary. Shares byte searches with the preprocessor. |
 | Parser | [`src/parser.rs`](src/parser.rs), [`src/parser/`](src/parser/) | Recursive descent. Checks names, declarations, conversions and constant expressions as it goes. |
 | Types | [`src/types.rs`](src/types.rs) | Tracks object sizes, alignment, array bounds and struct members. |
@@ -406,9 +413,10 @@ and retain the built-in linker.
       their dependencies can be validated. Check that incremental builds
       preserve diagnostics and match clean builds.
       [Measurements](CONTRIBUTING.md#incremental-parsing).
-- [ ] **20. Persistent header cache.** Reuse scanned system headers across
+- [x] **20. Persistent header cache.** Reuse scanned system headers across
       invocations. Detect header changes and evaluate directives in each
       translation unit's macro environment.
+      [Measurements](CONTRIBUTING.md#persistent-header-cache).
 - [x] **21. Code generation fast paths.** Reduce the time it takes to
       emit machine code for common expressions.
       [Measurements](CONTRIBUTING.md#code-generation-fast-paths).

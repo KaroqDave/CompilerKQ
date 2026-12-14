@@ -1,6 +1,8 @@
 //! Share only the results of scanning physical input. Each inclusion still
 //! has its own file number, conditional stack, macro expansion and #line map.
 
+mod disk;
+
 use super::tokens::{LineKind, Lines, Selection};
 use super::{Failure, Group, Loc, Token};
 use crate::stats::Metric;
@@ -12,9 +14,40 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 type Entry = OnceLock<Result<Arc<Header>, String>>;
 
-#[derive(Default)]
 pub struct Cache {
     entries: Mutex<HashMap<PathBuf, Arc<Entry>>>,
+    shared: bool,
+    disk: Option<disk::Store>,
+}
+
+impl Cache {
+    pub fn new(shared: bool, dir: Option<&Path>) -> Self {
+        Self {
+            entries: Mutex::default(),
+            shared,
+            disk: dir.and_then(disk::Store::new),
+        }
+    }
+
+    pub fn save(&self, inputs: &crate::InputFiles) -> Result<(), String> {
+        let Some(store) = &self.disk else {
+            return Ok(());
+        };
+        let _timer = Metric::HeaderWrite.start();
+        for entry in self.entries.lock().unwrap().values() {
+            let Some(Ok(header)) = entry.get() else {
+                continue;
+            };
+            if let Tape::Pages {
+                pages,
+                pending: Some(path),
+            } = &header.tape
+            {
+                store.save(inputs, path, &header.text, pages)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) enum Contents {
@@ -37,8 +70,8 @@ fn read(path: &Path, options: &super::Options) -> Result<String, String> {
 }
 
 impl Contents {
-    pub fn read(path: &Path, options: &super::Options) -> Result<Self, String> {
-        let Some(cache) = &options.cache else {
+    pub fn read(path: &Path, system: bool, options: &super::Options) -> Result<Self, String> {
+        let Some(cache) = options.cache.as_ref().filter(|c| c.shared || system) else {
             return read(path, options).map(Self::Local);
         };
         // Release the table lock before doing I/O. Unrelated headers can
@@ -55,7 +88,11 @@ impl Contents {
             }
         };
         entry
-            .get_or_init(|| read(path, options).map(|text| Arc::new(Header::new(text))))
+            .get_or_init(|| {
+                let text = read(path, options)?;
+                let store = cache.disk.as_ref().filter(|_| system);
+                Ok(Arc::new(Header::new(text, path, store)))
+            })
             .clone()
             .map(Self::Shared)
     }
@@ -74,14 +111,38 @@ const PAGE_BYTES: usize = 4096;
 
 pub(super) struct Header {
     text: String,
-    pages: Vec<OnceLock<Page>>,
+    tape: Tape,
+}
+
+enum Tape {
+    Pages {
+        pages: Vec<OnceLock<Page>>,
+        pending: Option<PathBuf>,
+    },
+    Saved(disk::Saved),
 }
 
 impl Header {
-    fn new(text: String) -> Self {
+    fn new(text: String, path: &Path, store: Option<&disk::Store>) -> Self {
+        let pending = if let Some(store) = store {
+            let path = store.path(path);
+            if let Some(saved) = store.load(&path, &text) {
+                Metric::PersistentHits.add(1);
+                return Self {
+                    text,
+                    tape: Tape::Saved(saved),
+                };
+            }
+            Some(path)
+        } else {
+            None
+        };
         let mut pages = Vec::new();
         pages.resize_with(text.len().div_ceil(PAGE_BYTES), OnceLock::new);
-        Self { text, pages }
+        Self {
+            text,
+            tape: Tape::Pages { pages, pending },
+        }
     }
 }
 
@@ -161,15 +222,21 @@ impl Reader {
     ) -> Result<bool, Failure> {
         out.clear();
         let cursor = &mut self.lines;
-        while cursor.pos < contents.text().len() {
-            let Contents::Shared(header) = contents else {
+        let Contents::Shared(header) = contents else {
+            if cursor.pos < contents.text().len() {
                 let line = cursor.read(contents.text());
                 line.scan(line.kind.select(group), out)?;
                 Metric::Tokens.add(out.len());
                 return Ok(true);
-            };
-            let page =
-                header.pages[cursor.pos / PAGE_BYTES].get_or_init(|| Page::scan(header, cursor));
+            }
+            return self.end();
+        };
+        let pages = match &header.tape {
+            Tape::Saved(saved) => return saved.next(cursor, group, out),
+            Tape::Pages { pages, .. } => pages,
+        };
+        while cursor.pos < header.text.len() {
+            let page = pages[cursor.pos / PAGE_BYTES].get_or_init(|| Page::scan(header, cursor));
             while let Some(record) = page.lines.get(self.index) {
                 self.index += 1;
                 cursor.line = record.next_line;
@@ -197,10 +264,86 @@ impl Reader {
             cursor.block = page.block;
             self.index = 0;
         }
+        self.end()
+    }
+
+    fn end(&self) -> Result<bool, Failure> {
+        let cursor = &self.lines;
         if let Some(mut loc) = cursor.block {
             loc.file = cursor.file;
             return Err(Failure::at(loc, "unterminated comment"));
         }
         Ok(false)
     }
+}
+
+#[test]
+fn persisted_lines_track_edits_and_deferred_errors() {
+    use super::{Options, Preprocessor};
+
+    let dir = std::env::temp_dir().join(format!("kqcc-{}-headers", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("value.h");
+    let long = "a".repeat(300);
+    let header = format!(
+        "#define LONG /*{}*/ \"{long}\"\n#if 0\n#if \"unused\n#endif\n#endif\n{}",
+        "comment\n".repeat(1200),
+        include_str!("../../tests/errors/pp_tape.h")
+    );
+    fs::write(&path, &header).unwrap();
+    let build = |prefix: &str, hit: bool| {
+        let options = Options {
+            cache: Some(Cache::new(false, Some(&dir))),
+            ..Options::default()
+        };
+        let mut warnings = Vec::new();
+        let source = format!("{prefix}#include \"value.h\"\nVALUE LONG\n");
+        let parent = dir.join("parent.h");
+        let mut pp = Preprocessor::new(
+            parent.to_str().unwrap(),
+            source.into_bytes(),
+            &options,
+            &mut warnings,
+        )
+        .unwrap();
+        // Quoted children inherit system status from their parent.
+        pp.stack[0].system = true;
+        let result = pp.text();
+        let cache = options.cache.as_ref().unwrap();
+        {
+            let entries = cache.entries.lock().unwrap();
+            let header = entries[&path].get().unwrap().as_ref().unwrap();
+            assert_eq!(matches!(header.tape, Tape::Saved(_)), hit);
+        }
+        if result.is_ok() {
+            cache.save(&options.headers.into_inner().unwrap()).unwrap();
+        }
+        result
+    };
+    assert_eq!(
+        build("", false).unwrap(),
+        format!("42 \"{long}\"\n").as_bytes()
+    );
+    assert_eq!(
+        build("", true).unwrap(),
+        format!("42 \"{long}\"\n").as_bytes()
+    );
+    let error = build("#define BROKEN\n", true).unwrap_err();
+    assert!(
+        error.contains("broken.h:501:5: error: unterminated string literal"),
+        "{error}"
+    );
+
+    let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, header.replace("42", "37")).unwrap();
+    fs::File::open(&path).unwrap().set_modified(mtime).unwrap();
+    assert_eq!(
+        build("", false).unwrap(),
+        format!("37 \"{long}\"\n").as_bytes()
+    );
+    assert_eq!(
+        build("", true).unwrap(),
+        format!("37 \"{long}\"\n").as_bytes()
+    );
+    fs::remove_dir_all(dir).unwrap();
 }

@@ -11,6 +11,10 @@ All notable changes to this project are documented here. The format follows
 - Speed up machine code generation for integer expressions, loads, stores
   and branches. Reuse space for pending jumps across functions.
 
+- Reuse scanned system headers across builds with `--incremental`. Check
+  header contents and evaluate directives with each source's macros.
+  `--stats` reports persistent header hits and cache write time.
+
 - Skip parsing unchanged function bodies with `--incremental` when their
   declarations and inputs match. `--stats` reports how many bodies were
   skipped. The cache now contains source text and expanded tokens.

@@ -99,7 +99,7 @@ pub(super) fn is_ident(s: &str) -> bool {
         && bytes.all(|c| c == b'_' || c.is_ascii_alphanumeric())
 }
 
-fn punct(s: &str) -> (TokenKind, usize) {
+pub(super) fn punct(s: &str) -> (TokenKind, usize) {
     use TokenKind::*;
     match s.as_bytes() {
         [b'%', b':', b'%', b':', ..] => (Invalid, 4),

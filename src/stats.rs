@@ -21,10 +21,12 @@ pub enum Metric {
     Cache,
     Emit,
     Link,
+    HeaderWrite,
     Write,
     InputBytes,
     Headers,
     HeaderHits,
+    PersistentHits,
     HeaderBytes,
     Tokens,
     Lookups,
@@ -113,6 +115,7 @@ pub fn report(start: Instant) {
         (Cache, "function cache"),
         (Emit, "object/ELF generation"),
         (Link, "linking"),
+        (HeaderWrite, "header cache write"),
         (Write, "output write"),
     ] {
         let nanos = match metric {
@@ -126,6 +129,7 @@ pub fn report(start: Instant) {
         (InputBytes, "input bytes"),
         (Headers, "headers read"),
         (HeaderHits, "header cache hits"),
+        (PersistentHits, "persistent header hits"),
         (HeaderBytes, "header bytes"),
         (Tokens, "tokens scanned"),
         (Lookups, "macro lookups"),

@@ -3,37 +3,19 @@
 //! addresses still need the current translation unit's symbols.
 
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hasher};
+use std::hash::Hasher;
 use std::io::Read;
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use super::{Ast, Codegen, DataRef, ExprId, FuncId, Function};
+use crate::cache::{checksum, header};
 use crate::diag::Error;
 use crate::lexer::Lexer;
 use crate::stats::Metric;
 
 const MAGIC: &[u8] = b"kqcc\x02";
-
-fn checksum(bytes: &[u8]) -> u64 {
-    let mut hash = DefaultHasher::new();
-    hash.write(bytes);
-    hash.finish()
-}
-
-// The key encoding is private to this compiler build, including Rust's
-// derived Hash implementations. Invalidate it on replacement or rebuild.
-fn header() -> io::Result<Vec<u8>> {
-    let exe = fs::metadata("/proc/self/exe")?;
-    let mut bytes = MAGIC.to_vec();
-    bytes.extend(exe.dev().to_le_bytes());
-    bytes.extend(exe.ino().to_le_bytes());
-    bytes.extend(exe.ctime().to_le_bytes());
-    bytes.extend(exe.ctime_nsec().to_le_bytes());
-    bytes.extend(exe.len().to_le_bytes());
-    Ok(bytes)
-}
 
 // Retain the complete stream of discriminants, lengths and integer fields.
 // A collision in the table hash must never select another function's code.
@@ -296,7 +278,7 @@ impl<'a> Cache<'a> {
         let id = checksum(source.as_os_str().as_encoded_bytes());
         let path = dir.join(format!("{id:016x}.kqcc"));
         let [base, changes] = buffers;
-        let pending = header()?;
+        let pending = header(MAGIC)?;
         if path.is_file() {
             *base = fs::read(&path)?;
         }

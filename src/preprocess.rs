@@ -9,6 +9,7 @@ mod tape;
 mod tokens;
 
 pub use stream::Stream;
+pub use tape::Cache;
 
 use crate::diag::{Error, Loc};
 use crate::lexer::{self, TokenKind};
@@ -25,7 +26,7 @@ use tokens::{Spelling, is_ident, tokenize};
 pub struct Options {
     pub includes: Vec<PathBuf>,
     pub definitions: Vec<(bool, String)>,
-    pub cache: Option<tape::Cache>,
+    pub cache: Option<Cache>,
     pub headers: std::sync::Mutex<crate::InputFiles>,
 }
 
@@ -734,7 +735,7 @@ impl<'a> Preprocessor<'a> {
                     return Err(Failure::at(loc, "include nesting exceeds 128 files"));
                 }
                 let included = Metric::HeaderRead
-                    .time(|| Contents::read(&target, self.options))
+                    .time(|| Contents::read(&target, installed, self.options))
                     .map_err(|e| {
                         Failure::at(loc, format!("cannot read '{}': {e}", target.display()))
                     })?;

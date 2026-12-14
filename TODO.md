@@ -54,9 +54,10 @@ and retain the built-in linker.
       their dependencies can be validated. Check that incremental builds
       preserve diagnostics and match clean builds.
       [Measurements](CONTRIBUTING.md#incremental-parsing).
-- [ ] **20. Persistent header cache.** Reuse scanned system headers across
+- [x] **20. Persistent header cache.** Reuse scanned system headers across
       invocations. Detect header changes and evaluate directives in each
       translation unit's macro environment.
+      [Measurements](CONTRIBUTING.md#persistent-header-cache).
 - [x] **21. Code generation fast paths.** Reduce the time it takes to
       emit machine code for common expressions.
       [Measurements](CONTRIBUTING.md#code-generation-fast-paths).
@@ -70,11 +71,10 @@ Not planned: optimisation, other operating systems or processors, and C++.
 This is a copy of the [roadmap in the README](README.md#roadmap). Tick a step
 in both places when it is finished.
 
-## Next up — step 20
+## Next up — step 22
 
-Investigate reusing [scanned system headers](CONTRIBUTING.md#shared-header-scanning)
-across invocations. Check edits to headers and include paths, and compare
-clean and cached builds with different macro definitions in each source.
+Address remaining C11 language and ABI gaps. Test calls between kqcc and
+gcc in both directions.
 
 ## Review findings
 

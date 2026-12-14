@@ -1,6 +1,7 @@
 //! kqcc: a small, fast C compiler for x86-64 Linux.
 
 mod ast;
+mod cache;
 mod codegen;
 mod diag;
 mod elf;
@@ -39,7 +40,7 @@ options:
   -I <dir>       search <dir> before system headers
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
-  --incremental <dir>  skip parsing and reuse code for unchanged functions
+  --incremental <dir>  reuse scanned system headers and unchanged functions
   --stats        report compilation times and counters on stderr
   -h, --help     show this help
   -V, --version  show the version";
@@ -122,10 +123,13 @@ fn build(opts: &Options) -> Result<(), String> {
     // Another worker may include the destination of a cache update.
     // Wait until every translation unit has finished discovering headers.
     inputs.extend(opts.pp.headers.lock().unwrap().drain());
+    if let Some(cache) = &opts.pp.cache {
+        cache.save(&inputs)?;
+    }
     let mut products = Vec::with_capacity(compiled.len());
     for (product, update) in compiled {
         if let Some((path, bytes)) = update {
-            Metric::Cache.time(|| write_cache(&inputs, &path, &bytes))?;
+            Metric::Cache.time(|| cache::write(&inputs, "function", &path, &bytes))?;
         }
         products.push(product);
     }
@@ -249,20 +253,6 @@ fn process(
     let result = translate(input, src, opts, warnings, Some(&mut cache))?;
     let _timer = Metric::Cache.start();
     Ok((result, cache.finish()))
-}
-
-fn write_cache(inputs: &InputFiles, path: &Path, bytes: &[u8]) -> Result<(), String> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path.parent().expect("cache file has a directory"))
-        .and_then(|()| write_output(inputs, path, bytes, Mode::Object))
-        .map_err(|e| {
-            format!(
-                "kqcc: error: cannot write function cache '{}': {e}",
-                path.display()
-            )
-        })
 }
 
 fn translate(
@@ -427,8 +417,10 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
             }
         }
     }
-    if inputs.iter().filter(|s| !s.ends_with(".o")).count() > 1 {
-        pp.cache = Some(Default::default());
+    let shared = inputs.iter().filter(|s| !s.ends_with(".o")).count() > 1;
+    let dir = incremental.as_deref().filter(|_| mode != Mode::Preprocess);
+    if shared || dir.is_some() {
+        pp.cache = Some(preprocess::Cache::new(shared, dir));
     }
     let jobs = jobs.unwrap_or_else(|| {
         if inputs.len() == 1 {
