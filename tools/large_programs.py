@@ -11,8 +11,10 @@ import argparse
 import os
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
+import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -23,7 +25,7 @@ from real_programs import REPO, require_sources
 REQUIRED = {
     "git": {"git.o", "builtin/add.o", "builtin/diff.o", "dir.o", "packfile.o", "builtin/gc.o"},
     "redis-server": {"sha1.o", "crc64.o", "endianconv.o", "zipmap.o", "zmalloc.o",
-                     "dict.o", "ae.o", "setcpuaffinity.o"},
+                     "dict.o", "ae.o", "setcpuaffinity.o", "server.o"},
     "busybox": {"coreutils/od.o", "coreutils/test.o", "coreutils/sort.o", "coreutils/test_ptr_hack.o",
                 "libbb/makedev.o", "libbb/ptr_to_globals.o",
                 "libbb/lineedit_ptr_hack.o", "shell/ash_ptr_hack.o"},
@@ -146,6 +148,106 @@ def link_git(root, args, kqcc, built):
     print(f"  kqcc linked Git with {' '.join(a for a in inputs if not a.endswith('.o'))}")
 
 
+def redis_command(stream, *args):
+    # RESP bulk strings preserve embedded NULs and line breaks in values.
+    parts = [arg if isinstance(arg, bytes) else arg.encode() for arg in args]
+    stream.write(b"*%d\r\n" % len(parts) + b"".join(
+        b"$%d\r\n" % len(part) + part + b"\r\n" for part in parts))
+    stream.flush()
+    line = stream.readline(4096)
+    if not line and args[0] == "SHUTDOWN":
+        return None
+    if not line.endswith(b"\r\n"):
+        raise SystemExit(f"Redis {args}: incomplete reply {line!r}")
+    if line.startswith(b"$") and line != b"$-1\r\n":
+        size = int(line[1:-2])
+        if not 0 <= size <= 4096:
+            raise SystemExit(f"Redis {args}: unexpected bulk size {size}")
+        data = stream.read(size + 2)
+        if len(data) != size + 2 or not data.endswith(b"\r\n"):
+            raise SystemExit(f"Redis {args}: incomplete bulk reply")
+        return data[:-2]
+    return line[:-2]
+
+
+def redis_session(exe, work, populate):
+    args = [exe, "--port", "0", "--unixsocket", "server.sock", "--unixsocketperm", "700",
+            "--save", "", "--appendonly", "no", "--dir", ".", "--dbfilename", "dump.rdb"]
+    log = work / "server.log"
+    with log.open("wb") as output, subprocess.Popen(
+            args, cwd=work, stdout=output, stderr=subprocess.STDOUT) as server:
+        try:
+            deadline = time.monotonic() + 15
+            with socket.socket(socket.AF_UNIX) as client:
+                client.settimeout(5)
+                while True:
+                    try:
+                        client.connect(str(work / "server.sock"))
+                        break
+                    except (FileNotFoundError, ConnectionRefusedError):
+                        if server.poll() is not None or time.monotonic() >= deadline:
+                            raise SystemExit(f"{exe}: Redis failed to start")
+                        time.sleep(0.02)
+
+                with client.makefile("rwb") as stream:
+                    def command(*args):
+                        return redis_command(stream, *args)
+
+                    ping = command("PING")
+                    writes = []
+                    if populate:
+                        writes = [
+                            command("SET", "data", b"one\0two\r\nthree"),
+                            command("INCRBY", "counter", "4294967297"),
+                            command("HSET", "hash", "field", "café"),
+                            command("RPUSH", "list", "one", "two", "three"),
+                            command("ZADD", "scores", "1.25", "alice"),
+                            command("SET", "temporary", "gone"),
+                            command("DEL", "temporary"),
+                        ]
+                    reads = [
+                        ping, command("DBSIZE"), command("GET", "data"), command("GET", "counter"),
+                        command("HGET", "hash", "field"), command("LINDEX", "list", "-1"),
+                        command("ZSCORE", "scores", "alice"), command("GET", "temporary"),
+                        command("GET", "list"),
+                    ]
+                    if populate and command("SAVE") != b"+OK":
+                        raise SystemExit(f"{exe}: SAVE failed")
+                    if command("SHUTDOWN", "NOSAVE") is not None:
+                        raise SystemExit(f"{exe}: Redis refused shutdown")
+            if server.wait(timeout=10) != 0:
+                raise SystemExit(f"{exe}: Redis exited with {server.returncode}")
+            return writes, reads
+        except BaseException:
+            if server.poll() is None:
+                server.kill()
+            print(log.read_text(errors="replace")[-2000:])
+            raise
+
+
+def check_redis(reference, mixed):
+    expected = None
+    for writer in (reference, mixed):
+        with tempfile.TemporaryDirectory(prefix="kqcc-redis-") as directory:
+            work = Path(directory)
+            writes, before = redis_session(writer, work, True)
+            if not (work / "dump.rdb").stat().st_size:
+                raise SystemExit(f"{writer}: empty RDB")
+            if expected is None:
+                if (before[:2] != [b"+PONG", b":5"] or not before[-1].startswith(b"-WRONGTYPE")
+                        or any(reply.startswith(b"-") for reply in writes + before[:-1])):
+                    raise SystemExit(f"unexpected gcc Redis results: {writes!r} {before!r}")
+                expected = writes, before
+            elif (writes, before) != expected:
+                raise SystemExit(f"{writer}: expected {expected!r}, got {writes!r} {before!r}")
+            for reader in (reference, mixed):
+                _, after = redis_session(reader, work, False)
+                if after != before:
+                    raise SystemExit(f"{reader} loading {writer}'s dump: "
+                                     f"expected {before!r}, got {after!r}")
+    print("  Redis commands and all four RDB reloads matched gcc")
+
+
 def smoke(exe):
     with tempfile.TemporaryDirectory() as work:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -253,6 +355,9 @@ def check(name, src, jobs, kqcc):
         missing = required.difference(map(str, built))
         if missing:
             raise SystemExit(f"missing kqcc objects: {', '.join(sorted(missing))}")
+        if name == "redis-server":
+            reference = Path(work) / "redis-gcc"
+            shutil.copy(exe, reference)
         exe.unlink()
         if name == "git":
             link_git(root, args[:-1], kqcc, built)
@@ -261,6 +366,8 @@ def check(name, src, jobs, kqcc):
         for obj in built:
             if (root / obj).with_suffix(".o.argv").exists():
                 raise SystemExit(f"gcc recompiled {obj} during linking")
+        if name == "redis-server":
+            check_redis(reference, exe)
         actual = smoke(exe)
         if actual != expected:
             raise SystemExit(f"{name}: expected {expected!r}, got {actual!r}")

@@ -215,8 +215,10 @@ syscall
   executable with its built-in linker and `-lz`. Repository operations
   matched gcc, including packing and reading back a tree and blob.
   Mixed builds of Redis and BusyBox passed smoke tests with the system linker.
-  kqcc compiles 87 of 93 Redis files, including the allocator, dictionary,
-  event loop and CPU affinity code. It compiles 460 of 571 BusyBox files,
+  kqcc compiles 92 of 93 Redis files, including the server, dictionary
+  and event loop. Commands and database reloads matched gcc over a private
+  Unix socket. Only `networking.c` still needs gcc for a 64-byte aligned
+  struct. kqcc compiles 468 of 571 BusyBox files,
   including the `test`, `sort` and `od` implementations. BusyBox exit status,
   output and diagnostics matched gcc on successful and failing commands.
   [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
@@ -571,10 +573,11 @@ rejected file and which objects the smoke tests exercise.
       packed layout of `struct epoll_event` against gcc and test event
       delivery through `epoll_wait`.
       [Build results](CONTRIBUTING.md#git-redis-and-busybox).
-- [ ] **36. Redis server tests.** Require kqcc to compile the server,
+- [x] **36. Redis server tests.** Require kqcc to compile the server,
       dictionary and event loop. Compare commands and database reloads
       with the gcc build over a private Unix socket. Report any remaining
       gcc objects and why they are needed.
+      [Build results](CONTRIBUTING.md#git-redis-and-busybox).
 
 ### Not planned
 

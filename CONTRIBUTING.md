@@ -145,14 +145,14 @@ tools/large_programs.py -j16 git-2.49.0 redis-7.2.7 busybox-1.37.0
 ```
 
 On x86-64 Linux with gcc 16.2.1, glibc 2.44 and Linux 7.1 headers,
-all three step 35 runs matched the gcc reference. Counts cover C files for the
+all three step 36 runs matched the gcc reference. Counts cover C files for the
 named target, excluding host tools, assembly and Redis's bundled libraries.
 
 | Target | Compiled by kqcc | Kept from gcc | Smoke tests |
 |---|---:|---:|---|
 | Git | 406/406 | 0 | Initialise a repository, stage a file, write a tree, diff, status, pack and read back a tree and blob |
-| Redis server | 87/93 | 6 | Upstream SHA-1, CRC64, byte order, zipmap, zmalloc and dictionary tests |
-| BusyBox | 460/571 | 111 | `ash` arithmetic, successful and failing `test` and `sort` commands, `od -t fL` |
+| Redis server | 92/93 | 1 | Six upstream tests, commands over a Unix socket and four database reloads |
+| BusyBox | 468/571 | 103 | `ash` arithmetic, successful and failing `test` and `sort` commands, `od -t fL` |
 
 [`large_programs.py`](tools/large_programs.py) builds with gcc first,
 recording the arguments for each object. It runs `kqcc -c` with the
@@ -198,8 +198,9 @@ exercise only a subset of each project.
   It compares tree and pack IDs, the tree listing and the file contents
   read from the pack.
 - **Redis** uses libc allocation, disables systemd and enables
-  `REDIS_TEST`. The tests run inside `redis-server` without starting a
-  network service. Defining `__linux` makes `setproctitle.c` emit its
+  `REDIS_TEST`. The six upstream tests run inside `redis-server` without
+  starting a service. The command tests use a private Unix socket with
+  TCP disabled. Defining `__linux` makes `setproctitle.c` emit its
   Linux implementation. In step 27, kqcc compiled 24 files. Another 59
   stopped at missing atomics and seven at `long double` in `util.h`.
   The other three needed the `EPOLLIN` enum from `<sys/epoll.h>`,
@@ -252,7 +253,7 @@ exercise only a subset of each project.
   result. The [mixed-object tests](tests/suite.rs) pass events by value
   as fixed arguments, variadic arguments and return values.
 
-  The build now requires `ae.o`, `dict.o` and `setcpuaffinity.o` from
+  Step 35 required `ae.o`, `dict.o` and `setcpuaffinity.o` from
   kqcc. The first five smoke tests hit the same six kqcc objects as in
   step 34. GDB breakpoints on external functions showed that the new
   `redis-server test dict` run called into `dict.o`, `zmalloc.o`,
@@ -267,7 +268,7 @@ exercise only a subset of each project.
   The [CPU mask test](tests/run/cpu_set.c) also checks the high bit,
   out-of-range indices and single evaluation of the argument.
 
-  Five files still need variable-length arrays. The sixth stops at the
+  Five files needed variable-length arrays. The sixth stopped at the
   UTF-8 em dash in the expansion of the `TEST` macro.
 
   | First error | Source |
@@ -278,6 +279,42 @@ exercise only a subset of each project.
   | `networking.c:1811:22` | `struct iovec iov[iovmax]` |
   | `quicklist.c:2021:23` | `long long runtime[option_count]` |
   | `server.c:3165:18` | `robj objects[argc]` |
+
+  Step 36 requires `server.o` from kqcc too. Variable-length arrays and
+  UTF-8 strings resolved all six errors above. Only `networking.o` still
+  comes from gcc. At `networking.c:4152:31` kqcc reports
+  `expected a packed record attribute, found 'aligned'`. The
+  `threads_pending` struct requests 64-byte alignment with
+  `aligned(CACHE_LINE_SIZE)`.
+
+  The script starts each server in a temporary directory with `--port 0`,
+  a mode 0700 Unix socket and automatic saves disabled. It compares
+  replies for binary strings, a 64-bit counter, a hash with UTF-8 text,
+  a list, a sorted set, deletion, missing keys and a wrong-type error.
+  Each server writes a snapshot with `SAVE` and exits with `SHUTDOWN NOSAVE`.
+  Both builds then load each snapshot and repeat the reads. All four
+  combinations returned the original values and database size.
+
+  The upstream tests also entered `server.o` at `main` and
+  `getTestProcByName`. In separate command and reload runs, GDB hit
+  `aeMain`, `aeProcessEvents`, `processCommand`, dictionary operations,
+  `rdbSave` and `rdbLoadObject`. Breakpoints on external functions recorded
+  calls in at least these 64 kqcc objects (names without `.o`).
+
+  ```text
+  acl adlist ae anet aof bio blocked childinfo cluster config connection
+  crc64 crcspeed db debug defrag dict endianconv eval evict expire
+  function_lua functions latency lazyfree listpack localtime logreqres
+  lzf_c module monotonic mt19937-64 multi notify object pubsub quicklist
+  rax rdb release replication rio script script_lua sds server
+  setcpuaffinity setproctitle sha256 siphash slowlog socket strl syscheck
+  t_hash t_list t_string t_zset timeout tls tracking unix util zmalloc
+  ```
+
+  GDB lost track of threads during shutdown after both traces reached
+  `closeListeningSockets`. The script checks clean exits separately
+  without the debugger.
+
 - **BusyBox** uses `defconfig` with signed `char` and the `tc` applet
   disabled. Even gcc failed to build `tc` because these Linux headers
   lack its CBQ definitions. A temporary C file includes the generated
@@ -338,8 +375,10 @@ exercise only a subset of each project.
   xrealloc_vector
   ```
 
-  Step 35 added 26 kqcc objects. The same ten commands reached the
-  same functions and data listed above. The 111 sources still built by
+  Step 35 added 26 kqcc objects. Step 36 added eight more, seven with
+  variable-length arrays and `miscutils/tree.c` with UTF-8 strings.
+  The ten commands reached the same functions and data listed above
+  in both steps. The 103 sources still built by
   gcc break down by first diagnostic as follows.
 
   | Files | First error |
@@ -350,14 +389,13 @@ exercise only a subset of each project.
   | 3 | Alignment attributes on other declarations |
   | 12 | Incomplete object types |
   | 13 | Expected an expression at `if` |
-  | 7 | Nonconstant or invalid array bounds |
   | 9 | Undeclared byte swap functions |
   | 5 | Macro redefinitions or argument counts |
   | 4 | Calls to `alloca`, which glibc declares but cannot supply at link time |
   | 3 | Expected an expression at `:` |
   | 1 | Unsupported declaration in a statement expression |
   | 2 | Incompatible conversions |
-  | 6 | One each for `typeof`, `prioritynames`, a flexible member initialiser, a return value in a void function, a prefixed literal and a non-ASCII byte |
+  | 5 | One each for `typeof`, `prioritynames`, a flexible member initialiser, a return value in a void function and a prefixed literal |
 
 ### Compilation benchmarks
 

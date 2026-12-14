@@ -127,6 +127,10 @@ All notable changes to this project are documented here. The format follows
   including multidimensional array parameters. Accept UTF-8 in ordinary
   and `u8` strings and encode `\u` and `\U` escapes.
 
+- Compile Redis's `server.o` with kqcc. Compare commands over a private
+  Unix socket and load each build's database with both servers. Only
+  `networking.o` still needs gcc for 64-byte record alignment.
+
 - Support packed records without bit-fields, `__builtin_clzl` and
   integer results in GNU statement expressions. Compile Redis's dictionary,
   event loop and CPU affinity code. Check event delivery with `epoll_wait`
