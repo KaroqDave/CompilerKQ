@@ -60,7 +60,18 @@ fn programs_behave_as_with_gcc() {
         let ours = tmp.join(format!("{name}.kqcc"));
         let theirs = tmp.join(format!("{name}.gcc"));
 
-        let compile = run(Command::new(KQCC).arg(&src).arg("-o").arg(&ours));
+        let source = fs::read_to_string(&src).unwrap();
+        let libraries = source
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("// link: "))
+            .unwrap_or_default()
+            .split_whitespace();
+        let compile = run(Command::new(KQCC)
+            .arg(&src)
+            .args(libraries.clone())
+            .arg("-o")
+            .arg(&ours));
         if !compile.status.success() {
             failures.push(format!("{name}: kqcc failed:\n{}", text(&compile.stderr)));
             continue;
@@ -68,7 +79,8 @@ fn programs_behave_as_with_gcc() {
         let reference = run(Command::new("gcc")
             .args(["-O0", "-w", "-trigraphs", "-o"])
             .arg(&theirs)
-            .arg(&src));
+            .arg(&src)
+            .args(libraries));
         assert!(
             reference.status.success(),
             "{name}: gcc rejects the test program:\n{}",
@@ -1652,7 +1664,12 @@ fn builtin_linker_with_system_libraries() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("lib.c"),
-        "double sqrt(double); double (*root)(double) = sqrt;",
+        r#"
+#include <zlib.h>
+double sqrt(double);
+double (*root)(double) = sqrt;
+unsigned long (*bound)(unsigned long) = compressBound;
+"#,
     )
     .unwrap();
     fs::write(
@@ -1660,18 +1677,25 @@ fn builtin_linker_with_system_libraries() {
         r#"
 #include <stdio.h>
 extern double (*root)(double);
+extern unsigned long (*bound)(unsigned long);
 int main(int argc, char **argv) {
+    if (bound(81) < 81) return 1;
     fprintf(stdout, "%s %.1f\n", argv[1], root(81));
     return argc;
 }
 "#,
     )
     .unwrap();
-    let result = driver(&dir, &["-lm", "lib.c", "main.c"]);
-    assert!(result.status.success(), "{}", text(&result.stderr));
-    let out = run(Command::new(dir.join("a.out")).arg("value"));
-    assert_eq!(out.status.code(), Some(2));
-    assert_eq!(out.stdout, b"value 9.0\n");
+    for args in [
+        &["-lm", "lib.c", "main.c", "-lz"][..],
+        &["-lz", "lib.c", "main.c", "-lm", "-lz"],
+    ] {
+        let result = driver(&dir, args);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        let out = run(Command::new(dir.join("a.out")).arg("value"));
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(out.stdout, b"value 9.0\n");
+    }
 }
 
 #[test]
@@ -1690,6 +1714,8 @@ fn multi_file_errors_preserve_inputs_and_output() {
         (&["a.c", "bad.c"], 1, "bad.c:1:"),
         (&["a.c", "c.c", "-o", "c.c"], 1, "same file"),
         (&["-j0", "a.c"], 2, "positive integer"),
+        (&["-c", "a.c", "-lz"], 2, "require linking"),
+        (&["-E", "-lz", "a.c"], 2, "require linking"),
         (&["-c", "a.c", "c.c", "-o", "both.o"], 2, "multiple inputs"),
         (&["-c", "a.c", "./a.c"], 2, "multiple inputs write"),
     ] {

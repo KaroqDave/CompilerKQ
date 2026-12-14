@@ -167,9 +167,10 @@ syscall
 - **Real programs** tested against gcc include the Lua 5.4.8 interpreter and
   bytecode compiler and the SQLite 3.50.4 engine and shell.
   [Build and compare them locally](CONTRIBUTING.md#real-programs).
-  kqcc compiled all 406 target C files for Git 2.49.0 with the original
-  headers and `HAVE_SYSINFO` enabled. Git and mixed builds of Redis
-  and BusyBox passed smoke tests with the system linker.
+  kqcc compiled all 406 target C files for Git 2.49.0 and linked the
+  executable with its built-in linker and `-lz`. Repository operations
+  matched gcc, including packing and reading back a tree and blob.
+  Mixed builds of Redis and BusyBox passed smoke tests with the system linker.
   [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
 - [Compilation benchmarks](#compilation-benchmarks) compare kqcc with
   gcc, clang and tcc on small files, generated C, Lua and SQLite.
@@ -185,7 +186,7 @@ syscall
   code when the resolved trees match. `--stats` reports all three counts.
 - **Built-in linker** for x86-64 ELF objects and static archives. Combine
   C sources, object files and `.a` archives into a static executable or
-  import functions and data from glibc and, with `-lm`, libm. Use `-c` to
+  import functions and data from glibc, libm (`-lm`) and zlib (`-lz`). Use `-c` to
   keep the relocatable objects.
 
 Other differences from C11:
@@ -209,7 +210,8 @@ Other differences from C11:
   asking gcc for its include directory. Linking uses no external tools.
 - Dynamic executables use `/lib64/ld-linux-x86-64.so.2` and the installed
   glibc libraries. Self-contained programs need neither headers nor libc.
-- The tests also need gcc, GNU `timeout` and `sh`.
+- `-lz` uses the installed `libz.so.1`. The tests need zlib development
+  files, gcc, GNU `ar`, GNU `timeout` and `sh`.
 
 ## Build
 
@@ -236,6 +238,7 @@ kqcc [options] <file.c|file.o|file.a> ...
   -c             write a relocatable ELF object without linking
   -j <jobs>      maximum concurrent compilations (default: available CPUs)
   -lm            link the system math library
+  -lz            link the system zlib compression library
   -I <dir>       search <dir> before system headers
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
@@ -256,6 +259,7 @@ kqcc -j4 -Iinclude main.c helper.c -o program
 kqcc -c main.c helper.c
 kqcc main.o helper.o -o program
 kqcc main.c helper.o -lm -o program
+kqcc tests/run/link_zlib.c -lz -o compress
 ar rcs libhelper.a helper.o
 kqcc main.c libhelper.a -o program
 ```
@@ -471,7 +475,7 @@ Keep gcc as the reference and report any objects it still supplies.
 - [x] **26. Static archives.** Read ordinary `.a` files in the built-in
       linker. Extract members on demand, honour command-line order and
       test repeated archives and malformed inputs.
-- [ ] **27. Link Git with kqcc.** Support the system zlib with `-lz`.
+- [x] **27. Link Git with kqcc.** Support the system zlib with `-lz`.
       Link Git's objects and archives with kqcc and compare repository
       operations with gcc, including packing and reading back objects.
 - [ ] **28. Refresh the speed measurements.** Repeat the [five serial

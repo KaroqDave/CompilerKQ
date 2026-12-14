@@ -104,13 +104,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Link the system zlib with `-lz`. kqcc now compiles and links Git 2.49.0.
+  The [Git smoke tests](CONTRIBUTING.md#git-redis-and-busybox) compare
+  packing and reading back objects with gcc.
+
 - Link ordinary `.a` archives with the built-in linker. Extract members
   on demand in command-line order and search an archive again when it
   appears more than once.
 
 - Support trailing zero-length array members, including the padding in
   Linux's `struct sysinfo`. kqcc now compiles all 406 C files for the
-  unmodified Git 2.49.0 executable. The build still uses the system linker.
+  unmodified Git 2.49.0 executable.
 
 - Test Git, Redis and BusyBox against gcc with `tools/large_programs.py`.
   [Build results](CONTRIBUTING.md#git-redis-and-busybox) cover the remaining

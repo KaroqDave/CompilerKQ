@@ -6,9 +6,9 @@ and what a change needs before it can be merged.
 ## Setup
 
 You need x86-64 Linux, glibc development headers and Rust 1.85 or newer.
-The tests use gcc as the reference compiler, GNU `ar` to build static
-archives, GNU `timeout` to bound program execution, and `sh` to simulate
-a failed write.
+The tests need zlib development files. They use gcc as the reference
+compiler, GNU `ar` to build static archives, GNU `timeout` to bound program
+execution, and `sh` to simulate a failed write.
 
 ```sh
 cargo build
@@ -49,6 +49,8 @@ A test is one C file. No registration is needed; the harness in
 with `gcc -O0 -trigraphs`, both executables are run, and their exit status and standard
 output must match. The program therefore needs defined behaviour: if gcc is
 free to do something else, the test proves nothing.
+For a program that needs a system library, put `// link: -lz` or
+`// link: -lm` on the first line. Both compilers receive the flags.
 
 ```c
 // Exit codes keep only the low 8 bits: 300 becomes 44.
@@ -128,7 +130,7 @@ without `-DSQLITE_DISABLE_LFS`.
 
 #### Git, Redis and BusyBox
 
-Steps 23 through 25 tested the main executables from three larger projects. Use
+Steps 23 through 27 tested the main executables from three larger projects. Use
 freshly unpacked [Git 2.49.0](https://www.kernel.org/pub/software/scm/git/git-2.49.0.tar.xz),
 [Redis 7.2.7](https://download.redis.io/releases/redis-7.2.7.tar.gz) and
 [BusyBox 1.37.0](https://busybox.net/downloads/busybox-1.37.0.tar.bz2).
@@ -142,21 +144,20 @@ tools/large_programs.py -j16 git-2.49.0 redis-7.2.7 busybox-1.37.0
 ```
 
 On x86-64 Linux with gcc 16.2.1, glibc 2.44 and Linux 7.1 headers,
-all three step 25 runs matched the gcc reference. Counts cover C files for the
+all three step 27 runs matched the gcc reference. Counts cover C files for the
 named target, excluding host tools, assembly and Redis's bundled libraries.
 
 | Target | Compiled by kqcc | Kept from gcc | Smoke tests |
 |---|---:|---:|---|
-| Git | 406/406 | 0 | Initialise a repository, stage a file, write and read a tree, diff and status |
+| Git | 406/406 | 0 | Initialise a repository, stage a file, write a tree, diff, status, pack and read back a tree and blob |
 | Redis server | 24/93 | 69 | Upstream SHA-1, CRC64, byte order and zipmap tests |
 | BusyBox | 4/571 | 567 | `ash` arithmetic, `test` and `sort` |
 
 [`large_programs.py`](tools/large_programs.py) builds with gcc first,
 recording the arguments for each object. It runs `kqcc -c` with the
 project's include paths and macro definitions, then replaces each object
-that compiled successfully. The upstream build tools recreate archives
-and link with `gcc -no-pie`. Since step 26 the built-in linker can read
-the archives. Git still needs zlib.
+that compiled successfully. The upstream build tools recreate archives.
+kqcc links Git. Redis and BusyBox still use `gcc -no-pie`.
 
 The script reports the first error per rejected source, grouping identical
 diagnostics. For Git the script requires every target object from kqcc.
@@ -183,6 +184,17 @@ exercise only a subset of each project.
   size (112 bytes), alignment (8 bytes) and offset of `_f` (108 bytes)
   as gcc. It also calls `sysinfo` through glibc. The Git build now keeps
   the original header and checks that `HAVE_SYSINFO` is enabled.
+
+  Step 26 added static archives. Step 27 links the Git objects with
+  `libgit.a xdiff/lib.a reftable/libreftable.a libgit.a -lz`, keeping
+  the order from the reference link. On glibc 2.34 or newer, libc
+  supplies Git's thread and clock functions. The script runs the final
+  kqcc link with an empty `PATH`.
+
+  Both builds pack the tree and blob with `git pack-objects`. After
+  `git prune-packed`, the script checks that the loose copies are gone.
+  It compares tree and pack IDs, the tree listing and the file contents
+  read from the pack.
 - **Redis** uses libc allocation, disables systemd and enables
   `REDIS_TEST`. The tests run inside `redis-server` without starting a
   network service. Defining `__linux` makes `setproctitle.c` emit its

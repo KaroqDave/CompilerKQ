@@ -94,7 +94,7 @@ struct Linker<'a> {
 
 pub fn link<'a>(
     inputs: impl Iterator<Item = (&'a str, &'a [u8])>,
-    math: bool,
+    libraries: &[&'static str],
 ) -> Result<Vec<u8>, String> {
     let mut linker = Linker::default();
     // The startup code calls main even when no object refers to it.
@@ -109,7 +109,7 @@ pub fn link<'a>(
                 .map_err(|e| format!("{file}: {e}"))?;
         }
     }
-    linker.finish(math)
+    linker.finish(libraries)
 }
 
 impl<'a> Linker<'a> {
@@ -119,7 +119,7 @@ impl<'a> Linker<'a> {
         start
     }
 
-    fn finish(mut self, math: bool) -> Result<Vec<u8>, String> {
+    fn finish(mut self, libraries: &[&'static str]) -> Result<Vec<u8>, String> {
         let main = self
             .definitions
             .get("main")
@@ -133,7 +133,7 @@ impl<'a> Linker<'a> {
                 Target::Local(a) => a,
                 Target::Named(name, kind) => {
                     if !self.definitions.contains_key(name) {
-                        imports.add(&mut self, name, math)?;
+                        imports.add(&mut self, name, libraries)?;
                     }
                     let def = &self.definitions[name];
                     if (kind != 0 && def.kind != 0 && def.kind != kind)
@@ -168,7 +168,7 @@ impl<'a> Linker<'a> {
             None
         } else {
             if !self.definitions.contains_key("__libc_start_main") {
-                imports.add(&mut self, "__libc_start_main", math)?;
+                imports.add(&mut self, "__libc_start_main", libraries)?;
             }
             let start = &self.definitions["__libc_start_main"];
             if !matches!(start.address, Address::Code(_)) || start.kind != 2 {

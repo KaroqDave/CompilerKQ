@@ -63,11 +63,11 @@ impl Imports {
         &mut self,
         linker: &mut Linker<'a>,
         name: &'a str,
-        math: bool,
+        libraries: &[&'static str],
     ) -> Result<(), String> {
         if self.libraries.is_empty() {
-            if math {
-                self.library("libm.so.6")?;
+            for &library in libraries {
+                self.library(library)?;
             }
             self.library("libc.so.6")?;
         }

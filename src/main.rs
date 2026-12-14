@@ -37,6 +37,7 @@ options:
   -c             write a relocatable ELF object without linking
   -j <jobs>      maximum concurrent compilations (default: available CPUs)
   -lm            link the system math library
+  -lz            link the system zlib compression library
   -I <dir>       search <dir> before system headers
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
@@ -61,7 +62,7 @@ enum Mode {
 struct Options {
     inputs: Vec<String>,
     jobs: usize,
-    math: bool,
+    libraries: Vec<&'static str>,
     stats: bool,
     incremental: Option<PathBuf>,
     output: Option<PathBuf>,
@@ -149,7 +150,7 @@ fn build(opts: &Options) -> Result<(), String> {
             .zip(&products)
             .map(|(name, product)| (name.as_str(), product.bytes()));
         let bytes = Metric::Link
-            .time(|| linker::link(objects, opts.math))
+            .time(|| linker::link(objects, &opts.libraries))
             .map_err(|e| format!("kqcc: error: link failed: {e}"))?;
         return write(path, &bytes);
     }
@@ -332,7 +333,7 @@ fn compile_all(opts: &Options, cache_enabled: bool) -> Result<Vec<Compiled>, Str
 fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
     let mut inputs = Vec::new();
     let mut jobs = None;
-    let mut math = false;
+    let mut libraries = Vec::new();
     let mut stats = false;
     let mut incremental = None;
     let mut output = None;
@@ -358,8 +359,15 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
                 return Err("cannot combine '-c' and '-E'".into());
             }
             mode = next;
-        } else if arg == "-lm" {
-            math = true;
+        } else if arg.starts_with("-l") {
+            let library = match arg.as_str() {
+                "-lm" => "libm.so.6",
+                "-lz" => "libz.so.1",
+                _ => return Err(format!("unknown option '{arg}'")),
+            };
+            if !libraries.contains(&library) {
+                libraries.push(library);
+            }
         } else if arg == "--incremental" {
             let dir = args
                 .next()
@@ -405,8 +413,8 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
         return Err("no input file".into());
     }
     if mode != Mode::Executable {
-        if math || inputs.iter().any(|s| link_input(s)) {
-            return Err("object files, archives and '-lm' require linking".into());
+        if !libraries.is_empty() || inputs.iter().any(|s| link_input(s)) {
+            return Err("object files, archives, '-lm' and '-lz' require linking".into());
         }
         if inputs.len() > 1 && output.is_some() {
             return Err("cannot use '-o' with multiple inputs and '-c' or '-E'".into());
@@ -436,7 +444,7 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
     Ok(Some(Options {
         inputs,
         jobs,
-        math,
+        libraries,
         stats,
         incremental,
         output,

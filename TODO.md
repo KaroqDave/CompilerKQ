@@ -83,7 +83,7 @@ Keep gcc as the reference and report any objects it still supplies.
 - [x] **26. Static archives.** Read ordinary `.a` files in the built-in
       linker. Extract members on demand, honour command-line order and
       test repeated archives and malformed inputs.
-- [ ] **27. Link Git with kqcc.** Support the system zlib with `-lz`.
+- [x] **27. Link Git with kqcc.** Support the system zlib with `-lz`.
       Link Git's objects and archives with kqcc and compare repository
       operations with gcc, including packing and reading back objects.
 - [ ] **28. Refresh the speed measurements.** Repeat the [five serial
@@ -128,16 +128,13 @@ Not planned: optimisation, other operating systems or processors, and C++.
 This is a copy of the [roadmap in the README](README.md#roadmap). Tick a step
 in both places when it is finished.
 
-## Next up — step 27
+## Next up — step 28
 
-The [step 25 Git build](CONTRIBUTING.md#git-redis-and-busybox) uses
-kqcc for all 406 target C files. Step 26 added static archive support
-to the built-in linker.
+The [step 18 measurements](README.md#compilation-benchmarks) put kqcc
+ahead of tcc on two of five inputs. The goal is three.
 
-- [ ] Support the system zlib with `-lz` and link Git's objects and
-      archives with kqcc.
-- [ ] Compare repository operations with gcc, including packing and
-      reading back objects.
+- [ ] Repeat the five serial benchmarks against gcc, clang and tcc.
+- [ ] Profile the closest remaining loss and publish the breakdown.
 
 ## Review findings
 

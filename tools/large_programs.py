@@ -28,7 +28,7 @@ REQUIRED = {
 
 # Record argv beside each object so parallel jobs never share a log. The
 # projects use gcc for probes, host tools, dependency generation and linking
-# too. Only replay single-source C compilations with an explicit output.
+# too. Save Git's link order, including repeated archives.
 RECORD = r"""#!/bin/sh
 case " $* " in
     *" -c "*)
@@ -41,6 +41,7 @@ case " $* " in
             fi
             prev=$arg
         done ;;
+    *" -o git "*) printf '%s\0' "$@" > git.argv || exit 1 ;;
 esac
 exec gcc "$@"
 """
@@ -102,13 +103,35 @@ def compile_objects(root, jobs, kqcc, inputs):
     return built
 
 
+def link_git(root, args, kqcc, built):
+    argv = (root / "git.argv").read_bytes().decode().rstrip("\0").split("\0")
+    # On glibc 2.34 and later libc supplies Git's thread and clock functions.
+    inputs = [a for a in argv if a.endswith((".o", ".a")) or
+              (a.startswith("-l") and a not in ("-lpthread", "-lrt"))]
+    archives = [a for a in inputs if a.endswith(".a")]
+    expected = ["libgit.a", "xdiff/lib.a", "reftable/libreftable.a", "libgit.a"]
+    if archives != expected or "-lz" not in inputs:
+        raise SystemExit(f"unexpected Git link command: {argv}")
+    for path in inputs:
+        if path.endswith(".o") and Path(path) not in built:
+            raise SystemExit(f"unexpected Git object: {path}")
+    # Force fresh archives even on filesystems with coarse timestamps.
+    targets = list(dict.fromkeys(archives))
+    for archive in targets:
+        (root / archive).unlink()
+    make(root, *args, *targets)
+    subprocess.run([kqcc, *inputs, "-o", "git"], cwd=root, env={"PATH": ""},
+                   check=True, timeout=60)
+    print(f"  kqcc linked Git with {' '.join(a for a in inputs if not a.endswith('.o'))}")
+
+
 def smoke(exe):
     with tempfile.TemporaryDirectory() as work:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env.update(HOME=work, XDG_CONFIG_HOME=work, LC_ALL="C", GIT_CONFIG_NOSYSTEM="1")
 
-        def run(*args):
-            return subprocess.check_output([exe, *args], cwd=work, env=env, timeout=30)
+        def run(*args, input=None):
+            return subprocess.check_output([exe, *args], input=input, cwd=work, env=env, timeout=30)
 
         if exe.name == "git":
             run("init", "-q", "--template=", "-b", "main")
@@ -117,8 +140,18 @@ def smoke(exe):
             run("add", "data")
             tree = run("write-tree").decode().strip()
             path.write_bytes(b"one\nthree\n")
-            return [run("show", tree + ":data"), run("diff", "--", "data"),
-                    run("status", "--short")]
+            results = [run("show", tree + ":data"), run("diff", "--", "data"),
+                       run("status", "--short")]
+            blob = run("rev-parse", tree + ":data").decode().strip()
+            pack = run("pack-objects", ".git/objects/pack/pack", input=f"{tree}\n{blob}\n".encode())
+            run("prune-packed")
+            for oid in (tree, blob):
+                if (Path(work) / ".git/objects" / oid[:2] / oid[2:]).exists():
+                    raise SystemExit(f"Git still has a loose copy of {oid}")
+            packed = run("show", tree + ":data")
+            if packed != results[0]:
+                raise SystemExit("packed blob differs from loose blob")
+            return [*results, tree, pack, run("ls-tree", tree), packed]
         if exe.name == "redis-server":
             return [run("test", name) for name in ("sha1test", "crc64", "endianconv", "zipmap")]
         (Path(work) / "input").write_bytes(b"c\na\nb\n")
@@ -173,7 +206,10 @@ def check(name, src, jobs, kqcc):
         if missing:
             raise SystemExit(f"missing kqcc objects: {', '.join(sorted(missing))}")
         exe.unlink()
-        make(root, *args)
+        if name == "git":
+            link_git(root, args[:-1], kqcc, built)
+        else:
+            make(root, *args)
         for obj in built:
             if (root / obj).with_suffix(".o.argv").exists():
                 raise SystemExit(f"gcc recompiled {obj} during linking")
