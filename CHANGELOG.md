@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Refresh the five serial compilation benchmarks after linking Git with
+  kqcc. Profile preprocessing on stdio, the closest loss to tcc.
+
 - Speed up machine code generation for integer expressions, loads, stores
   and branches. Reuse space for pending jumps across functions.
 

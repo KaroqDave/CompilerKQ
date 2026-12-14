@@ -841,6 +841,80 @@ less time. The other build times changed by less than 1%. All five
 builds produced byte-for-byte identical objects across the two versions.
 The generated program, Lua and SQLite also passed the gcc comparisons.
 
+#### Step 28 benchmarks
+
+The [eight-round serial run](#compilation-benchmarks) used the release
+build of `be67b79` on logical CPU 4 of the [README machine](README.md#compilation-benchmarks).
+Each cell gives the median and range in milliseconds. All five programs
+passed the output checks, including reading Lua bytecode and SQLite
+databases across all four builds.
+
+| Input | kqcc | gcc -O0 | clang -O0 | tcc |
+|---|---:|---:|---:|---:|
+| Return 42 | 0.369 (0.363–0.391) | 4.795 (4.785–4.992) | 6.053 (6.008–6.436) | 0.472 (0.453–0.480) |
+| stdio | 1.509 (1.496–1.524) | 6.102 (6.073–6.121) | 7.120 (7.089–7.149) | 0.916 (0.903–0.929) |
+| Generated 3,000 | 101.529 (101.105–102.167) | 5989.130 (5985.035–6014.679) | 1297.109 (1291.377–1304.730) | 105.012 (104.499–105.730) |
+| Lua | 181.118 (180.980–181.265) | 765.263 (764.308–768.101) | 455.335 (453.664–456.784) | 72.045 (71.995–72.115) |
+| SQLite | 109.398 (108.856–109.729) | 1877.251 (1872.846–1883.323) | 495.203 (493.283–497.204) | 52.005 (51.705–52.341) |
+
+#### Step 28 profiles
+
+The closest loss to tcc was on [stdio](tests/run/stdio.c). To match
+tcc, kqcc would need to cut its median time by 39.3% on stdio, 52.5%
+on SQLite or 60.2% on Lua. Preprocessing dominated all three builds.
+
+| Input | Preprocessing (ms) | Scanning and tokenisation within preprocessing (ms) | Parsing (ms) | Machine code (ms) |
+|---|---:|---:|---:|---:|
+| Return 42 | <0.001 | — | 0.008 | <0.001 |
+| stdio | 1.168 | 0.387 | 0.075 | 0.002 |
+| Generated 3,000 | 2.798 | — | 80.948 | 14.361 |
+| Lua | 157.827 | 48.267 | 22.697 | 1.387 |
+| SQLite | 72.701 | 29.968 | 37.899 | 5.169 |
+
+These are separate [`--stats -c` runs](#profiling-kqcc) on CPU 4 with
+the same inputs and flags. Sum each stage across the files in a build,
+discard one warm-up and take the median of seven builds. Parsing includes
+on-demand lexing for files that bypass the preprocessor. The timers add
+overhead, so use the uninstrumented run above for compiler comparisons.
+
+The 300-byte stdio source led kqcc to read 32 headers totalling 159,695
+bytes. It scanned 8,125 tokens and expanded 469 macros. Line scanning
+and tokenisation took a third of preprocessing time, the largest
+individually timed part.
+
+| Work within stdio preprocessing | Median (ms) |
+|---|---:|
+| Line scanning and tokenisation | 0.387 |
+| Header reads | 0.099 |
+| System declaration checks | 0.099 |
+| Header lookup | 0.088 |
+| Macro expansion | 0.051 |
+| Other work, including directives and preparing parser input | 0.438 |
+
+The last row is the median time left after subtracting the five timers
+from preprocessing in each run. Medians need not add up to the total.
+
+Without `--stats`, the two functions with the most user-space cycle
+samples were [`tokenize_into` and `Lines::read`](src/preprocess/tokens.rs)
+at 13.7% and 8.1% of the whole compile. `Preprocessor::fill` accounted
+for 6.3% and `core::str::converts::from_utf8` for 6.2%. Step 29 starts
+with scanning and tokenisation. The 0.593 ms gap exceeds even the
+instrumented time for that work alone.
+
+For enough samples on this short input, record 500 separate compilations
+at a time. Repeat five times and take the median share for each symbol.
+The report filters out the shell and counts samples in each function
+without its callees.
+
+```sh
+taskset -c 4 perf record -o target/stdio.perf -e cycles:u -c 100003 -- sh -ec '
+    for i in $(seq 500); do
+        target/release/kqcc -c tests/run/stdio.c -o target/stdio.o
+    done'
+perf report -i target/stdio.perf --stdio --no-children --comms=kqcc \
+    --percentage relative --sort dso,symbol
+```
+
 ## Code style
 
 - `cargo fmt` decides the formatting.

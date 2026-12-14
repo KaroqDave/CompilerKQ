@@ -483,9 +483,10 @@ Keep gcc as the reference and report any objects it still supplies.
 - [x] **27. Link Git with kqcc.** Support the system zlib with `-lz`.
       Link Git's objects and archives with kqcc and compare repository
       operations with gcc, including packing and reading back objects.
-- [ ] **28. Refresh the speed measurements.** Repeat the [five serial
+- [x] **28. Refresh the speed measurements.** Repeat the [five serial
       benchmarks](#compilation-benchmarks) against gcc, clang and tcc.
-      Profile the closest remaining loss and publish the breakdown.
+      Profile the closest remaining loss and publish the
+      [breakdown](CONTRIBUTING.md#step-28-profiles).
 - [ ] **29. Faster clean builds.** Reduce the largest measured cost from
       step 28. Compare all five medians before and after the change,
       verify the programs and report progress towards three wins over tcc.
