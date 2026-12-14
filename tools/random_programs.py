@@ -77,7 +77,7 @@ typedef unsigned long long Word;
 union Choice {{ Word wide; double real; }};
 struct __attribute__((aligned(64))) Pending {{ Word n; }};
 static struct Pending pending[2];
-struct PackedEntry {{ unsigned char tag; Word value; }} __attribute__((packed));
+struct PackedEntry {{ unsigned char tag; Word value __attribute__((packed)); }};
 struct Parts {{ unsigned low : {bits}; signed long high : 7; Word part : {wide}; }};
 enum Mode {{ OFF, ON }};
 enum Flags {{ TOP = {flag}, NEXT }};

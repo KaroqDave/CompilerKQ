@@ -98,3 +98,19 @@ unreachable calls inside a larger logical expression.
 | `util-linux/volume_id/cramfs.c` | `55:19 call to undeclared function '__bswap_32'` |
 | `util-linux/volume_id/hfs.c` | `199:22 call to undeclared function '__bswap_32'` |
 | `util-linux/volume_id/sysv.c` | `105:64 call to undeclared function '__bswap_32'` |
+
+## Step 39 (508/571)
+
+`archival/bzip2.c`, `archival/libarchive/decompress_gunzip.c`, `archival/unzip.c`,
+`networking/dnsd.c`, `networking/traceroute.c`, `runit/runsvdir.c`, `runit/svlogd.c`.
+
+Valid and truncated ZIP files matched gcc. GDB entered `unzip_main`
+and `inflate_unzip` in the two new archive objects.
+
+| Source | First error |
+|---|---|
+| `libbb/pw_encrypt.c` | `libbb/pw_encrypt_sha.c:95:12 incompatible types in conversion` |
+| `networking/tls_sp_c32.c` | `86:26 call to undeclared function '__bswap_64'` |
+| `networking/wget.c` | `696:8 expected an expression, found 'if'` |
+| `runit/runsv.c` | `252:21 call to undeclared function '__bswap_64'` |
+| `runit/sv.c` | `319:14 call to undeclared function '__bswap_64'` |

@@ -484,6 +484,7 @@ impl<'a> Parser<'a, '_> {
         let mut names = HashSet::new();
         let mut fields: Vec<Field<'a>> = Vec::new();
         let mut bit_field = None;
+        let mut aligned_field = None;
         let mut end = 0u64;
         let mut integer_bytes = 0;
         let mut align = 1;
@@ -506,6 +507,15 @@ impl<'a> Parser<'a, '_> {
                     ));
                 }
                 let layout = self.types[field_ty];
+                let (field_packed, field_align) = self.record_attribute(ast)?;
+                if field_align > 1 {
+                    aligned_field = Some(start);
+                }
+                let member_align = if field_packed {
+                    1
+                } else {
+                    layout.align.max(field_align)
+                };
                 let size = if let Kind::Array(_, count @ (None | Some(0))) = layout.kind {
                     if union
                         || fields.is_empty()
@@ -532,6 +542,12 @@ impl<'a> Parser<'a, '_> {
                 let mut bits = None;
                 let offset;
                 if self.eat(Colon)? {
+                    if field_packed || field_align > 1 {
+                        return Err(Error::at(
+                            start,
+                            "layout attributes on bit-fields are not supported",
+                        ));
+                    }
                     bit_field.get_or_insert(start);
                     let value = self.assignment(ast)?;
                     let n = constants::integer(ast, value.id)
@@ -569,7 +585,7 @@ impl<'a> Parser<'a, '_> {
                     if member.is_none() && !anonymous {
                         return Err(self.unexpected("a variable name"));
                     }
-                    at = at.next_multiple_of(u64::from(layout.align) * 8);
+                    at = at.next_multiple_of(u64::from(member_align) * 8);
                     offset = at / 8;
                     if offset < 16 {
                         integer_bytes |= self.types.integer_bytes(field_ty) << offset;
@@ -578,7 +594,7 @@ impl<'a> Parser<'a, '_> {
                 }
                 end = end.max(at);
                 if anonymous || member.is_some() {
-                    align = align.max(layout.align);
+                    align = align.max(member_align);
                     let name = member.map_or("", |t| self.text(t));
                     let pos = member.map_or(start, |m| m.start);
                     if anonymous {
@@ -619,6 +635,12 @@ impl<'a> Parser<'a, '_> {
             return Err(Error::at(pos, "struct is too large"));
         }
         if tail_packed || packed {
+            if let Some(start) = aligned_field {
+                return Err(Error::at(
+                    start,
+                    "aligned fields in packed records are not supported",
+                ));
+            }
             if let Some(start) = bit_field {
                 return Err(Error::at(
                     start,

@@ -123,6 +123,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Support packed and aligned members and alignment on scalar and record
+  objects. Compare BusyBox unzip on compressed and truncated input.
+
 - Evaluate array alignment expressions and carry alignment from declarations
   to definitions, including arrays with inferred bounds.
 

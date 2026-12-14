@@ -142,6 +142,8 @@ syscall
   fixed-size records by value, including records with floating-point
   fields. Variadic functions can read them with `va_arg`. Pass records
   containing flexible array members by pointer.
+  Members can specify `packed` or `aligned` individually. Scalar and record
+  objects also accept `aligned` through 16 bytes.
   A record definition without bit-fields can use `__attribute__((packed))`
   before its tag or after its closing brace. Packed records have byte
   alignment and no padding between struct members. This gives glibc's
@@ -219,7 +221,7 @@ syscall
   kqcc compiles all 93 Redis server files. The bundled libraries and
   final link still use gcc. Threaded I/O, commands and four database
   reloads matched gcc over a private Unix socket.
-  kqcc compiles 501 of 571 BusyBox files,
+  kqcc compiles 508 of 571 BusyBox files,
   including the `test`, `sort` and `od` implementations. BusyBox exit status,
   output and diagnostics matched gcc on successful and failing commands.
   [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
@@ -454,7 +456,7 @@ headers, macro expansion and native multi-file builds separately.
 ## Roadmap
 
 Next up is [compiling all of Redis and BusyBox](#compiling-all-of-redis-and-busybox),
-starting with step 39.
+starting with step 40.
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
 - [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
@@ -614,7 +616,7 @@ runs. A file can expose another error once its first one is fixed.
       in alignment attributes, including on arrays whose initialisers
       determine their length. Match declarations such as `MAC_BCAST_ADDR`
       in `udhcp` to their definitions. Check addresses across object files.
-- [ ] **39. Packed and aligned fields.** Handle attributes on individual
+- [x] **39. Packed and aligned fields.** Handle attributes on individual
       members and the other aligned objects in BusyBox. Compare offsets,
       sizes and unaligned reads and writes with gcc. Test `unzip` on
       valid and truncated archives.

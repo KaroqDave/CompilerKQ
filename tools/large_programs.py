@@ -17,6 +17,7 @@ import socket
 import subprocess
 import tempfile
 import time
+import zipfile
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -34,23 +35,21 @@ REQUIRED = {
 }
 
 BUSYBOX_REMAINING = set("""
-archival/bzip2.o archival/libarchive/data_extract_to_command.o
-archival/libarchive/decompress_gunzip.o archival/libarchive/open_transformer.o archival/tar.o
-archival/unzip.o coreutils/dd.o coreutils/md5_sha1_sum.o coreutils/timeout.o
+archival/libarchive/data_extract_to_command.o archival/libarchive/open_transformer.o
+archival/tar.o coreutils/dd.o coreutils/md5_sha1_sum.o coreutils/timeout.o
 debianutils/start_stop_daemon.o editors/vi.o findutils/find.o init/bootchartd.o libbb/appletlib.o
 libbb/duration.o libbb/getopt32.o libbb/hash_md5_sha.o libbb/loop.o libbb/pw_encrypt.o
 libbb/unicode.o libbb/xconnect.o libbb/xfuncs_printf.o libpwdgrp/uidgid_get.o loginutils/login.o
 loginutils/vlock.o mailutils/mail.o miscutils/conspy.o miscutils/crontab.o miscutils/fbsplash.o
-miscutils/hdparm.o miscutils/seedrng.o miscutils/time.o miscutils/ubi_tools.o networking/dnsd.o
-networking/ftpd.o networking/httpd.o networking/ifplugd.o networking/ifupdown.o networking/inetd.o
+miscutils/hdparm.o miscutils/seedrng.o miscutils/time.o miscutils/ubi_tools.o networking/ftpd.o
+networking/httpd.o networking/ifplugd.o networking/ifupdown.o networking/inetd.o
 networking/libiproute/iplink.o networking/libiproute/ipneigh.o networking/libiproute/iproute.o
 networking/libiproute/iprule.o networking/nbd-client.o networking/nc.o networking/nslookup.o
 networking/tls.o networking/tls_aes.o networking/tls_aesgcm.o networking/tls_sp_c32.o
-networking/traceroute.o networking/udhcp/dhcpd.o networking/udhcp/dumpleases.o networking/wget.o
-procps/top.o runit/runsv.o runit/runsvdir.o runit/sv.o runit/svlogd.o shell/ash.o shell/hush.o
-shell/math.o sysklogd/syslogd_and_logger.o util-linux/acpid.o util-linux/hwclock.o
-util-linux/readprofile.o util-linux/script.o util-linux/volume_id/cramfs.o
-util-linux/volume_id/hfs.o util-linux/volume_id/sysv.o
+networking/udhcp/dhcpd.o networking/udhcp/dumpleases.o networking/wget.o procps/top.o
+runit/runsv.o runit/sv.o shell/ash.o shell/hush.o shell/math.o sysklogd/syslogd_and_logger.o
+util-linux/acpid.o util-linux/hwclock.o util-linux/readprofile.o util-linux/script.o
+util-linux/volume_id/cramfs.o util-linux/volume_id/hfs.o util-linux/volume_id/sysv.o
 """.split())
 
 BUSYBOX_CASES = [
@@ -63,6 +62,8 @@ BUSYBOX_CASES = [
     (0, ["sort", "-k2,2n", "keys"]),
     (1, ["sort", "-c", "input"]),
     (2, ["sort", "missing"]),
+    (0, ["unzip", "-p", "valid.zip"]),
+    (1, ["unzip", "-p", "truncated.zip"]),
     (0, ["od", "-t", "fL", "extended"]),
 ]
 
@@ -345,6 +346,10 @@ def smoke(exe):
         # Little-endian x87 values 1 + 2^-60 and 2^12000, each padded to 16 bytes.
         (Path(work) / "extended").write_bytes(bytes.fromhex(
             "0800000000000080 ff3f 000000000000 0000000000000080 df6e 000000000000"))
+        archive = Path(work) / "valid.zip"
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as out:
+            out.writestr("payload", bytes(range(256)) * 16)
+        (Path(work) / "truncated.zip").write_bytes(archive.read_bytes()[:32])
         results = []
         for status, args in BUSYBOX_CASES:
             result = subprocess.run([exe, *args], cwd=work, env=env, capture_output=True,
@@ -353,7 +358,7 @@ def smoke(exe):
                 raise SystemExit(f"busybox {args}: expected exit {status}, got {result}")
             if status == 0 and args[0] != "test" and not result.stdout:
                 raise SystemExit(f"busybox {args}: missing output")
-            if (status == 2 or (status and args[0] == "sort")) and not result.stderr:
+            if (status == 2 or (status and args[0] in ("sort", "unzip"))) and not result.stderr:
                 raise SystemExit(f"busybox {args}: missing diagnostic")
             results.append((args, result.returncode, result.stdout, result.stderr))
         return results
