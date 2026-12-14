@@ -169,3 +169,16 @@ not a missing Linux record.
 | Source | First error |
 |---|---|
 | `libbb/hash_md5_sha.c` | `1316:28 use of undeclared variable 'sha1_process_block64_shaNI'` |
+
+## Step 43 (560/571)
+
+`libbb/getopt32.c`, `libbb/xconnect.c`, `libpwdgrp/uidgid_get.c`,
+`networking/inetd.c`, `shell/hush.c`, `shell/math.c`.
+
+Shell arithmetic, assignment and division by zero matched gcc. GDB
+entered `arith` in `shell/math.o` and both option parsers in
+`libbb/getopt32.o`. The shell itself still needs GNU comma pasting.
+
+| Source | First error |
+|---|---|
+| `networking/httpd.c` | `1177:3 'return' with a value in a void function` |

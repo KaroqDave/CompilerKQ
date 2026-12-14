@@ -58,6 +58,7 @@ pub struct Codegen {
     va_start: Option<abi::VaStart>,
     /// Number of 8-byte values pushed on the stack and not yet popped.
     pushed: usize,
+    alloca_floor: Option<Slot>,
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +91,7 @@ impl Codegen {
             },
             va_start: None,
             pushed: 0,
+            alloca_floor: None,
         }
     }
 
@@ -116,6 +118,11 @@ impl Codegen {
 
     fn generate(&mut self, func: &Function, ast: &Ast) {
         self.prologue(func);
+        self.alloca_floor = ast.has_alloca.then(|| -(func.frame_size as Slot) - 8);
+        if let Some(slot) = self.alloca_floor {
+            self.asm.sub_rsp(16);
+            self.asm.store(Mem::Slot(slot), Width::Pointer, Reg::Rsp);
+        }
 
         // Reserve the parser's labels before allocating internal ones.
         self.labels.resize(ast.label_count as usize, None);
@@ -257,7 +264,18 @@ impl Codegen {
                 self.asm.allocate_array();
                 self.asm.store(Mem::Slot(address), Width::Pointer, Reg::Rsp);
             }
-            Stmt::Restore(slot) => self.asm.load(Reg::Rsp, Mem::Slot(slot), Width::Pointer),
+            Stmt::Restore(slot) => {
+                if let Some(floor) = self.alloca_floor {
+                    // A later alloca pins the VLA storage above it until
+                    // return. Never restore past that allocation.
+                    self.asm.load(Reg::Rax, Mem::Slot(slot), Width::Pointer);
+                    self.asm.load(Reg::Rcx, Mem::Slot(floor), Width::Pointer);
+                    self.asm.min_pointer();
+                    self.asm.mov64(Reg::Rsp, Reg::Rax);
+                } else {
+                    self.asm.load(Reg::Rsp, Mem::Slot(slot), Width::Pointer);
+                }
+            }
             Stmt::Zero(slot, size) => {
                 self.asm.address(Reg::Rdi, Mem::Slot(slot));
                 self.asm.mov_imm(Reg::Rcx, size as i32);
@@ -397,6 +415,24 @@ impl Codegen {
             | Expr::Local(..)
             | Expr::Global(..) => self.load_simple(ast, Reg::Rax, id),
             Expr::Extended(n) => self.asm.extended_literal(n),
+            Expr::Alloca(size) => {
+                self.expr(ast, size);
+                // Pending operands and arguments must stay at the top
+                // of the stack. Copy forward since the ranges can overlap.
+                self.asm.mov64(Reg::Rsi, Reg::Rsp);
+                self.asm.allocate_array();
+                self.asm.mov64(Reg::Rdi, Reg::Rsp);
+                if self.pushed != 0 {
+                    self.asm.mov_imm(Reg::Rcx, (self.pushed * 8) as i32);
+                    self.asm.rep_movsb();
+                }
+                self.asm.mov64(Reg::Rax, Reg::Rdi);
+                self.asm.store(
+                    Mem::Slot(self.alloca_floor.unwrap()),
+                    Width::Pointer,
+                    Reg::Rax,
+                );
+            }
             Expr::Sequence(stmts, value) => {
                 for &stmt in ast.stmt_list(stmts) {
                     self.stmt(ast, stmt);
@@ -1248,11 +1284,18 @@ impl Asm {
         self.code.extend([0x71, 2, 0x0F, 0x0B]); // jno past ud2
     }
 
+    fn min_pointer(&mut self) {
+        self.cmp(Reg::Rax, Reg::Rcx, true);
+        self.code.extend([0x48, 0x0f, 0x47, 0xc1]); // cmova rax, rcx
+    }
+
     fn allocate_array(&mut self) {
         // Round the allocation up, keeping sizeof and pointer strides exact.
         self.add_imm(Reg::Rax, 15, true);
+        self.code.extend([0x73, 2, 0x0f, 0x0b]); // jnc past ud2 unless rounding overflowed
         self.code.extend([0x48, 0x83, 0xE0, 0xF0]); // and rax, -16
         self.sub64(Reg::Rsp, Reg::Rax);
+        self.code.extend([0x73, 2, 0x0f, 0x0b]); // jnc past ud2 on a valid stack address
     }
 
     fn sub_rsp(&mut self, bytes: u32) {

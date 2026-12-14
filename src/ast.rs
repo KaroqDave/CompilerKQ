@@ -245,6 +245,7 @@ pub enum Expr {
     Global(DataRef, Width),
     Deref(ExprId, Width),
     Address(ExprId),
+    Alloca(ExprId),
     Cast(ExprId, Width, Width),
     Unary(UnaryOp, ExprId, Width),
     /// The width is the common operand type, not the result of a comparison.
@@ -384,6 +385,7 @@ pub struct Ast {
     stmt_lists: Vec<StmtId>,
     pub cases: Vec<Case>,
     pub label_count: u32,
+    pub has_alloca: bool,
 }
 
 impl Ast {
@@ -409,6 +411,7 @@ impl Ast {
             stmt_lists,
             cases,
             label_count,
+            has_alloca: _, // Alloca nodes already participate in the key.
         } = self;
         exprs.len().hash(key);
         for &expr in exprs {
@@ -438,6 +441,7 @@ impl Ast {
         self.stmt_lists.clear();
         self.cases.clear();
         self.label_count = 0;
+        self.has_alloca = false;
     }
 
     pub fn new_label(&mut self) -> u32 {

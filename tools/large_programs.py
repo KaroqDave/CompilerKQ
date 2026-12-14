@@ -35,10 +35,9 @@ REQUIRED = {
 }
 
 BUSYBOX_REMAINING = set("""
-coreutils/md5_sha1_sum.o libbb/getopt32.o libbb/hash_md5_sha.o libbb/pw_encrypt.o libbb/unicode.o
-libbb/xconnect.o libpwdgrp/uidgid_get.o miscutils/hdparm.o networking/httpd.o networking/inetd.o
-networking/libiproute/iplink.o networking/wget.o procps/top.o shell/ash.o shell/hush.o
-shell/math.o util-linux/hwclock.o
+coreutils/md5_sha1_sum.o libbb/hash_md5_sha.o libbb/pw_encrypt.o libbb/unicode.o
+miscutils/hdparm.o networking/httpd.o networking/libiproute/iplink.o networking/wget.o
+procps/top.o shell/ash.o util-linux/hwclock.o
 """.split())
 
 BUSYBOX_CASES = [
@@ -47,6 +46,8 @@ BUSYBOX_CASES = [
     (0, ["test", "-f", "input"]),
     (2, ["test", "bad", "-gt", "3"]),
     (0, ["ash", "-c", 'x=40; test "$x" -gt 0 && echo $((x+2))']),
+    (0, ["ash", "-c", 'x=7; echo $(( (x += 3) * 4 + 2 )) $x']),
+    (2, ["ash", "-c", 'echo $((1/0))']),
     (0, ["sort", "input"]),
     (0, ["sort", "-k2,2n", "keys"]),
     (1, ["sort", "-c", "input"]),

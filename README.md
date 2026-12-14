@@ -129,6 +129,8 @@ syscall
   and cannot have initialisers. Each declaration evaluates its bounds
   once. Indexing, pointer arithmetic and `sizeof` use the saved sizes.
   Function parameters can use bounds from earlier parameters.
+  `alloca` and `__builtin_alloca` reserve 16-byte aligned storage until
+  return. This also keeps any earlier VLA storage above it on the stack.
   An array declaration can end in `__attribute__((aligned(N)))` with
   `N` equal to 1, 2, 4, 8 or 16. Raising the storage alignment above
   the usual value also works on external and tentative declarations.
@@ -226,7 +228,7 @@ syscall
   kqcc compiles all 93 Redis server files. The bundled libraries and
   final link still use gcc. Threaded I/O, commands and four database
   reloads matched gcc over a private Unix socket.
-  kqcc compiles 554 of 571 BusyBox files,
+  kqcc compiles 560 of 571 BusyBox files,
   including the `test`, `sort` and `od` implementations. BusyBox exit status,
   output and diagnostics matched gcc on successful and failing commands.
   [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
@@ -268,9 +270,6 @@ Other differences from C11:
   asking gcc for its include directory. Linking uses no external tools.
 - Dynamic executables use `/lib64/ld-linux-x86-64.so.2` and the installed
   glibc libraries. Self-contained programs need neither headers nor libc.
-- Byte swaps through `<byteswap.h>` and the 16-, 32- and 64-bit GNU
-  builtins. System headers can supply `__signed__` types, prototypes
-  without `extern` and initialized arrays such as `prioritynames`.
 - `-lz` uses the installed `libz.so.1`. The tests need zlib development
   files, gcc, GNU `ar`, GNU `timeout` and `sh`.
 
@@ -464,7 +463,7 @@ headers, macro expansion and native multi-file builds separately.
 ## Roadmap
 
 Next up is [compiling all of Redis and BusyBox](#compiling-all-of-redis-and-busybox),
-starting with step 43.
+starting with step 44.
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
 - [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
@@ -640,7 +639,7 @@ runs. A file can expose another error once its first one is fixed.
       64-bit byte swaps and resolve remaining incomplete Linux types
       and missing declarations such as `prioritynames`. Compare
       `dd conv=swab` and checksums on binary input with gcc.
-- [ ] **43. Function-lifetime stack allocation.** Implement `alloca` for
+- [x] **43. Function-lifetime stack allocation.** Implement `alloca` for
       `shell/math.c` and the other callers. Check that allocations survive
       block exits alongside variable-length arrays and that calls stay
       aligned. Compare `ash` arithmetic and error handling with gcc.

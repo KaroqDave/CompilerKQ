@@ -901,6 +901,25 @@ impl Parser<'_, '_> {
                     }
                 }
                 let is_call = self.tok.kind == TokenKind::LParen;
+                if is_call
+                    && (name == "__builtin_alloca"
+                        || name == "alloca"
+                            && !self.func_ids.contains_key(name)
+                            && !self.locals.iter().any(|local| local.name == name)
+                            && !self.globals.contains_key(name))
+                {
+                    if self.function_name.is_none() {
+                        return Err(Error::at(tok.start, "alloca outside a function"));
+                    }
+                    self.bump()?;
+                    let pos = self.tok.start;
+                    let arg = self.assignment(ast)?;
+                    self.expect(TokenKind::RParen, "')'")?;
+                    let size = self.convert(ast, Ty::ULONG, arg, pos)?;
+                    ast.has_alloca = true;
+                    let ty = self.types.pointer(Ty::VOID);
+                    return self.node(ast, Expr::Alloca(size.id), ty, size.height + 1);
+                }
                 if is_call && name.starts_with("__b") {
                     let swap = match name {
                         "__builtin_bswap16" | "__bswap_16" => Some(Ty::USHORT),

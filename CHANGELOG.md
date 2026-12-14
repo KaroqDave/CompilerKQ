@@ -123,6 +123,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Allocate function-lifetime stack space with alloca, including during
+  argument evaluation and inside blocks containing variable-length arrays.
+
 - Implement 16-, 32- and 64-bit byte swaps and import Linux signed
   types, system prototypes without extern and initialized syslog tables.
 
