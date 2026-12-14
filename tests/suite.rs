@@ -1467,6 +1467,185 @@ int main(int argc, char **argv) {
     assert!(output.find("int table").unwrap() < output.find("int main").unwrap());
 }
 
+fn archive(dir: &Path, flags: &str, name: &str, members: &[&str]) {
+    // Start fresh even when a previous run left members behind.
+    fs::write(dir.join(name), b"!<arch>\n").unwrap();
+    let out = run(Command::new("ar")
+        .current_dir(dir)
+        .args([flags, name])
+        .args(members));
+    assert!(out.status.success(), "ar {name}: {}", text(&out.stderr));
+}
+
+#[test]
+fn archives_follow_link_order_and_extract_only_needed_members() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("archives");
+    fs::create_dir_all(&dir).unwrap();
+    for (compiler, file, source) in [
+        (KQCC, "main.c", include_str!("run/archive_main.c")),
+        ("gcc", "long_member_name.c", "int tail(void) { return 39; }"),
+        (
+            KQCC,
+            "bridge.c",
+            "int tail(void); int bridge(void) { return tail() + 1; }",
+        ),
+        (
+            "gcc",
+            "value.c",
+            "int bridge(void); int value(void) { return bridge(); }",
+        ),
+        (KQCC, "base.c", "int base = 2;"),
+        (KQCC, "other.c", "int value(void) { return 10; }"),
+        ("gcc", "unused.c", "_Thread_local int unused;"),
+    ] {
+        fs::write(dir.join(file), source).unwrap();
+        let out = run(Command::new(compiler)
+            .current_dir(&dir)
+            .args(["-DSEPARATE", "-c", file]));
+        assert!(out.status.success(), "{file}: {}", text(&out.stderr));
+    }
+    // value -> bridge -> tail runs backwards through the member list.
+    let all = [
+        "long_member_name.o",
+        "bridge.o",
+        "value.o",
+        "base.o",
+        "other.o",
+        "unused.o",
+    ];
+    archive(&dir, "rcs", "all.a", &all);
+    archive(&dir, "rcS", "unindexed.a", &all);
+    archive(
+        &dir,
+        "rcs",
+        "first.a",
+        &["long_member_name.o", "value.o", "base.o"],
+    );
+    archive(&dir, "rcs", "second.a", &["bridge.o"]);
+    archive(&dir, "rcs", "entry.a", &["main.o", "other.o", "base.o"]);
+    archive(&dir, "rcs", "empty.a", &[]);
+
+    for (args, expected) in [
+        (&["main.o", "all.a"][..], Ok(42)),
+        (&["other.o", "main.o", "all.a"], Ok(12)),
+        (&["entry.a"], Ok(12)),
+        (&["all.a", "main.o"], Err("undefined reference")),
+        (
+            &["main.o", "first.a", "second.a"],
+            Err("undefined reference to 'tail'"),
+        ),
+        (&["main.o", "first.a", "second.a", "first.a"], Ok(42)),
+        (
+            &["main.o", "all.a", "other.o"],
+            Err("multiple definition of 'value' (also in all.a(value.o))"),
+        ),
+    ] {
+        let reference = run(Command::new("gcc")
+            .current_dir(&dir)
+            .arg("-no-pie")
+            .args(args)
+            .args(["-o", "reference"]));
+        let out = driver(&dir, args);
+        assert_eq!(
+            reference.status.success(),
+            expected.is_ok(),
+            "{args:?}: {}",
+            text(&reference.stderr)
+        );
+        let error = text(&out.stderr);
+        match expected {
+            Ok(code) => {
+                assert!(out.status.success(), "{args:?}: {error}");
+                for exe in ["reference", "a.out"] {
+                    assert_eq!(
+                        run_program(&dir.join(exe)).status.code(),
+                        Some(code),
+                        "{exe} {args:?}"
+                    );
+                }
+            }
+            Err(message) => {
+                assert_eq!(out.status.code(), Some(1), "{args:?}: {error}");
+                assert!(error.contains(message), "{args:?}: {error}");
+            }
+        }
+    }
+
+    // Some versions of GNU ld require an index.
+    let out = driver(
+        &dir,
+        &["-j2", "-DSEPARATE", "main.c", "empty.a", "unindexed.a"],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(42));
+    for option in ["-c", "-E"] {
+        let out = driver(&dir, &[option, "all.a"]);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(text(&out.stderr).contains("require linking"));
+    }
+    let out = driver(&dir, &["entry.a", "-o", "entry.a"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("same file"));
+}
+
+#[test]
+fn malformed_archives_preserve_previous_output() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bad-archives");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("a.out"), "previous").unwrap();
+    fs::write(dir.join("main.c"), "int main(void) { return 42; }").unwrap();
+    assert!(
+        driver(&dir, &["-c", "main.c", "-o", "long_member_name.o"])
+            .status
+            .success()
+    );
+    fs::write(dir.join("odd"), "abc").unwrap();
+    archive(&dir, "rcs", "valid.a", &["odd", "long_member_name.o"]);
+    let valid = fs::read(dir.join("valid.a")).unwrap();
+    let out = driver(&dir, &["valid.a", "-o", "valid"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let reject = |bytes: &[u8], message: &str| {
+        fs::write(dir.join("bad.a"), bytes).unwrap();
+        let out = driver(&dir, &["bad.a"]);
+        let error = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{error}");
+        assert!(
+            error.contains("bad.a") && error.contains(message),
+            "{message}: {error}"
+        );
+        assert_eq!(fs::read(dir.join("a.out")).unwrap(), b"previous");
+    };
+    reject(b"!<thin>\n", "thin archives");
+    reject(&valid[..7], "archive magic");
+    reject(&valid[..67], "truncated archive header");
+    reject(&valid[..valid.len() - 1], "truncated archive member");
+
+    // The first index entry points at the header following the odd member.
+    let index = 8 + 60;
+    let member = u32::from_be_bytes(valid[index + 4..index + 8].try_into().unwrap()) as usize;
+    let main = valid.windows(5).rposition(|w| w == b"main\0").unwrap();
+    assert!(main > member);
+    for (start, bytes, message) in [
+        (8 + 58, &b"??"[..], "invalid archive header"),
+        (8 + 48, b"-1", "invalid archive member size"),
+        (index, &[0xff; 4], "invalid archive symbol index"),
+        (index + 4, &[0; 4], "invalid archive member offset"),
+        (index + 8, b"\0", "invalid archive symbol index"),
+        (member - 1, b"x", "archive member padding"),
+        (member, b"/1", "archive name offset"),
+        (
+            member + 60,
+            b"x",
+            "bad.a(long_member_name.o): expected an x86-64 ELF",
+        ),
+        (main, b"gone", "archive index lists missing symbol 'main'"),
+    ] {
+        let mut bad = valid.clone();
+        bad[start..start + bytes.len()].copy_from_slice(bytes);
+        reject(&bad, message);
+    }
+}
+
 #[test]
 fn builtin_linker_with_system_libraries() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dynamic");

@@ -1,7 +1,7 @@
 //! Read only the ELF64 tables needed for linking. All offsets are relative
 //! to the input file until an allocated section is placed in the image.
 
-use super::{Address, Definition, Fixup, Linker, Relocation, Target};
+use super::{Address, Definition, Fixup, Linker, ObjectName, Relocation, Target};
 use std::collections::HashMap;
 
 const SHT_PROGBITS: u32 = 1;
@@ -94,8 +94,29 @@ impl<'a> Elf<'a> {
     }
 }
 
+/// Without an archive index, only the global definitions are needed to
+/// decide which members to load. Check section support at extraction time.
+pub(super) fn definitions(bytes: &[u8]) -> Result<Vec<&str>, String> {
+    let elf = Elf::parse(bytes, 1)?;
+    let mut tables = elf.sections.iter().filter(|s| word(s, 4) == SHT_SYMTAB);
+    let Some(section) = tables.next() else {
+        return Ok(Vec::new());
+    };
+    if tables.next().is_some() {
+        return Err("multiple symbol tables".into());
+    }
+    let strings = elf.strings(word(section, 40))?;
+    let mut names = Vec::new();
+    for sym in elf.table(section, 24)?.chunks_exact(24) {
+        if sym[4] >> 4 != 0 && half(sym, 6) != 0 {
+            names.push(name(strings, word(sym, 0))?);
+        }
+    }
+    Ok(names)
+}
+
 impl<'a> Linker<'a> {
-    pub(super) fn add(&mut self, file: &'a str, bytes: &'a [u8]) -> Result<(), String> {
+    pub(super) fn add(&mut self, file: ObjectName<'a>, bytes: &'a [u8]) -> Result<(), String> {
         let elf = Elf::parse(bytes, 1)?;
         let mut bases = vec![None; elf.sections.len()];
         let mut symtab = None;
@@ -189,6 +210,7 @@ impl<'a> Linker<'a> {
                     return Err(format!("unsupported symbol '{symbol}'"));
                 }
                 if let Some(address) = address {
+                    self.undefined.remove(symbol);
                     if let Some(previous) = self.definitions.insert(
                         symbol,
                         Definition {
@@ -204,6 +226,8 @@ impl<'a> Linker<'a> {
                     }
                 } else if index != 0 || sym[5] & 3 != 0 {
                     return Err(format!("unsupported symbol '{symbol}'"));
+                } else if !self.definitions.contains_key(symbol) {
+                    self.undefined.insert(symbol);
                 }
                 Some(Target::Named(symbol, kind))
             };

@@ -6,9 +6,9 @@ and what a change needs before it can be merged.
 ## Setup
 
 You need x86-64 Linux, glibc development headers and Rust 1.85 or newer.
-The tests use gcc as the
-reference compiler, GNU `timeout` to bound program execution, and `sh` to
-simulate a failed write.
+The tests use gcc as the reference compiler, GNU `ar` to build static
+archives, GNU `timeout` to bound program execution, and `sh` to simulate
+a failed write.
 
 ```sh
 cargo build
@@ -155,8 +155,8 @@ named target, excluding host tools, assembly and Redis's bundled libraries.
 recording the arguments for each object. It runs `kqcc -c` with the
 project's include paths and macro definitions, then replaces each object
 that compiled successfully. The upstream build tools recreate archives
-and link with `gcc -no-pie`. Git needs zlib and the builds use archives,
-both outside the built-in linker's scope.
+and link with `gcc -no-pie`. Since step 26 the built-in linker can read
+the archives. Git still needs zlib.
 
 The script reports the first error per rejected source, grouping identical
 diagnostics. For Git the script requires every target object from kqcc.

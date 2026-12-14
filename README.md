@@ -183,9 +183,10 @@ syscall
   system headers across builds and skip parsing unchanged function bodies
   when their dependencies match. For bodies parsed again, reuse machine
   code when the resolved trees match. `--stats` reports all three counts.
-- **Built-in linker** for x86-64 ELF objects. Combine C sources and object
-  files into a static executable or import functions and data from glibc
-  and, with `-lm`, libm. Use `-c` to keep the relocatable objects.
+- **Built-in linker** for x86-64 ELF objects and static archives. Combine
+  C sources, object files and `.a` archives into a static executable or
+  import functions and data from glibc and, with `-lm`, libm. Use `-c` to
+  keep the relocatable objects.
 
 Other differences from C11:
 
@@ -228,7 +229,7 @@ cargo install --path .
 ## Usage
 
 ```
-kqcc [options] <file.c|file.o> ...
+kqcc [options] <file.c|file.o|file.a> ...
 
   -o <output>    write to <output> (default: a.out, <file>.o or stdout)
   -E             preprocess only
@@ -255,6 +256,8 @@ kqcc -j4 -Iinclude main.c helper.c -o program
 kqcc -c main.c helper.c
 kqcc main.o helper.o -o program
 kqcc main.c helper.o -lm -o program
+ar rcs libhelper.a helper.o
+kqcc main.c libhelper.a -o program
 ```
 
 With `-c`, each source produces a separate object in the current directory.
@@ -285,9 +288,16 @@ The directory contains source and header text, tokens and machine code.
 Use a directory you trust and keep it separate from sources and outputs.
 You can delete it between builds.
 
+Pass ordinary GNU `ar` archives by path, after the files that use them.
+At each `.a` argument, kqcc extracts members that define unresolved
+symbols, including `main`. It keeps searching that archive for dependencies
+of those members. If a later input needs another member, repeat the archive
+on the command line, as in `kqcc main.o first.a second.a first.a`.
+With no archive index, kqcc reads each member's ELF symbol table.
+
 The linker accepts kqcc objects and ordinary x86-64 gcc objects with
 supported sections and relocations. It resolves local and global symbols,
-direct calls, address constants and GOT-relative references. Archives,
+direct calls, address constants and GOT-relative references. Thin archives,
 arbitrary shared libraries, weak definitions, TLS and constructor sections
 are unsupported. For these, compile with `-c` and use a system linker such
 as `gcc -no-pie main.o helper.o -o program`.
@@ -314,7 +324,7 @@ replaced only after the new one has been written successfully.
 | Function cache | [`src/codegen/cache.rs`](src/codegen/cache.rs) | Checks function inputs or resolved trees and restores code and references. |
 | ELF writer | [`src/elf.rs`](src/elf.rs) | Lays out executable code and, when needed, a separate writable data segment with zero-filled storage. |
 | Object writer | [`src/object.rs`](src/object.rs) | Emits ELF sections, symbols and relocations. |
-| Linker | [`src/linker.rs`](src/linker.rs), [`src/linker/`](src/linker/) | Reads ELF objects, resolves references and prepares dynamic imports. |
+| Linker | [`src/linker.rs`](src/linker.rs), [`src/linker/`](src/linker/) | Reads ELF objects, extracts archive members on demand, resolves references and prepares dynamic imports. |
 | Diagnostics | [`src/diag.rs`](src/diag.rs) | Turns a byte offset into `file:line:col`, the source line and a caret. |
 
 There is no intermediate representation and no optimiser. Most functions are
@@ -458,7 +468,7 @@ Keep gcc as the reference and report any objects it still supplies.
 - [x] **25. Trailing zero-length arrays.** Match gcc's size, alignment
       and member offsets for Linux's `struct sysinfo`. Build and test Git
       with its original header and zero gcc target objects.
-- [ ] **26. Static archives.** Read ordinary `.a` files in the built-in
+- [x] **26. Static archives.** Read ordinary `.a` files in the built-in
       linker. Extract members on demand, honour command-line order and
       test repeated archives and malformed inputs.
 - [ ] **27. Link Git with kqcc.** Support the system zlib with `-lz`.

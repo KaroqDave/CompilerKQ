@@ -1,7 +1,7 @@
 //! Eager dynamic imports. Only writable slots and copies need loader
 //! relocations. All references in executable pages are fixed at link time.
 
-use super::{Address, Definition, Fixup, Linker, Relocation, Target, input};
+use super::{Address, Definition, Fixup, Linker, ObjectName, Relocation, Target, input};
 use crate::{codegen, object};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -103,7 +103,10 @@ impl Imports {
             Definition {
                 address,
                 kind,
-                file: "shared library",
+                file: ObjectName {
+                    path: "shared library",
+                    member: None,
+                },
             },
         );
         Ok(())

@@ -1,11 +1,13 @@
 //! Link x86-64 ELF objects in command-line order. Keep offsets relative to
 //! their segments until all input sections and import stubs have been placed.
 
+mod archive;
 mod dynamic;
 mod input;
 
 use crate::{codegen, elf};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
 
 #[derive(Clone, Copy)]
 enum Address {
@@ -35,10 +37,26 @@ impl Address {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ObjectName<'a> {
+    path: &'a str,
+    member: Option<&'a str>,
+}
+
+impl fmt::Display for ObjectName<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.path)?;
+        if let Some(member) = self.member {
+            write!(f, "({member})")?;
+        }
+        Ok(())
+    }
+}
+
 struct Definition<'a> {
     address: Address,
     kind: u8,
-    file: &'a str,
+    file: ObjectName<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -70,18 +88,26 @@ struct Linker<'a> {
     data: Vec<u8>,
     bss: usize,
     definitions: HashMap<&'a str, Definition<'a>>,
+    undefined: HashSet<&'a str>,
     fixups: Vec<Fixup<'a>>,
 }
 
 pub fn link<'a>(
-    objects: impl Iterator<Item = (&'a str, &'a [u8])>,
+    inputs: impl Iterator<Item = (&'a str, &'a [u8])>,
     math: bool,
 ) -> Result<Vec<u8>, String> {
     let mut linker = Linker::default();
-    for (file, bytes) in objects {
-        linker
-            .add(file, bytes)
-            .map_err(|e| format!("{file}: {e}"))?;
+    // The startup code calls main even when no object refers to it.
+    linker.undefined.insert("main");
+    for (path, bytes) in inputs {
+        if path.ends_with(".a") {
+            linker.archive(path, bytes)?;
+        } else {
+            let file = ObjectName { path, member: None };
+            linker
+                .add(file, bytes)
+                .map_err(|e| format!("{file}: {e}"))?;
+        }
     }
     linker.finish(math)
 }

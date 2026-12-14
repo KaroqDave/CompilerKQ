@@ -80,7 +80,7 @@ Keep gcc as the reference and report any objects it still supplies.
 - [x] **25. Trailing zero-length arrays.** Match gcc's size, alignment
       and member offsets for Linux's `struct sysinfo`. Build and test Git
       with its original header and zero gcc target objects.
-- [ ] **26. Static archives.** Read ordinary `.a` files in the built-in
+- [x] **26. Static archives.** Read ordinary `.a` files in the built-in
       linker. Extract members on demand, honour command-line order and
       test repeated archives and malformed inputs.
 - [ ] **27. Link Git with kqcc.** Support the system zlib with `-lz`.
@@ -128,16 +128,16 @@ Not planned: optimisation, other operating systems or processors, and C++.
 This is a copy of the [roadmap in the README](README.md#roadmap). Tick a step
 in both places when it is finished.
 
-## Next up — step 26
+## Next up — step 27
 
 The [step 25 Git build](CONTRIBUTING.md#git-redis-and-busybox) uses
-kqcc for all 406 target C files. The system linker still handles
-Git's static archives and zlib.
+kqcc for all 406 target C files. Step 26 added static archive support
+to the built-in linker.
 
-- [ ] Read ordinary `.a` archives and extract members on demand in
-      command-line order.
-- [ ] Compare repeated archives and ordering with the system linker
-      and test malformed archives.
+- [ ] Support the system zlib with `-lz` and link Git's objects and
+      archives with kqcc.
+- [ ] Compare repository operations with gcc, including packing and
+      reading back objects.
 
 ## Review findings
 

@@ -29,7 +29,7 @@ use parser::{Parser, TranslationUnit};
 use stats::Metric;
 
 const USAGE: &str = "\
-usage: kqcc [options] <file.c|file.o> ...
+usage: kqcc [options] <file.c|file.o|file.a> ...
 
 options:
   -o <output>    write to <output> (default: a.out, <file>.o or stdout)
@@ -183,6 +183,10 @@ fn object_path(input: &str) -> Result<PathBuf, String> {
     Ok(Path::new(name).with_extension("o"))
 }
 
+fn link_input(path: &str) -> bool {
+    path.ends_with(".o") || path.ends_with(".a")
+}
+
 fn compile(
     mut lexer: lexer::Lexer<'_, '_>,
     object: bool,
@@ -236,7 +240,7 @@ fn process(
             "kqcc: error: '{input}' is too large (4 GiB or more)"
         ));
     }
-    if input.ends_with(".o") {
+    if link_input(input) {
         return Ok((Product::Object(src), None));
     }
     let Some(dir) = opts
@@ -401,8 +405,8 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
         return Err("no input file".into());
     }
     if mode != Mode::Executable {
-        if math || inputs.iter().any(|s| s.ends_with(".o")) {
-            return Err("object files and '-lm' require linking".into());
+        if math || inputs.iter().any(|s| link_input(s)) {
+            return Err("object files, archives and '-lm' require linking".into());
         }
         if inputs.len() > 1 && output.is_some() {
             return Err("cannot use '-o' with multiple inputs and '-c' or '-E'".into());
@@ -417,7 +421,7 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
             }
         }
     }
-    let shared = inputs.iter().filter(|s| !s.ends_with(".o")).count() > 1;
+    let shared = inputs.iter().filter(|s| !link_input(s)).count() > 1;
     let dir = incremental.as_deref().filter(|_| mode != Mode::Preprocess);
     if shared || dir.is_some() {
         pp.cache = Some(preprocess::Cache::new(shared, dir));

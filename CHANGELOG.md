@@ -104,6 +104,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Link ordinary `.a` archives with the built-in linker. Extract members
+  on demand in command-line order and search an archive again when it
+  appears more than once.
+
 - Support trailing zero-length array members, including the padding in
   Linux's `struct sysinfo`. kqcc now compiles all 406 C files for the
   unmodified Git 2.49.0 executable. The build still uses the system linker.
