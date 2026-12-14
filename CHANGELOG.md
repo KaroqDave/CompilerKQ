@@ -48,6 +48,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Accept BusyBox and glibc's empty `__attribute__` macros with different
+  parameter names and predefine `__restrict` as `restrict`. Reject unsupported
+  attributes such as `packed` and `aligned` instead of losing layout information.
+
 - Preserve the declared pointer types of glibc's `readdir` and `getrlimit`
   with `_FILE_OFFSET_BITS=64`. Calls and function pointers now reference
   the redirected ELF symbols.

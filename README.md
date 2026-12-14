@@ -144,7 +144,12 @@ syscall
   (including the GNU `args...` spelling used in Linux headers),
   `#` and `##`, conditional groups, `defined`, `#error`, `#warning`, `#line`, line
   continuations, C11 trigraphs, `__FILE__`, `__LINE__`, `__DATE__` and `__TIME__`.
-  Both `__linux` and `__linux__` expand to 1.
+  Both `__linux` and `__linux__` expand to 1. `__restrict` expands to `restrict`.
+  BusyBox and glibc can use different parameter names for their empty
+  single-parameter `__attribute__` macros. With these fallbacks kqcc ignores
+  known hints such as `unused` and `format`. It preserves other attributes
+  such as `packed` and `aligned` in `-E` output, rejects them in user code
+  and skips affected system declarations.
   Within one translation unit, kqcc skips rereading a header enclosed by a matching
   `#ifndef`, `#define` and `#endif` while the guard macro remains defined.
   When one invocation processes several C files, they share scanned header
@@ -491,9 +496,10 @@ Start from the [step 23 results](CONTRIBUTING.md#git-redis-and-busybox).
 Rerun the affected build after each step. Record the first error per
 rejected file and which objects the smoke tests exercise.
 
-- [ ] **30. BusyBox and glibc macros.** Resolve the conflicting
+- [x] **30. BusyBox and glibc macros.** Resolve the conflicting
       `__attribute__` definitions without losing diagnostics for incompatible
       macros or silently discarding attributes that change layout.
+      [Build results](CONTRIBUTING.md#git-redis-and-busybox).
 - [ ] **31. High-bit enumerators.** Match gcc's integer types and values
       for the flags in BusyBox and `<sys/epoll.h>`. Test promotions,
       comparisons and calls across object files.

@@ -413,6 +413,8 @@ impl<'a> Preprocessor<'a> {
             "__LP64__ 1",
             "_LP64 1",
             "__KQCC__ 1",
+            // Match glibc before BusyBox installs its empty fallback.
+            "__restrict restrict",
             // Let glibc declare the C prototype and the ELF name separately.
             // Its fallback macros substitute a different prototype as well.
             "__REDIRECT(name, proto, alias) name proto __asm__ (#alias)",

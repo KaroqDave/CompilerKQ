@@ -99,9 +99,10 @@ Start from the [step 23 results](CONTRIBUTING.md#git-redis-and-busybox).
 Rerun the affected build after each step. Record the first error per
 rejected file and which objects the smoke tests exercise.
 
-- [ ] **30. BusyBox and glibc macros.** Resolve the conflicting
+- [x] **30. BusyBox and glibc macros.** Resolve the conflicting
       `__attribute__` definitions without losing diagnostics for incompatible
       macros or silently discarding attributes that change layout.
+      [Build results](CONTRIBUTING.md#git-redis-and-busybox).
 - [ ] **31. High-bit enumerators.** Match gcc's integer types and values
       for the flags in BusyBox and `<sys/epoll.h>`. Test promotions,
       comparisons and calls across object files.
@@ -128,13 +129,15 @@ Not planned: optimisation, other operating systems or processors, and C++.
 This is a copy of the [roadmap in the README](README.md#roadmap). Tick a step
 in both places when it is finished.
 
-## Next up — step 28
+## Next up — step 31
 
-The [step 18 measurements](README.md#compilation-benchmarks) put kqcc
-ahead of tcc on two of five inputs. The goal is three.
+In the [step 30 BusyBox build](CONTRIBUTING.md#git-redis-and-busybox),
+all 566 rejected sources stopped at `FILEUTILS_IGNORE_CHMOD_ERR = 1 << 31`.
 
-- [ ] Repeat the five serial benchmarks against gcc, clang and tcc.
-- [ ] Profile the closest remaining loss and publish the breakdown.
+- [ ] Match gcc's types and values for high-bit flags in BusyBox and
+      `<sys/epoll.h>`. Check promotions, comparisons and mixed-object calls.
+- [ ] Rebuild BusyBox and Redis, group the first error per rejected source
+      and record which objects the smoke tests exercise.
 
 ## Review findings
 

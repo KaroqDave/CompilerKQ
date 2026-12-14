@@ -22,7 +22,7 @@ from real_programs import REPO, require_sources
 REQUIRED = {
     "git": {"git.o", "builtin/add.o", "builtin/diff.o", "dir.o", "packfile.o", "builtin/gc.o"},
     "redis-server": {"sha1.o", "crc64.o", "endianconv.o", "zipmap.o"},
-    "busybox": {"coreutils/test_ptr_hack.o", "libbb/ptr_to_globals.o",
+    "busybox": {"coreutils/test_ptr_hack.o", "libbb/makedev.o", "libbb/ptr_to_globals.o",
                 "libbb/lineedit_ptr_hack.o", "shell/ash_ptr_hack.o"},
 }
 

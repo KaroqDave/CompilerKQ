@@ -169,6 +169,20 @@ int main(void) { return NUMBER + LOCAL + EXTRA; }
 }
 
 #[test]
+fn preprocessing_preserves_unsupported_attributes() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("attributes");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("input.c"),
+        include_str!("errors/pp_attribute_aligned.c"),
+    )
+    .unwrap();
+    let result = driver(&dir, &["-E", "input.c"]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(text(&result.stdout).contains("__attribute__((unused, aligned(32)))"));
+}
+
+#[test]
 fn expanded_text_and_direct_tokens_produce_the_same_object() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("token_boundaries");
     fs::create_dir_all(&dir).unwrap();

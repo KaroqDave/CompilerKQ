@@ -445,10 +445,18 @@ int JOIN(ad, just)({rng.choice(["", "register "])}int n) {{
         main += f"    h ^= fold(h, (Word)h + {rng.getrandbits(64)}ULL, (float)(h & 255));\n"
         main += "    h ^= records(h);\n"
         if rng.randrange(8) == 0:
-            source = "#define _FILE_OFFSET_BITS 64\n#include <sys/resource.h>\n" + source
+            hint = rng.choice(["unused", "__unused__", "unused, deprecated"])
+            source = f"""#define _FILE_OFFSET_BITS 64
+#ifndef __attribute__
+#define __attribute__(x)
+#endif
+#include <sys/resource.h>
+int within_limit(struct rlimit *__restrict p) __attribute__(({hint}));
+int within_limit(struct rlimit *__restrict p) {{ return p->rlim_cur <= p->rlim_max; }}
+""" + source
             limit = rng.choice(["RLIMIT_NOFILE", "RLIMIT_STACK", "RLIMIT_CORE"])
             main += "    struct rlimit limits;\n"
-            main += f"    if (getrlimit({limit}, &limits) == 0) h ^= limits.rlim_cur <= limits.rlim_max;\n"
+            main += f"    if (getrlimit({limit}, &limits) == 0) h ^= within_limit(&limits);\n"
     return source + main + "    return h % 256 ^ h / 256;\n}\n"
 
 

@@ -20,6 +20,16 @@ struct Definition {
     body: Vec<Part>,
 }
 
+impl Definition {
+    fn attribute_fallback(&self) -> bool {
+        self.body.is_empty()
+            && self
+                .parameters
+                .as_ref()
+                .is_some_and(|p| !p.variadic && p.indices.len() == 1)
+    }
+}
+
 #[derive(Default, PartialEq)]
 struct Parameters {
     indices: HashMap<Spelling, usize>,
@@ -106,8 +116,18 @@ impl Macros {
             return Err(redefinition());
         }
         match self.definitions.entry(name.text.clone()) {
-            Entry::Occupied(old) if old.get().1 != definition => return Err(redefinition()),
-            Entry::Occupied(_) => {}
+            Entry::Occupied(old) => {
+                // BusyBox and glibc spell the unused parameter x and xyz.
+                // Keep C11's strict parameter-name check for other macros.
+                let previous = &old.get().1;
+                if previous != &definition
+                    && !(name.text.as_bytes() == b"__attribute__"
+                        && previous.attribute_fallback()
+                        && definition.attribute_fallback())
+                {
+                    return Err(redefinition());
+                }
+            }
             Entry::Vacant(slot) => {
                 slot.insert((self.next_id, definition));
                 self.next_id += 1;
@@ -560,6 +580,24 @@ impl Expansion<'_> {
         out: &mut Vec<Item>,
     ) -> Result<(), Failure> {
         let loc = call.token.loc;
+        if def.body.is_empty() && call.token.text.as_bytes() == b"__attribute__" && args.len() == 1
+        {
+            // An empty fallback must not erase a change to the ABI.
+            // Expand aliases and token pastes before checking the list.
+            let attributes = self.rescan(args.pop().unwrap().raw.into_iter(), depth + 1)?;
+            if !ignorable_attributes(&attributes) {
+                // Keep unsupported attributes for -E. The declaration probe
+                // drops the whole system declaration, while the parser
+                // diagnoses the same token in user code.
+                let text = format!("__attribute__({})", super::spell(&attributes));
+                self.charge(loc, text.len())?;
+                out.push(Item {
+                    token: Token::new(TokenKind::KwOther, text, false, loc),
+                    hidden: call.hidden.clone(),
+                });
+            }
+            return Ok(());
+        }
         let start = out.len();
         let mut parts = def.body.iter().peekable();
         let mut group = start;
@@ -663,6 +701,55 @@ impl Expansion<'_> {
         }
         Ok(())
     }
+}
+
+fn ignorable_attributes(tokens: &[Token]) -> bool {
+    let [open, list @ .., close] = tokens else {
+        return false;
+    };
+    if open.kind != TokenKind::LParen || close.kind != TokenKind::RParen {
+        return false;
+    }
+    // Only ignore known hints. Commas in e.g. format(printf, 1, 2)
+    // belong to the arguments of a single attribute.
+    let mut need_name = true;
+    let mut nesting = 0;
+    for token in list {
+        match token.kind {
+            TokenKind::LParen if !need_name => nesting += 1,
+            TokenKind::RParen if nesting > 0 => nesting -= 1,
+            _ if nesting > 0 => {}
+            TokenKind::Comma => need_name = true,
+            TokenKind::Ident if need_name && attribute_hint(&token.text) => need_name = false,
+            _ => return false,
+        }
+    }
+    nesting == 0
+}
+
+fn attribute_hint(name: &str) -> bool {
+    let name = name
+        .strip_prefix("__")
+        .and_then(|s| s.strip_suffix("__"))
+        .unwrap_or(name);
+    matches!(
+        name,
+        "unused"
+            | "deprecated"
+            | "format"
+            | "format_arg"
+            | "alloc_size"
+            | "malloc"
+            | "noreturn"
+            | "sentinel"
+            | "warn_unused_result"
+            | "always_inline"
+            | "noinline"
+            | "nonnull"
+            | "nothrow"
+            | "pure"
+            | "const"
+    )
 }
 
 fn stringify(raw: &[Item]) -> String {

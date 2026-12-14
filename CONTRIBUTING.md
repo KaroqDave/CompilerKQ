@@ -130,8 +130,8 @@ without `-DSQLITE_DISABLE_LFS`.
 
 #### Git, Redis and BusyBox
 
-Steps 23 through 27 tested the main executables from three larger projects. Use
-freshly unpacked [Git 2.49.0](https://www.kernel.org/pub/software/scm/git/git-2.49.0.tar.xz),
+The large-program tests build three main executables. Use freshly unpacked
+[Git 2.49.0](https://www.kernel.org/pub/software/scm/git/git-2.49.0.tar.xz),
 [Redis 7.2.7](https://download.redis.io/releases/redis-7.2.7.tar.gz) and
 [BusyBox 1.37.0](https://busybox.net/downloads/busybox-1.37.0.tar.bz2).
 The builds need the usual GNU build tools, Perl, Python 3, Linux headers
@@ -144,14 +144,14 @@ tools/large_programs.py -j16 git-2.49.0 redis-7.2.7 busybox-1.37.0
 ```
 
 On x86-64 Linux with gcc 16.2.1, glibc 2.44 and Linux 7.1 headers,
-all three step 27 runs matched the gcc reference. Counts cover C files for the
+all three step 30 runs matched the gcc reference. Counts cover C files for the
 named target, excluding host tools, assembly and Redis's bundled libraries.
 
 | Target | Compiled by kqcc | Kept from gcc | Smoke tests |
 |---|---:|---:|---|
 | Git | 406/406 | 0 | Initialise a repository, stage a file, write a tree, diff, status, pack and read back a tree and blob |
-| Redis server | 24/93 | 69 | Upstream SHA-1, CRC64, byte order and zipmap tests |
-| BusyBox | 4/571 | 567 | `ash` arithmetic, `test` and `sort` |
+| Redis server | 23/93 | 70 | Upstream SHA-1, CRC64, byte order and zipmap tests |
+| BusyBox | 5/571 | 566 | `ash` arithmetic, `test` and `sort` |
 
 [`large_programs.py`](tools/large_programs.py) builds with gcc first,
 recording the arguments for each object. It runs `kqcc -c` with the
@@ -198,18 +198,41 @@ exercise only a subset of each project.
 - **Redis** uses libc allocation, disables systemd and enables
   `REDIS_TEST`. The tests run inside `redis-server` without starting a
   network service. Defining `__linux` makes `setproctitle.c` emit its
-  Linux implementation. In 59 files, `atomicvar.h` finds no supported
-  atomic operations. Seven more stop at `long double` in `util.h`.
-  The other three need the `EPOLLIN` enum from `<sys/epoll.h>`,
+  Linux implementation. In step 27, kqcc compiled 24 files. Another 59
+  stopped at missing atomics and seven at `long double` in `util.h`.
+  The other three needed the `EPOLLIN` enum from `<sys/epoll.h>`,
   `__builtin_clzl` and a GNU statement expression in `CPU_SET`.
+
+  In step 30 the first error in 66 files is the packed record at
+  `sds.h:47:8`. The old fallback macro erased the attribute. This accounts
+  for one fewer kqcc object, `syscheck.o`. The other four first errors
+  are missing atomics at `atomicvar.h:155:1`, incomplete `struct epoll_event`
+  at `ae_epoll.c:43:29`, undeclared `__builtin_clzl` at `dict.c:1435:29`
+  and the statement expression at `setcpuaffinity.c:129:13`. The tests
+  still exercise kqcc's `sha1.o`, `crc64.o`, `endianconv.o` and `zipmap.o`.
 - **BusyBox** uses `defconfig` with signed `char` and the `tc` applet
   disabled. Even gcc failed to build `tc` because these Linux headers
   lack its CBQ definitions. A temporary C file includes the generated
   `autoconf.h` before each source to reproduce gcc's `-include`.
-  In 512 files BusyBox and glibc define `__attribute__` with different
-  parameter names. The other 55 stop at the `1 << 31` enumerator in
-  `include/libbb.h`. The four kqcc objects only provide global pointers
-  for the applets and library. gcc still compiles the applet logic.
+  Before step 30, 512 files stopped at conflicting definitions of
+  `__attribute__` and 55 at an enumerator. BusyBox's `platform.h` calls
+  the unused parameter `x` and glibc's `sys/cdefs.h` calls it `xyz`.
+  Only empty, non-variadic definitions of this macro with one parameter
+  can differ in that way. Predefining `__restrict` as `restrict` matches
+  glibc and keeps BusyBox from installing an empty fallback.
+
+  Step 30 adds `libbb/makedev.o` to the four required pointer objects.
+  All 566 rejected sources now stop at `include/libbb.h:507:2`.
+  kqcc reports `enumerator must be an int constant` for
+  `FILEUTILS_IGNORE_CHMOD_ERR = 1 << 31`. gcc still compiles the applets.
+
+  GDB access watchpoints on the mixed `busybox_unstripped` showed that
+  all three commands use `bb_errno` from `libbb/ptr_to_globals.o`.
+  Both `test` and `ash` access `coreutils/test_ptr_hack.o`, and `ash`
+  accesses all three pointers in `shell/ash_ptr_hack.o`. None accessed
+  `libbb/lineedit_ptr_hack.o` or hit a breakpoint at `bb_makedev`.
+  The [macro test](tests/run/pp_busybox_macros.c) separately checks
+  the device-number round trip through glibc.
 
 ### Compilation benchmarks
 
