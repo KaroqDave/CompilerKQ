@@ -480,13 +480,13 @@ impl<'a> Preprocessor<'a> {
             "__WCHAR_MAX__ 2147483647",
             "__WCHAR_MIN__ (-__WCHAR_MAX__ - 1)",
         ] {
-            self.macros.define(&tokenize(def, loc)?, loc)?;
+            self.macros.define(&tokenize(def, loc)?, loc, false)?;
         }
         for (define, arg) in &self.options.definitions {
             if *define {
                 let (name, value) = arg.split_once('=').unwrap_or((arg, "1"));
                 self.macros
-                    .define(&tokenize(&format!("{name} {value}"), loc)?, loc)?;
+                    .define(&tokenize(&format!("{name} {value}"), loc)?, loc, false)?;
             } else if is_ident(arg) {
                 self.macros.undef(arg);
             } else {
@@ -735,7 +735,7 @@ impl<'a> Preprocessor<'a> {
                     .ok_or_else(|| Failure::at(loc, "#endif without #if"))?;
             }
             _ if !active => {}
-            "define" => self.macros.define(args, loc)?,
+            "define" => self.macros.define(args, loc, frame.system)?,
             "undef" => self.macros.undef(identifier()?),
             "include" | "include_next" => {
                 let (name, quoted) = self.header(args, &builtins, loc)?;

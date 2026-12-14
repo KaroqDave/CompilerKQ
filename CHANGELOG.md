@@ -123,6 +123,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Allow omitted variadic macro arguments and let installed headers
+  replace fallback definitions while diagnosing conflicting user macros.
+
 - Support packed and aligned members and alignment on scalar and record
   objects. Compare BusyBox unzip on compressed and truncated input.
 

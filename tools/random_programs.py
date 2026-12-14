@@ -468,6 +468,7 @@ def program(seed, function_count=None):
 #define JOIN(a, b) a ## b
 #define STRING(x) #x
 #define APPLY(x, {pack}) (((x) + ({expansion})) % 1024)
+#define MAYBE(x, {pack}) x {expansion}
 #if defined(VALUE) && (VALUE & 1)
 # define STEP(x) APPLY(x, VALUE)
 #elif VALUE > 500
@@ -476,7 +477,7 @@ def program(seed, function_count=None):
 # define STEP(x) ((x) - VALUE)
 #endif
 int JOIN(ad, just)({rng.choice(["", "register "])}int n) {{
-    return STEP(n) + STRING({seed_value})[0];
+    return MAYBE(STEP(n)) + STRING({seed_value})[0];
 }}
 #undef VALUE
 """

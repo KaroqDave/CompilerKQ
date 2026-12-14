@@ -114,3 +114,15 @@ and `inflate_unzip` in the two new archive objects.
 | `networking/wget.c` | `696:8 expected an expression, found 'if'` |
 | `runit/runsv.c` | `252:21 call to undeclared function '__bswap_64'` |
 | `runit/sv.c` | `319:14 call to undeclared function '__bswap_64'` |
+
+## Step 40 (511/571)
+
+`findutils/find.c`, `libbb/loop.c`, `networking/libiproute/iprule.c`.
+
+The find test entered `find_main`. The two Linux header conflicts
+cleared. The remaining users now need a declaration or a complete type.
+
+| Source | First error |
+|---|---|
+| `miscutils/seedrng.c` | `106:8 call to undeclared function 'getrandom'` |
+| `networking/libiproute/iproute.c` | `310:49 incomplete object type` |

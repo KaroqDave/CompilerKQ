@@ -55,7 +55,12 @@ fn is_hash(text: &Spelling) -> bool {
 }
 
 impl Macros {
-    pub(super) fn define(&mut self, tokens: &[Token], loc: Loc) -> Result<(), Failure> {
+    pub(super) fn define(
+        &mut self,
+        tokens: &[Token],
+        loc: Loc,
+        system: bool,
+    ) -> Result<(), Failure> {
         let Some((name, mut rest)) = tokens.split_first() else {
             return Err(Failure::at(loc, "expected a macro name after '#define'"));
         };
@@ -118,6 +123,13 @@ impl Macros {
             return Err(redefinition());
         }
         match self.definitions.entry(name.text.clone()) {
+            // Installed headers can replace a project's fallback (Linux
+            // clamps KERNEL_VERSION's patch level). User definitions still
+            // go through the full compatibility check, even after #line.
+            Entry::Occupied(mut old) if system => {
+                old.insert((self.next_id, definition));
+                self.next_id += 1;
+            }
             Entry::Occupied(old) => {
                 // BusyBox and glibc spell the unused parameter x and xyz.
                 // Keep C11's strict parameter-name check for other macros.
@@ -542,7 +554,11 @@ impl Expansion<'_> {
                     if count != 0 || !args.is_empty() || !current.raw.is_empty() {
                         args.push(current);
                     }
+                    if params.variadic && args.len() + 1 == count {
+                        args.push(Argument::default());
+                    }
                     if args.len() != count {
+                        let count = count - usize::from(params.variadic);
                         let expected = if params.variadic { "at least " } else { "" };
                         let plural = if count == 1 { "" } else { "s" };
                         return Err(Failure::at(

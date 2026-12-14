@@ -184,11 +184,12 @@ syscall
   time and total build time.
 - **Preprocessing:** quoted and angle-bracket includes, `#pragma once`,
   `#define`, `#undef`, object-like, function-like and variadic macros
-  (including the GNU `args...` spelling used in Linux headers),
+  (including omitted variadic arguments and the GNU `args...` spelling),
   `#` and `##`, conditional groups, `defined`, `#error`, `#warning`, `#line`, line
   continuations, C11 trigraphs, `__FILE__`, `__LINE__`, `__DATE__` and `__TIME__`.
   Both `__linux` and `__linux__` expand to 1. `__restrict` expands to `restrict`.
-  BusyBox and glibc can use different parameter names for their empty
+  Installed headers can replace fallback macros. User redefinitions
+  must agree. BusyBox and glibc can use different parameter names for their empty
   single-parameter `__attribute__` macros. With these fallbacks kqcc ignores
   known hints such as `unused` and `format`. It preserves layout attributes
   in `-E` output and checks array alignment and record packing. kqcc rejects
@@ -221,7 +222,7 @@ syscall
   kqcc compiles all 93 Redis server files. The bundled libraries and
   final link still use gcc. Threaded I/O, commands and four database
   reloads matched gcc over a private Unix socket.
-  kqcc compiles 508 of 571 BusyBox files,
+  kqcc compiles 511 of 571 BusyBox files,
   including the `test`, `sort` and `od` implementations. BusyBox exit status,
   output and diagnostics matched gcc on successful and failing commands.
   [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
@@ -456,7 +457,7 @@ headers, macro expansion and native multi-file builds separately.
 ## Roadmap
 
 Next up is [compiling all of Redis and BusyBox](#compiling-all-of-redis-and-busybox),
-starting with step 40.
+starting with step 41.
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
 - [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
@@ -620,7 +621,7 @@ runs. A file can expose another error once its first one is fixed.
       members and the other aligned objects in BusyBox. Compare offsets,
       sizes and unaligned reads and writes with gcc. Test `unzip` on
       valid and truncated archives.
-- [ ] **40. BusyBox macros.** Handle omitted variadic arguments in
+- [x] **40. BusyBox macros.** Handle omitted variadic arguments in
       `find`'s `ACTS` macro and the system header conflicts over
       `KERNEL_VERSION` and `GRND_NONBLOCK`. Compare expansions with gcc
       and retain diagnostics for conflicting user macros.

@@ -37,19 +37,19 @@ REQUIRED = {
 BUSYBOX_REMAINING = set("""
 archival/libarchive/data_extract_to_command.o archival/libarchive/open_transformer.o
 archival/tar.o coreutils/dd.o coreutils/md5_sha1_sum.o coreutils/timeout.o
-debianutils/start_stop_daemon.o editors/vi.o findutils/find.o init/bootchartd.o libbb/appletlib.o
-libbb/duration.o libbb/getopt32.o libbb/hash_md5_sha.o libbb/loop.o libbb/pw_encrypt.o
-libbb/unicode.o libbb/xconnect.o libbb/xfuncs_printf.o libpwdgrp/uidgid_get.o loginutils/login.o
-loginutils/vlock.o mailutils/mail.o miscutils/conspy.o miscutils/crontab.o miscutils/fbsplash.o
-miscutils/hdparm.o miscutils/seedrng.o miscutils/time.o miscutils/ubi_tools.o networking/ftpd.o
-networking/httpd.o networking/ifplugd.o networking/ifupdown.o networking/inetd.o
-networking/libiproute/iplink.o networking/libiproute/ipneigh.o networking/libiproute/iproute.o
-networking/libiproute/iprule.o networking/nbd-client.o networking/nc.o networking/nslookup.o
-networking/tls.o networking/tls_aes.o networking/tls_aesgcm.o networking/tls_sp_c32.o
-networking/udhcp/dhcpd.o networking/udhcp/dumpleases.o networking/wget.o procps/top.o
-runit/runsv.o runit/sv.o shell/ash.o shell/hush.o shell/math.o sysklogd/syslogd_and_logger.o
-util-linux/acpid.o util-linux/hwclock.o util-linux/readprofile.o util-linux/script.o
-util-linux/volume_id/cramfs.o util-linux/volume_id/hfs.o util-linux/volume_id/sysv.o
+debianutils/start_stop_daemon.o editors/vi.o init/bootchartd.o libbb/appletlib.o libbb/duration.o
+libbb/getopt32.o libbb/hash_md5_sha.o libbb/pw_encrypt.o libbb/unicode.o libbb/xconnect.o
+libbb/xfuncs_printf.o libpwdgrp/uidgid_get.o loginutils/login.o loginutils/vlock.o
+mailutils/mail.o miscutils/conspy.o miscutils/crontab.o miscutils/fbsplash.o miscutils/hdparm.o
+miscutils/seedrng.o miscutils/time.o miscutils/ubi_tools.o networking/ftpd.o networking/httpd.o
+networking/ifplugd.o networking/ifupdown.o networking/inetd.o networking/libiproute/iplink.o
+networking/libiproute/ipneigh.o networking/libiproute/iproute.o networking/nbd-client.o
+networking/nc.o networking/nslookup.o networking/tls.o networking/tls_aes.o
+networking/tls_aesgcm.o networking/tls_sp_c32.o networking/udhcp/dhcpd.o
+networking/udhcp/dumpleases.o networking/wget.o procps/top.o runit/runsv.o runit/sv.o shell/ash.o
+shell/hush.o shell/math.o sysklogd/syslogd_and_logger.o util-linux/acpid.o util-linux/hwclock.o
+util-linux/readprofile.o util-linux/script.o util-linux/volume_id/cramfs.o
+util-linux/volume_id/hfs.o util-linux/volume_id/sysv.o
 """.split())
 
 BUSYBOX_CASES = [
@@ -62,6 +62,7 @@ BUSYBOX_CASES = [
     (0, ["sort", "-k2,2n", "keys"]),
     (1, ["sort", "-c", "input"]),
     (2, ["sort", "missing"]),
+    (0, ["find", "input", "-type", "f", "-print"]),
     (0, ["unzip", "-p", "valid.zip"]),
     (1, ["unzip", "-p", "truncated.zip"]),
     (0, ["od", "-t", "fL", "extended"]),
