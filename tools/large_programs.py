@@ -24,21 +24,13 @@ from pathlib import Path
 
 from real_programs import REPO, require_sources
 
-# A run with gcc providing the objects under test would tell us nothing.
-REQUIRED = {
-    "git": {"git.o", "builtin/add.o", "builtin/diff.o", "dir.o", "packfile.o", "builtin/gc.o"},
-    "redis-server": {"sha1.o", "crc64.o", "endianconv.o", "zipmap.o", "zmalloc.o",
-                     "dict.o", "ae.o", "setcpuaffinity.o", "server.o"},
-    "busybox": {"coreutils/od.o", "coreutils/test.o", "coreutils/sort.o", "coreutils/test_ptr_hack.o",
-                "libbb/makedev.o", "libbb/ptr_to_globals.o",
-                "libbb/lineedit_ptr_hack.o", "shell/ash_ptr_hack.o"},
-}
-
-BUSYBOX_REMAINING = set("""
-
-""".split())
+TARGET_COUNTS = {"git": 406, "redis-server": 93, "busybox": 571}
 
 BUSYBOX_CASES = [
+    (0, ["--list"]),
+    (0, ["ash", "-c", './busybox sort input | ./busybox tr a-z A-Z | ./busybox head -n 2']),
+    (0, ["find", "tree", "-type", "f", "-name", "*.bin"]),
+    (1, ["find", "missing", "-type", "f"]),
     (0, ["test", "1", "-eq", "1"]),
     (1, ["test", "1", "-eq", "2"]),
     (0, ["test", "-f", "input"]),
@@ -75,6 +67,7 @@ case " $* " in
             fi
             prev=$arg
         done ;;
+    *" -o busybox_unstripped "*) printf '%s\0' "$@" > busybox.argv || exit 1 ;;
     *" -o git "*) printf '%s\0' "$@" > git.argv || exit 1 ;;
 esac
 exec gcc "$@"
@@ -146,6 +139,34 @@ def compile_objects(root, jobs, kqcc, inputs):
         if len(sources) > 1 or not error.startswith(sources[0] + ":"):
             print("       " + ", ".join(sources))
     return built
+
+
+def verify_archive(root, archive):
+    # Compare payloads in member order, including any upstream assembly.
+    names = subprocess.check_output(["ar", "t", archive], cwd=root, text=True).splitlines()
+    members = [archive.parent / name for name in names]
+    contents = subprocess.check_output(["ar", "p", archive], cwd=root)
+    if contents != b"".join((root / obj).read_bytes() for obj in members):
+        raise SystemExit(f"stale archive members in {archive}")
+    return members
+
+
+def verify_busybox(root, built):
+    argv = (root / "busybox.argv").read_bytes().decode().rstrip("\0").split("\0")
+    linked = set()
+    for arg in argv:
+        if arg.endswith(".a"):
+            linked.update(verify_archive(root, Path(arg)))
+        elif arg == "applets/built-in.o":
+            # This is Kbuild's only nonempty partial link in this config.
+            subprocess.run(
+                ["gcc", "-no-pie", "-nostdlib", "-r", "-o", "verify.o", "applets/applets.o"],
+                cwd=root, check=True)
+            if (root / "verify.o").read_bytes() != (root / arg).read_bytes():
+                raise SystemExit("stale applet table")
+            linked.add(Path("applets/applets.o"))
+    if missing := built - linked:
+        raise SystemExit(f"missing BusyBox link inputs: {sorted(missing)}")
 
 
 def link_git(root, args, kqcc, built):
@@ -340,6 +361,13 @@ def smoke(exe):
             if count != 7:
                 raise SystemExit(f"unexpected Redis dictionary report: {report!r}")
             return [*results, report]
+        (Path(work) / "busybox").symlink_to(exe)
+        (Path(work) / "gzip").symlink_to(exe)
+        env["PATH"] = work
+        tree = Path(work) / "tree"
+        tree.mkdir()
+        (tree / "data.bin").write_bytes(bytes(range(256)) * 11)
+        (tree / "text file").write_text("one\ntwo\n")
         (Path(work) / "input").write_bytes(b"c\na\nb\n")
         (Path(work) / "keys").write_bytes(b"pear  12\nplum 3\napple  5\n")
         # Little-endian x87 values 1 + 2^-60 and 2^12000, each padded to 16 bytes.
@@ -358,9 +386,22 @@ def smoke(exe):
                 raise SystemExit(f"busybox {args}: expected exit {status}, got {result}")
             if status == 0 and args[0] != "test" and not result.stdout:
                 raise SystemExit(f"busybox {args}: missing output")
-            if (status == 2 or (status and args[0] in ("sort", "unzip"))) and not result.stderr:
+            if (status == 2 or (status and args[0] != "test")) and not result.stderr:
                 raise SystemExit(f"busybox {args}: missing diagnostic")
             results.append((args, result.returncode, result.stdout, result.stderr))
+        # Compare extracted paths and bytes. Archive timestamps can differ.
+        for args in (["tar", "-czf", "tree.tgz", "tree"], ["mkdir", "restored"],
+                     ["tar", "-xzf", "tree.tgz", "-C", "restored"]):
+            result = subprocess.run([exe, *args], cwd=work, env=env, capture_output=True,
+                                    check=True, timeout=30)
+            results.append((args, result.returncode, result.stdout, result.stderr))
+        def files(directory):
+            return {p.relative_to(directory): p.read_bytes()
+                    for p in directory.rglob("*") if p.is_file()}
+        restored = files(Path(work) / "restored" / "tree")
+        if restored != files(tree):
+            raise SystemExit(f"{exe}: archive round trip failed")
+        results.append(restored)
         return results
 
 
@@ -407,30 +448,29 @@ def check(name, src, jobs, kqcc):
             for _, flags in inputs:
                 if flags[-1].endswith(".kq.c"):
                     (root / flags[-1]).unlink()
-        required = REQUIRED[name]
+        if len(inputs) != TARGET_COUNTS[name]:
+            raise SystemExit(f"{name}: unexpected source count {len(inputs)}")
+        required = {str(obj) for obj, _ in inputs}
         if name == "git":
             if not any(obj == Path("builtin/gc.o") and "-DHAVE_SYSINFO" in flags
                        for obj, flags in inputs):
                 raise SystemExit("Git build did not enable sysinfo for builtin/gc.c")
-            required = required.union(str(obj) for obj, _ in inputs)
         if name == "redis-server":
-            if len(inputs) != 93:
-                raise SystemExit(f"expected 93 Redis sources, got {len(inputs)}")
-            required = {str(obj) for obj, _ in inputs}
             for obj in (exe, root / "networking.o"):
                 symbols = subprocess.check_output(["nm", "-S", obj], text=True)
                 entry = next(line.split() for line in symbols.splitlines()
                              if line.endswith(" io_threads_pending"))
                 if int(entry[0], 16) % 64 or int(entry[1], 16) != 128 * 64:
                     raise SystemExit(f"unexpected io_threads_pending in {obj}: {entry}")
-        if name == "busybox":
-            required = {str(obj) for obj, _ in inputs} - BUSYBOX_REMAINING
         missing = required.difference(map(str, built))
         if missing:
             raise SystemExit(f"missing kqcc objects: {', '.join(sorted(missing))}")
         if name == "redis-server":
             reference = Path(work) / "redis-gcc"
             shutil.copy(exe, reference)
+        if name == "busybox":
+            (root / "busybox.argv").unlink()
+            (root / "applets/built-in.o").unlink()
         exe.unlink()
         if name == "git":
             link_git(root, args[:-1], kqcc, built)
@@ -441,6 +481,9 @@ def check(name, src, jobs, kqcc):
                 raise SystemExit(f"gcc recompiled {obj} during linking")
         if name == "redis-server":
             check_redis(reference, exe)
+        if name == "busybox":
+            verify_busybox(root, built)
+            print(f"  verified {len(built)} C link inputs and {len(expected[0][2].splitlines())} applets")
         actual = smoke(exe)
         if actual != expected:
             raise SystemExit(f"{name}: expected {expected!r}, got {actual!r}")

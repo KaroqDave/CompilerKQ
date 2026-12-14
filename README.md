@@ -232,8 +232,8 @@ syscall
   kqcc compiles all 93 Redis server files. The bundled libraries and
   final link still use gcc. Threaded I/O, commands and four database
   reloads matched gcc over a private Unix socket.
-  kqcc compiles 571 of 571 BusyBox files,
-  including the `test`, `sort` and `od` implementations. BusyBox exit status,
+  kqcc compiles all 571 BusyBox C files. All 402 applet names, files
+  extracted from compressed archives, exit status,
   output and diagnostics matched gcc on successful and failing commands.
   [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
 - [Compilation benchmarks](#compilation-benchmarks) compare kqcc with
@@ -466,8 +466,8 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Next up is [compiling all of Redis and BusyBox](#compiling-all-of-redis-and-busybox),
-starting with step 45.
+Next up is [building and linking without gcc target objects](#building-and-linking-without-gcc-target-objects),
+starting with step 46.
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
 - [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
@@ -651,7 +651,7 @@ runs. A file can expose another error once its first one is fixed.
       constants, flexible member initialisers, function pointer conversions
       and returning a void expression. Reduce any newly exposed failures
       to tests and check each fix against gcc.
-- [ ] **45. All 571 BusyBox files.** Require every target C object from
+- [x] **45. All 571 BusyBox files.** Require every target C object from
       kqcc and verify that the final link keeps them. Compare the applet
       list and run the existing tests plus shell pipelines, file searches,
       archive round trips and failure cases. Check exit status, stdout,

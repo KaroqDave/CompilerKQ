@@ -162,8 +162,7 @@ kqcc links Git. Redis and BusyBox still use `gcc -no-pie`.
 
 The script reports the first error per rejected source, grouping identical
 diagnostics and listing the affected files for errors in headers.
-For Git the script requires every target object from kqcc.
-For Redis and BusyBox a normal rejection leaves the gcc object in place. A crash,
+The script requires every target C object from kqcc. A crash,
 timeout, missing required kqcc object, unexpected recompilation by gcc,
 failed command or difference in output fails the check. The smoke tests
 exercise only a subset of each project.
@@ -412,6 +411,8 @@ read and write counters increased. Bundled libraries still use gcc.
 
 The [BusyBox build log](BUSYBOX.md) records new objects, test coverage
 and first diagnostics by source. Step 38 compiled 501 of 571 files.
+Step 45 verified all 571 link inputs, compared 402 applet names and
+checked shell pipelines, file searches and gzip-compressed tar round trips.
 
 ### Compilation benchmarks
 

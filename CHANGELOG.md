@@ -123,6 +123,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Require all 571 BusyBox C objects. Check archive contents, the applet
+  list, shell pipelines, file searches and compressed tar round trips.
+
 - Support wide character constants, static flexible member initializers,
   void expression returns, void pointer arithmetic and function pointer
   conversions through void pointers. Handle GNU variadic comma pasting.

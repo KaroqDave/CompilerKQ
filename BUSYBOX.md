@@ -196,3 +196,11 @@ with `__GNUC__` but references the assembly symbol outside that guard.
 The forced-include wrapper supplies only its external declaration.
 kqcc takes the portable C hashing path. Kbuild supplies the original
 assembly objects.
+
+## Step 45 (571/571)
+
+No new sources or errors. The test required every C object, compared
+archive payloads in member order and checked the applet partial link.
+All 402 applet names matched. The command suite now also exercises
+`ash` pipelines, search success and failure and a compressed tar round
+trip. Extraction preserved both binary data and a filename with a space.
