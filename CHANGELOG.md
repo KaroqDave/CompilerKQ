@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Speed up machine code generation for integer expressions, loads, stores
+  and branches. Reuse space for pending jumps across functions.
+
 - Skip parsing unchanged function bodies with `--incremental` when their
   declarations and inputs match. `--stats` reports how many bodies were
   skipped. The cache now contains source text and expanded tokens.

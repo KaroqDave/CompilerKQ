@@ -128,7 +128,7 @@ impl Codegen {
             self.asm.ret();
         }
 
-        for (at, label) in std::mem::take(&mut self.jumps) {
+        while let Some((at, label)) = self.jumps.pop() {
             let target = self.labels[label.0 as usize].expect("every label is placed");
             self.patch(at, target);
         }
@@ -403,7 +403,14 @@ impl Codegen {
                 }
             }
             Expr::Binary(op, left, right, width) => {
-                self.operands(ast, left, right);
+                // Keep the literal across the recursive call so we only
+                // have to dispatch on the right operand once.
+                if let Expr::Int(value) = ast.expr(right) {
+                    self.expr(ast, left);
+                    self.asm.mov_int(Reg::Rcx, value);
+                } else {
+                    self.operands(ast, left, right);
+                }
                 self.binary_op(op, width);
             }
             Expr::LogicalAnd(..) | Expr::LogicalOr(..) => {
@@ -572,10 +579,12 @@ impl Codegen {
     }
 
     /// Loads a constant or a variable into `reg`, touching nothing else.
+    /// Inlining lets the caller specialise for a known destination register
+    /// and reuse the expression it just matched.
+    #[inline(always)]
     fn load_simple(&mut self, ast: &Ast, reg: Reg, id: ExprId) {
         match ast.expr(id) {
-            Expr::Int(0) => self.asm.xor(reg, reg),
-            Expr::Int(value) => self.asm.mov_imm(reg, value),
+            Expr::Int(value) => self.asm.mov_int(reg, value),
             Expr::Number(value, width) => {
                 self.asm.mov_bits(
                     reg,
@@ -847,6 +856,9 @@ impl Asm {
             .extend([opcode, 0xC0 | (reg.low() << 3) | rm.low()]);
     }
 
+    // The opcode is known at each call site, so the prefix checks can
+    // be resolved while compiling kqcc.
+    #[inline(always)]
     fn op_mem(&mut self, opcode: u8, reg: Reg, mem: Mem, wide: bool) {
         let base = match mem {
             Mem::Slot(_) => Reg::Rbp,
@@ -856,19 +868,18 @@ impl Asm {
         if matches!(opcode, 0xBE | 0xBF | 0xB6 | 0xB7) {
             self.code.push(0x0F); // movsx or movzx
         }
-        self.code.push(opcode);
         let modrm = (reg.low() << 3) | base.low();
         match mem {
             Mem::Slot(slot) => match i8::try_from(slot) {
-                Ok(short) => self.code.extend([0x40 | modrm, short as u8]),
+                Ok(short) => self.code.extend([opcode, 0x40 | modrm, short as u8]),
                 Err(_) => {
-                    self.code.push(0x80 | modrm);
-                    self.code.extend(slot.to_le_bytes());
+                    let [a, b, c, d] = slot.to_le_bytes();
+                    self.code.extend([opcode, 0x80 | modrm, a, b, c, d]);
                 }
             },
             Mem::Indirect(_) => {
                 debug_assert!(!matches!(base.low(), 4 | 5)); // would need SIB or displacement
-                self.code.push(modrm);
+                self.code.extend([opcode, modrm]);
             }
         }
     }
@@ -886,15 +897,21 @@ impl Asm {
         if reg.is_extended() {
             self.code.push(0x41);
         }
-        self.code.push(0xB8 | reg.low());
-        self.code.extend(value.to_le_bytes());
+        let [a, b, c, d] = value.to_le_bytes();
+        self.code.extend([0xB8 | reg.low(), a, b, c, d]);
+    }
+
+    fn mov_int(&mut self, reg: Reg, value: i32) {
+        if value == 0 {
+            self.xor(reg, reg);
+        } else {
+            self.mov_imm(reg, value);
+        }
     }
 
     fn mov_bits(&mut self, reg: Reg, value: u64) {
-        if value == 0 {
-            self.xor(reg, reg);
-        } else if let Ok(low) = u32::try_from(value) {
-            self.mov_imm(reg, low as i32);
+        if let Ok(low) = u32::try_from(value) {
+            self.mov_int(reg, low as i32);
         } else {
             self.code
                 .extend([0x48 | u8::from(reg.is_extended()), 0xB8 | reg.low()]);
@@ -1034,6 +1051,7 @@ impl Asm {
     }
 
     /// Extend the dividend into rdx:rax, then divide by rcx.
+    #[inline]
     fn divide(&mut self, wide: bool, unsigned: bool) {
         if unsigned {
             self.xor(Reg::Rdx, Reg::Rdx);
@@ -1068,8 +1086,8 @@ impl Asm {
     /// Sets `eax` to 1 if `cond` holds and to 0 otherwise: `setcc al`, then
     /// `movzx eax, al`.
     fn set_eax(&mut self, cond: Cond) {
-        self.code.extend([0x0F, 0x90 | cond as u8, 0xC0]);
-        self.code.extend([0x0F, 0xB6, 0xC0]);
+        self.code
+            .extend([0x0F, 0x90 | cond as u8, 0xC0, 0x0F, 0xB6, 0xC0]);
     }
 
     /// `push reg`, all 64 bits.
@@ -1128,26 +1146,20 @@ impl Asm {
     /// Emits a call with an empty displacement and returns where the
     /// displacement is, for `Codegen::patch`.
     fn call(&mut self) -> usize {
-        self.code.push(0xE8);
-        self.displacement()
+        self.code.extend([0xE8, 0, 0, 0, 0]);
+        self.code.len() - 4
     }
 
     /// Emits a jump, like `call`.
     fn jmp(&mut self) -> usize {
-        self.code.push(0xE9);
-        self.displacement()
+        self.code.extend([0xE9, 0, 0, 0, 0]);
+        self.code.len() - 4
     }
 
     /// Emits a conditional jump, like `call`.
     fn jcc(&mut self, cond: Cond) -> usize {
-        self.code.extend([0x0F, 0x80 | cond as u8]);
-        self.displacement()
-    }
-
-    fn displacement(&mut self) -> usize {
-        let at = self.code.len();
-        self.code.extend([0; 4]);
-        at
+        self.code.extend([0x0F, 0x80 | cond as u8, 0, 0, 0, 0]);
+        self.code.len() - 4
     }
 }
 
@@ -1184,8 +1196,7 @@ pub fn startup(main: u64, libc_start: Option<u64>) -> Vec<u8> {
 
 impl Asm {
     fn jump_via_slot(&mut self) {
-        self.code.extend([0xff, 0x25]);
-        self.displacement();
+        self.code.extend([0xff, 0x25, 0, 0, 0, 0]);
     }
 }
 

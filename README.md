@@ -128,6 +128,10 @@ syscall
   reuses storage for nested declarators and looks up function types by
   signature. [Parser measurements](CONTRIBUTING.md#faster-parsing) compare
   build times and allocation counts.
+- **Code generation** handles integer literals directly in binary expressions
+  and writes common instructions in a single buffer append.
+  [Measurements](CONTRIBUTING.md#code-generation-fast-paths) compare emission
+  time and total build time.
 - **Preprocessing:** quoted and angle-bracket includes, `#pragma once`,
   `#define`, `#undef`, object-like, function-like and variadic macros,
   `#` and `##`, conditional groups, `defined`, `#error`, `#warning`, `#line`, line
@@ -405,8 +409,9 @@ and retain the built-in linker.
 - [ ] **20. Persistent header cache.** Reuse scanned system headers across
       invocations. Detect header changes and evaluate directives in each
       translation unit's macro environment.
-- [ ] **21. Code generation fast paths.** Reduce the time it takes to
+- [x] **21. Code generation fast paths.** Reduce the time it takes to
       emit machine code for common expressions.
+      [Measurements](CONTRIBUTING.md#code-generation-fast-paths).
 - [ ] **22. C11 compatibility.** Address remaining language and ABI gaps.
       Test calls between kqcc and gcc in both directions.
 - [ ] **23. More real programs.** Try building and testing larger projects

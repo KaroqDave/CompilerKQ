@@ -646,6 +646,42 @@ memory on a warm build. In five separate `--stats` runs on unchanged
 inputs, median peak RSS rose from 45,260 to 52,908 KiB for the generated
 file and from 35,632 to 41,000 KiB for SQLite.
 
+#### Code generation fast paths
+
+On the generated file, step 20 spent 5.5% of user CPU samples in
+`Codegen::expr` and 2.5% in `Codegen::load_simple`. These are shares of
+the whole compile, using the [step 17 profiler](#step-17-profiles) over
+15 serial builds in one recording. The generated object alone contained
+153,224 loads of the constant 1024 into `ecx`, mostly for remainders.
+
+Step 21 keeps a right-hand `int` literal while emitting the left operand,
+so the generator can load the literal without inspecting the node again.
+Inlining simple loads and memory encodings lets Rust specialise them for
+known registers and opcodes. Appending instruction bytes together saves
+capacity checks. Patching jumps now leaves the buffer available to the
+next function.
+
+| Input | Step 20 build (ms) | Step 21 build (ms) | Step 20 machine code (ms) | Step 21 machine code (ms) |
+|---|---:|---:|---:|---:|
+| Return 42 | 0.353 | 0.352 | <0.001 | <0.001 |
+| stdio | 1.493 | 1.491 | 0.002 | 0.002 |
+| Generated 3,000 | 100.271 | 97.409 | 16.108 | 14.329 |
+| Lua | 180.437 | 180.048 | 1.494 | 1.411 |
+| SQLite | 107.916 | 107.891 | 5.534 | 5.129 |
+
+These are medians for release builds on logical CPU 4 of the
+[README machine](README.md#compilation-benchmarks). Use the five serial
+benchmark inputs and flags with one `-c` process per file and caching off.
+Use `benchmark.py`'s `sample` and `measure` with one warm-up and 12 timed
+rounds, alternating which compiler runs first. Repeat separately with
+`--stats`, summing machine code time across files before taking the median.
+
+Machine code generation took 11% less time on the generated file, 5.6%
+less on Lua and 7.3% less on SQLite. The full generated build took 2.9%
+less time. The other build times changed by less than 1%. All five
+builds produced byte-for-byte identical objects across the two versions.
+The generated program, Lua and SQLite also passed the gcc comparisons.
+
 ## Code style
 
 - `cargo fmt` decides the formatting.

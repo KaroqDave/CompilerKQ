@@ -57,8 +57,9 @@ and retain the built-in linker.
 - [ ] **20. Persistent header cache.** Reuse scanned system headers across
       invocations. Detect header changes and evaluate directives in each
       translation unit's macro environment.
-- [ ] **21. Code generation fast paths.** Reduce the time it takes to
+- [x] **21. Code generation fast paths.** Reduce the time it takes to
       emit machine code for common expressions.
+      [Measurements](CONTRIBUTING.md#code-generation-fast-paths).
 - [ ] **22. C11 compatibility.** Address remaining language and ABI gaps.
       Test calls between kqcc and gcc in both directions.
 - [ ] **23. More real programs.** Try building and testing larger projects
