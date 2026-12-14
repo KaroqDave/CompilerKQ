@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Refresh the five serial compilation benchmarks after step 16 and
+  report extended benchmark results and compiler profiles.
+
 - Speed up lexical scanning with SSE2. The lexer and preprocessor share
   searches for line endings and block comment delimiters.
 

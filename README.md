@@ -149,6 +149,8 @@ syscall
   [Build and compare them locally](CONTRIBUTING.md#real-programs).
 - [Compilation benchmarks](#compilation-benchmarks) compare kqcc with
   gcc, clang and tcc on small files, generated C, Lua and SQLite.
+  [Compiler profiles](CONTRIBUTING.md#step-17-profiles) show how much
+  time kqcc spends preprocessing, parsing and generating machine code.
 - [Compilation statistics](CONTRIBUTING.md#profiling-kqcc) with `--stats`:
   stage timings, token and macro counts, allocations and peak resident memory.
 - **Parallel compilation** of independent source files with a shared job
@@ -309,30 +311,32 @@ programs and check things the test suite cannot see.
 ## Compilation benchmarks
 
 Median wall time in **milliseconds** for a serial build from C source to
-object files. Each compiler had one warm-up and eight timed runs. The
-timer includes process startup and preprocessing. Linking and checking
-the resulting programs happen afterwards.
+object files, with one process per source and incremental caching off.
+Each compiler had one warm-up and eight timed runs. The timer includes
+process startup and preprocessing. Linking and checking the resulting
+programs happen afterwards.
 
 | Input | kqcc | gcc -O0 | clang -O0 | tcc |
 |-------|-----:|--------:|----------:|----:|
-| [Return 42](tests/run/return_42.c) | 0.354 | 4.810 | 6.049 | 0.466 |
-| [stdio.h and output](tests/run/stdio.c) | 1.513 | 6.082 | 7.130 | 0.907 |
-| 3,000 generated functions, one file | 122.3 | 5990.1 | 1297.5 | 104.6 |
-| Lua 5.4.8, 34 files | 193.1 | 764.1 | 456.4 | 71.7 |
-| SQLite 3.50.4, engine and shell | 134.0 | 1883.5 | 495.8 | 52.1 |
+| [Return 42](tests/run/return_42.c) | 0.374 | 4.836 | 6.096 | 0.477 |
+| [stdio.h and output](tests/run/stdio.c) | 1.488 | 6.118 | 7.113 | 0.916 |
+| 3,000 generated functions, one file | 121.544 | 5990.109 | 1293.020 | 104.914 |
+| Lua 5.4.8, 34 files | 180.158 | 765.082 | 455.235 | 71.995 |
+| SQLite 3.50.4, engine and shell | 112.429 | 1879.041 | 495.360 | 52.042 |
 
-On this machine kqcc compiled all five inputs faster than gcc and clang.
-tcc was fastest on four of them. The smallest input mostly measures the
-cost of starting a compiler.
+On this machine kqcc beat gcc and clang on all five inputs. It beat tcc
+on one of five, short of the [three-input goal](#compilation-speed-and-c-compatibility).
+The smallest percentage gap was on the generated program, where kqcc took
+15.9% longer than tcc.
 
 This run used logical CPU 4 on an AMD Ryzen 9 9950X3D running Linux
-7.3.8, Python 3.14.10, the step 9 build of kqcc compiled with
+7.3.8-1-cachyos, Python 3.14.10, kqcc 0.1.0 at `4fbd5d1` compiled with
 `cargo build --release` (rustc 1.100.1), gcc 16.2.1, clang 23.1.7 and
 tcc 0.9.28rc (2026-01-17).
 gcc and clang used `-std=c11 -O0`. The three reference compilers used
 `-w` to suppress warnings on the generated expressions and other inputs.
 [Reproduce the measurements](CONTRIBUTING.md#compilation-benchmarks) or
-[compare the preprocessing changes](CONTRIBUTING.md#preprocessor-measurements).
+[see the ranges and extended results](CONTRIBUTING.md#step-17-benchmarks).
 
 Use `tools/benchmark.py --extended` to measure startup, repeated system
 headers, macro expansion and native multi-file builds separately.
@@ -378,7 +382,7 @@ The next milestone is to beat `tcc` on median serial build time for at
 least three of the five existing benchmarks. Keep kqcc dependency-free
 and retain the built-in linker.
 
-- [ ] **17. Fresh benchmarks and profiling.** Repeat the five benchmarks
+- [x] **17. Fresh benchmarks and profiling.** Repeat the five benchmarks
       against gcc, clang and tcc after step 16. Update the published
       results and identify where kqcc spends the most time.
 - [ ] **18. Faster parsing.** Reduce the cost of parsing expressions,

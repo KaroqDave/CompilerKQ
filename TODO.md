@@ -44,7 +44,7 @@ The next milestone is to beat `tcc` on median serial build time for at
 least three of the five existing benchmarks. Keep kqcc dependency-free
 and retain the built-in linker.
 
-- [ ] **17. Fresh benchmarks and profiling.** Repeat the five benchmarks
+- [x] **17. Fresh benchmarks and profiling.** Repeat the five benchmarks
       against gcc, clang and tcc after step 16. Update the published
       results and identify where kqcc spends the most time.
 - [ ] **18. Faster parsing.** Reduce the cost of parsing expressions,
@@ -67,17 +67,18 @@ Not planned: optimisation, other operating systems or processors, and C++.
 This is a copy of the [roadmap in the README](README.md#roadmap). Tick a step
 in both places when it is finished.
 
-## Next up — step 17
+## Next up — step 18
 
-The [published results](README.md#compilation-benchmarks) are from step 9.
-Use the [benchmark instructions](CONTRIBUTING.md#compilation-benchmarks)
-to repeat the eight-run comparison with Lua 5.4.8 and SQLite 3.50.4.
-Keep incremental caching off for the serial comparison.
+Start with lookahead in `Parser::parenthesized_type`. The
+[step 17 profiles](CONTRIBUTING.md#step-17-profiles) found 486,584
+lookahead scans there on the generated file. Try reusing the token
+when the parser consumes it. Check casts, parenthesised expressions,
+typedef shadowing and error positions on both direct and preprocessed
+input.
 
-Run `tools/benchmark.py --extended` and collect
-[profiles](CONTRIBUTING.md#profiling-kqcc) separately from the timed runs.
-Record the compiler versions, machine, medians and ranges. Use the profiles
-to choose the first parsing bottleneck to investigate in step 18.
+Compare against the [serial benchmarks](README.md#compilation-benchmarks)
+with caching off. Measure the effect on Lua and SQLite as well as the
+generated file before deciding whether to keep the change.
 
 ## Review findings
 

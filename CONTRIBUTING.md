@@ -217,6 +217,89 @@ Use `--stats` to locate work, not to compare compiler speeds: instrumentation
 adds overhead, particularly on short lines. Run the benchmark and `perf stat`
 without it. Hardware counters require permission to use Linux perf events.
 
+#### Step 17 benchmarks
+
+The step 17 compiler at `4fbd5d1` used the same machine, compiler versions
+and eight-round serial command as the [README](README.md#compilation-benchmarks).
+Each cell gives the median and range in milliseconds. This build beat
+tcc on one input and took 15.9% longer on the generated program.
+
+| Input | kqcc | gcc -O0 | clang -O0 | tcc |
+|---|---:|---:|---:|---:|
+| Return 42 | 0.374 (0.362–0.396) | 4.836 (4.802–5.230) | 6.096 (6.004–6.634) | 0.477 (0.462–0.503) |
+| stdio | 1.488 (1.480–1.498) | 6.118 (6.100–6.130) | 7.113 (7.076–7.152) | 0.916 (0.910–0.927) |
+| Generated 3,000 | 121.544 (121.029–122.042) | 5990.109 (5980.498–6004.281) | 1293.020 (1290.577–1295.807) | 104.914 (104.588–105.396) |
+| Lua | 180.158 (180.011–180.275) | 765.082 (764.275–767.184) | 455.235 (453.690–455.648) | 71.995 (71.910–72.350) |
+| SQLite | 112.429 (111.846–112.790) | 1879.041 (1873.754–1881.389) | 495.360 (492.190–496.575) | 52.042 (51.577–52.176) |
+
+The extended run used logical CPUs 4–7 so that four workers could run
+at once. Each cell gives the median and range in milliseconds after one
+warm-up and five timed rounds.
+
+```sh
+taskset -c 4-7 tools/benchmark.py --extended --jobs 4 --runs 5 --lua-src lua-5.4.8/src
+```
+
+| Compiler | Version query | Nine files sharing headers | 1,024 macro calls | Lua |
+|---|---:|---:|---:|---:|
+| kqcc | 0.317 (0.299–0.388) | 18.693 (18.685–18.776) | 3.564 (3.533–3.577) | 181.438 (181.049–181.723) |
+| gcc -O0 | 0.514 (0.453–0.662) | 58.535 (57.564–58.867) | 18.679 (18.170–19.074) | 778.542 (771.052–781.753) |
+| clang -O0 | 5.876 (5.675–6.224) | 70.290 (69.122–73.440) | 12.451 (12.332–12.619) | 472.537 (471.839–479.676) |
+| tcc | 0.302 (0.294–0.328) | 12.924 (12.150–13.247) | 1.458 (1.417–1.511) | 72.175 (70.974–72.644) |
+| kqcc `-j1` | — | 9.968 (9.719–10.391) | — | 114.137 (113.643–114.585) |
+| kqcc `-j4` | — | 4.722 (4.679–4.910) | — | 40.009 (39.747–40.779) |
+
+The first four rows use one process per source. The last two pass all
+sources to one kqcc process, allowing it to share scanned headers. Even
+with one worker, that cut median build time by 47% for the nine files
+and 37% for Lua. Only the serial run on CPU 4 counts towards the roadmap
+goal.
+
+#### Step 17 profiles
+
+Parsing dominated the generated file. Preprocessing took the most time
+on stdio, Lua and SQLite. For Lua alone, scanning and tokenising lines
+took 47.401 ms, more than twice the time spent parsing.
+
+| Input | Preprocessing (ms) | Parsing (ms) | Machine code (ms) | Allocations |
+|---|---:|---:|---:|---:|
+| Return 42 | 0.001 | 0.007 | <0.001 | 31 |
+| stdio | 1.157 | 0.072 | 0.002 | 3,186 |
+| Generated 3,000 | 2.761 | 100.011 | 16.420 | 11,481 |
+| Lua | 156.210 | 23.246 | 1.509 | 712,883 |
+| SQLite | 72.396 | 40.726 | 5.642 | 238,195 |
+| Nine files sharing headers | 16.586 | 1.036 | 0.010 | 49,616 |
+| 1,024 macro calls | 2.126 | 1.064 | 0.074 | 17,578 |
+
+These are separate `--stats -c` measurements on CPU 4 with the same
+sources and flags, one process per file. Sum each stage across the files
+in a build, discard one warm-up and take the median of five builds.
+Parsing includes on-demand lexing. Preprocessing includes header reads.
+The table omits the initial source read, object generation and output write.
+
+To locate work within each stage, run the following five times per input
+and take the median share of user CPU time for each function. For SQLite
+use `sqlite-amalgamation-3500400/sqlite3.c` alone.
+
+```sh
+tools/random_programs.py --emit 1 --functions 3000 > target/generated.c
+src=target/generated.c
+taskset -c 4 perf record -o target/kqcc.perf -e cpu-clock:u -F 9999 -- \
+    target/release/kqcc -c "$src" -o target/profile.o
+perf report -i target/kqcc.perf --stdio --no-children
+```
+
+On the generated input, `Lexer::read` accounted for 20.2% of samples,
+`Parser::binary` 7.7% and `Parser::primary` 7.7%. On the SQLite engine,
+`tokenize_into` led at 11.8% and `Lexer::read` accounted for 3.7%.
+
+On direct source input, `Lexer::peek` scans a token and restores the byte
+position, so consuming it scans it again.
+On the generated file, `--stats -c` counted 3,307,091 scans against
+2,787,136 tokens with `--stats -E`. Temporary counters confirmed 519,955
+lookahead scans, including 486,584 from the step 17 parser checking
+whether a type follows `(` in `Parser::parenthesized_type`.
+
 #### Preprocessor measurements
 
 Step 9 used the command above on the [README benchmark machine](README.md#compilation-benchmarks).
