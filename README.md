@@ -145,7 +145,8 @@ syscall
   before its tag or after its closing brace. Packed records have byte
   alignment and no padding between struct members. This gives glibc's
   [`struct epoll_event`](tests/run/epoll_wait.c) a 12-byte stride with
-  `data` at offset 4.
+  `data` at offset 4. Record definitions accept power-of-two alignments
+  through 64 bytes. Above 16, use static storage and pass by pointer.
 - **Strings and character constants** with simple, octal and hexadecimal
   escapes. Ordinary and `u8` strings accept UTF-8 text and `\u` and `\U`
   escapes. Adjacent strings concatenate. Character constants must fit
@@ -214,11 +215,10 @@ syscall
   kqcc compiled all 406 target C files for Git 2.49.0 and linked the
   executable with its built-in linker and `-lz`. Repository operations
   matched gcc, including packing and reading back a tree and blob.
-  Mixed builds of Redis and BusyBox passed smoke tests with the system linker.
-  kqcc compiles 92 of 93 Redis files, including the server, dictionary
-  and event loop. Commands and database reloads matched gcc over a private
-  Unix socket. Only `networking.c` still needs gcc for a 64-byte aligned
-  struct. kqcc compiles 468 of 571 BusyBox files,
+  kqcc compiles all 93 Redis server files. The bundled libraries and
+  final link still use gcc. Threaded I/O, commands and four database
+  reloads matched gcc over a private Unix socket.
+  kqcc compiles 468 of 571 BusyBox files,
   including the `test`, `sort` and `od` implementations. BusyBox exit status,
   output and diagnostics matched gcc on successful and failing commands.
   [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
@@ -453,7 +453,7 @@ headers, macro expansion and native multi-file builds separately.
 ## Roadmap
 
 Next up is [compiling all of Redis and BusyBox](#compiling-all-of-redis-and-busybox),
-starting with the last Redis server object in step 37.
+starting with step 38.
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
 - [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
@@ -603,7 +603,7 @@ Record newly compiled files, the first error in each remaining file and
 which new objects the tests exercise. Require the new objects on subsequent
 runs. A file can expose another error once its first one is fixed.
 
-- [ ] **37. All 93 Redis server files.** Support the 64-byte alignment of
+- [x] **37. All 93 Redis server files.** Support the 64-byte alignment of
       `threads_pending` in `networking.c`. Compare size, alignment, array
       stride and the address of `io_threads_pending` with gcc. Require all
       93 objects from kqcc. Run the six upstream tests, socket commands

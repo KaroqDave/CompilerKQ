@@ -320,6 +320,9 @@ impl<'a, 'input> Parser<'a, 'input> {
     }
 
     fn reserve(&mut self, size: u32, align: u32, pos: u32) -> Result<Slot, Error> {
+        if align > 16 {
+            return Err(Error::at(pos, "stack alignment above 16 is not supported"));
+        }
         self.frame_used = (self.frame_used + size).next_multiple_of(align);
         if self.frame_used > MAX_FRAME {
             return Err(Error::at(pos, "function stack frame is too large"));

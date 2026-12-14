@@ -99,6 +99,7 @@ pub enum DataRef {
 pub struct Data {
     pub bytes: Vec<u8>,
     pub bss: u32,
+    pub align: u32,
     /// Pointer initializers: byte offset, target object and byte addend.
     pub pointers: Vec<(u32, DataRef, i64)>,
     /// Internal-linkage names in the combined function/object symbol order.

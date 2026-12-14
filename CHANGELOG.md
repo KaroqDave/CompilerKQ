@@ -123,6 +123,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Support 64-byte aligned records in static storage and compile all
+  93 Redis server sources. Test threaded reads and writes with 16 clients.
+
 - Support automatic variable-length arrays, runtime strides and `sizeof`,
   including multidimensional array parameters. Accept UTF-8 in ordinary
   and `u8` strings and encode `\u` and `\U` escapes.

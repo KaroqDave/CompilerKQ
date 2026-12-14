@@ -126,6 +126,12 @@ impl<'a> Parser<'a, '_> {
                 "cannot initialize a variable length array",
             ));
         }
+        if self.types[ty].align > 16 {
+            return Err(Error::at(
+                token.start,
+                "stack alignment above 16 is not supported",
+            ));
+        }
         let address = self.reserve(16, 8, token.start)?;
         self.add_local(token, address, ty)?;
         self.vlas.enter(Some(address + 8));

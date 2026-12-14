@@ -400,28 +400,47 @@ impl<'a> Parser<'a, '_> {
         Ok(())
     }
 
-    fn packed_attribute(&mut self) -> Result<bool, Error> {
+    fn record_attribute(&mut self, ast: &mut Ast) -> Result<(bool, u32), Error> {
         use TokenKind::*;
         if self.tok.kind != Ident || self.text(self.tok) != "__attribute__" {
-            return Ok(false);
+            return Ok((false, 1));
         }
         self.bump()?;
         self.expect(LParen, "'('")?;
         self.expect(LParen, "'('")?;
-        if !matches!(self.text(self.tok), "packed" | "__packed__") {
-            return Err(self.unexpected("a packed record attribute"));
-        }
-        self.bump()?;
+        let attr = self.bump()?;
+        let result = match self.text(attr) {
+            "packed" | "__packed__" => (true, 1),
+            "aligned" | "__aligned__" => (false, self.alignment_value(ast, 64)?),
+            _ => return Err(Error::at(attr.start, "expected packed or aligned")),
+        };
         self.expect(RParen, "')'")?;
         self.expect(RParen, "')'")?;
-        Ok(true)
+        Ok(result)
+    }
+
+    pub(super) fn alignment_value(&mut self, ast: &mut Ast, max: u32) -> Result<u32, Error> {
+        self.expect(TokenKind::LParen, "'('")?;
+        let pos = self.tok.start;
+        let expr = self.assignment(ast)?;
+        let align = constants::integer(ast, expr.id)
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| n.is_power_of_two() && *n <= max)
+            .ok_or_else(|| {
+                Error::at(
+                    pos,
+                    format!("expected a power-of-two alignment up to {max}"),
+                )
+            })?;
+        self.expect(TokenKind::RParen, "')'")?;
+        Ok(align)
     }
 
     fn record(&mut self, ast: &mut Ast) -> Result<Ty, Error> {
         use TokenKind::*;
         let token = self.bump()?;
         let union = token.kind == KwUnion;
-        let packed = self.packed_attribute()?;
+        let (packed, requested) = self.record_attribute(ast)?;
         let pos = token.start;
         let ty = if self.tok.kind == Ident {
             let tag = self.bump()?;
@@ -450,6 +469,9 @@ impl<'a> Parser<'a, '_> {
             self.types.new_struct(union)
         };
         if !self.eat(LBrace)? {
+            if requested > 1 {
+                return Err(self.unexpected("an aligned record definition"));
+            }
             if packed {
                 return Err(self.unexpected("a packed record definition"));
             }
@@ -590,14 +612,20 @@ impl<'a> Parser<'a, '_> {
         }
         // glibc places the attribute after the closing brace, Redis
         // before the tag. Only now do we know the final offsets.
-        if self.packed_attribute()? || packed {
+        let (tail_packed, tail_align) = self.record_attribute(ast)?;
+        let requested = requested.max(tail_align);
+        align = align.max(requested);
+        if end.div_ceil(8).next_multiple_of(u64::from(align)) > i32::MAX as u64 {
+            return Err(Error::at(pos, "struct is too large"));
+        }
+        if tail_packed || packed {
             if let Some(start) = bit_field {
                 return Err(Error::at(
                     start,
                     "bit-fields in packed records are not supported",
                 ));
             }
-            self.types.define_packed(ty, fields);
+            self.types.define_packed(ty, fields, requested);
             return Ok(ty);
         }
         self.types.define_struct(

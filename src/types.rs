@@ -92,7 +92,7 @@ impl Layout {
     // _Alignof or the layout of arrays inside records.
     pub fn object_align(self) -> u32 {
         if matches!(self.kind, Kind::Array(..)) && self.size >= 16 {
-            16
+            self.align.max(16)
         } else {
             self.align
         }
@@ -395,7 +395,7 @@ impl<'a> Types<'a> {
         id
     }
 
-    pub fn define_packed(&mut self, ty: Ty, mut fields: Vec<Field<'a>>) {
+    pub fn define_packed(&mut self, ty: Ty, mut fields: Vec<Field<'a>>, align: u32) {
         let mut size = 0;
         let mut integer_bytes = 0;
         for field in &mut fields {
@@ -405,7 +405,13 @@ impl<'a> Types<'a> {
             }
             size = size.max(field.offset + self[field.ty].size);
         }
-        self.define_struct(ty, fields, size, 1, integer_bytes);
+        self.define_struct(
+            ty,
+            fields,
+            size.next_multiple_of(align),
+            align,
+            integer_bytes,
+        );
     }
 
     pub fn define_struct(
@@ -547,6 +553,12 @@ impl<'a> Types<'a> {
     pub fn abi(&self, ty: Ty, pos: u32) -> Result<Abi, Error> {
         use AbiClass::*;
         let layout = self[ty];
+        if layout.align > 16 {
+            return Err(Error::at(
+                pos,
+                "cannot pass an over-aligned record by value",
+            ));
+        }
         let classes = if let Kind::Struct(i) = layout.kind {
             layout.complete_size(pos)?;
             if self.flexible(ty) {

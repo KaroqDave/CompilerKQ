@@ -11,6 +11,8 @@ import argparse
 import os
 import re
 import shutil
+import signal
+from contextlib import ExitStack
 import socket
 import subprocess
 import tempfile
@@ -170,9 +172,42 @@ def redis_command(stream, *args):
     return line[:-2]
 
 
+def threaded_io(server, work, command):
+    # Queue a whole batch before the event loop runs. Redis handles small
+    # batches on the main thread even when I/O threads are enabled.
+    with ExitStack() as stack:
+        clients = []
+        for _ in range(16):
+            client = stack.enter_context(socket.socket(socket.AF_UNIX))
+            client.settimeout(5)
+            client.connect(str(work / "server.sock"))
+            stream = stack.enter_context(client.makefile("rwb"))
+            if redis_command(stream, "PING") != b"+PONG":
+                raise SystemExit("Redis client connection failed")
+            clients.append(stream)
+        for _ in range(3):
+            server.send_signal(signal.SIGSTOP)
+            os.waitpid(server.pid, os.WUNTRACED)
+            try:
+                for stream in clients:
+                    stream.write(b"PING\r\n")
+                    stream.flush()
+            finally:
+                server.send_signal(signal.SIGCONT)
+            for stream in clients:
+                if stream.readline(64) != b"+PONG\r\n":
+                    raise SystemExit("threaded Redis PING failed")
+        stats = command("INFO", "stats")
+        for op in (b"reads", b"writes"):
+            if not re.search(rb"io_threaded_" + op + rb"_processed:[1-9]", stats):
+                raise SystemExit(f"no threaded Redis {op!r}")
+
+
 def redis_session(exe, work, populate):
     args = [exe, "--port", "0", "--unixsocket", "server.sock", "--unixsocketperm", "700",
             "--save", "", "--appendonly", "no", "--dir", ".", "--dbfilename", "dump.rdb"]
+    if populate:
+        args += ["--io-threads", "2", "--io-threads-do-reads", "yes"]
     log = work / "server.log"
     with log.open("wb") as output, subprocess.Popen(
             args, cwd=work, stdout=output, stderr=subprocess.STDOUT) as server:
@@ -196,6 +231,7 @@ def redis_session(exe, work, populate):
                     ping = command("PING")
                     writes = []
                     if populate:
+                        threaded_io(server, work, command)
                         writes = [
                             command("SET", "data", b"one\0two\r\nthree"),
                             command("INCRBY", "counter", "4294967297"),
@@ -352,6 +388,16 @@ def check(name, src, jobs, kqcc):
                        for obj, flags in inputs):
                 raise SystemExit("Git build did not enable sysinfo for builtin/gc.c")
             required = required.union(str(obj) for obj, _ in inputs)
+        if name == "redis-server":
+            if len(inputs) != 93:
+                raise SystemExit(f"expected 93 Redis sources, got {len(inputs)}")
+            required = {str(obj) for obj, _ in inputs}
+            for obj in (exe, root / "networking.o"):
+                symbols = subprocess.check_output(["nm", "-S", obj], text=True)
+                entry = next(line.split() for line in symbols.splitlines()
+                             if line.endswith(" io_threads_pending"))
+                if int(entry[0], 16) % 64 or int(entry[1], 16) != 128 * 64:
+                    raise SystemExit(f"unexpected io_threads_pending in {obj}: {entry}")
         missing = required.difference(map(str, built))
         if missing:
             raise SystemExit(f"missing kqcc objects: {', '.join(sorted(missing))}")

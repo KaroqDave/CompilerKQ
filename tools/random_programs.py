@@ -75,6 +75,8 @@ class Generator:
 _Noreturn void exit(int);
 typedef unsigned long long Word;
 union Choice {{ Word wide; double real; }};
+struct __attribute__((aligned(64))) Pending {{ Word n; }};
+static struct Pending pending[2];
 struct PackedEntry {{ unsigned char tag; Word value; }} __attribute__((packed));
 struct Parts {{ unsigned low : {bits}; signed long high : 7; Word part : {wide}; }};
 enum Mode {{ OFF, ON }};
@@ -96,6 +98,7 @@ static int fold(int n, ...) {{
     struct Parts b = {{ .low = (unsigned)op(u.wide), .high = {rng.randrange(-64, 64)} }};
     int v[4] __attribute__((aligned({align}))) = {{ [{index}] = (int)(f * {scale}) }};
     asm volatile ("" ::: "memory");
+    if ((Word)&pending[1] % 64 || sizeof(pending) != 128) exit(1);
     if ((unsigned long)v % {align}) exit(1);
     switch (n & 3) {{
     case 0: b.low ^= n; break;

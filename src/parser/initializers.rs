@@ -227,6 +227,7 @@ impl Parser<'_, '_> {
         if !persistent {
             return Ok(Expr::Local(self.reserve(size, align, pos)?, layout.width()));
         }
+        self.data.align = self.data.align.max(align);
         let start = if initialized {
             self.data.bytes.len() as u32
         } else {

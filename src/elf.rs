@@ -46,7 +46,7 @@ pub fn executable(image: Image, symbols: &[DataRef]) -> Result<Vec<u8>, Error> {
     let bss_offset = if data.bss == 0 {
         initialized
     } else {
-        initialized.next_multiple_of(16)
+        initialized.next_multiple_of(data.align.max(16).into())
     };
     let mut out = Vec::with_capacity((data_offset + initialized) as usize);
 

@@ -397,6 +397,17 @@ exercise only a subset of each project.
   | 2 | Incompatible conversions |
   | 5 | One each for `typeof`, `prioritynames`, a flexible member initialiser, a return value in a void function and a prefixed literal |
 
+#### Step 37
+
+All 93 Redis server sources compiled. The new `networking.o` provides
+the client I/O threads. The [layout test](tests/run/record_alignment.c)
+gave size, alignment and stride 64 and addresses divisible by 64 for
+both initialized and zero-filled arrays. The real `io_threads_pending`
+symbol occupies 8,192 bytes at a multiple of 64. Both builds passed the
+six upstream tests, socket commands and four RDB reloads. Sixteen clients
+queued three batches of PINGs with two I/O threads enabled. Both threaded
+read and write counters increased. Bundled libraries still use gcc.
+
 ### Compilation benchmarks
 
 Install gcc, clang and tcc, then run the benchmark on an otherwise idle
