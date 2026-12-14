@@ -145,14 +145,14 @@ tools/large_programs.py -j16 git-2.49.0 redis-7.2.7 busybox-1.37.0
 ```
 
 On x86-64 Linux with gcc 16.2.1, glibc 2.44 and Linux 7.1 headers,
-all three step 33 runs matched the gcc reference. Counts cover C files for the
+all three step 34 runs matched the gcc reference. Counts cover C files for the
 named target, excluding host tools, assembly and Redis's bundled libraries.
 
 | Target | Compiled by kqcc | Kept from gcc | Smoke tests |
 |---|---:|---:|---|
 | Git | 406/406 | 0 | Initialise a repository, stage a file, write a tree, diff, status, pack and read back a tree and blob |
 | Redis server | 24/93 | 69 | Upstream SHA-1, CRC64, byte order, zipmap and zmalloc tests |
-| BusyBox | 433/571 | 138 | `ash` arithmetic, successful and failing `test` and `sort` commands |
+| BusyBox | 434/571 | 137 | `ash` arithmetic, successful and failing `test` and `sort` commands, `od -t fL` |
 
 [`large_programs.py`](tools/large_programs.py) builds with gcc first,
 recording the arguments for each object. It runs `kqcc -c` with the
@@ -236,6 +236,15 @@ exercise only a subset of each project.
   reported the same byte counts as gcc, from zero to 136 after allocation,
   456 after resizing and zero after freeing.
 
+  Step 34 retried the seven sources that stopped at `util.h:73:43` in
+  step 27. All seven (`anet.c`, `listpack.c`, `quicklist.c`, `rio.c`,
+  `sds.c`, `util.c` and `ziplist.c`) now stop at the packed record in
+  `sds.h`, which `util.h` includes before declaring `string2ld`.
+  The five smoke tests exercised the same six kqcc objects as in step 33.
+  The [mixed-object tests](tests/suite.rs) separately check `long double`
+  parameters, results, record layouts and sharing a `va_list` between
+  gcc and kqcc in both directions through both linkers.
+
   Of the 69 sources still built by gcc, 66 first fail on the packed
   record at `sds.h:47:8`. The other three are `ae.c` (incomplete
   `struct epoll_event` at `ae_epoll.c:43:29`), `dict.c` (undeclared
@@ -268,15 +277,19 @@ exercise only a subset of each project.
   Removing the temporary C files before linking keeps Kbuild from
   regenerating `NUM_APPLETS.h` and recompiling objects with gcc.
 
-  The script requires both `coreutils/test.o` and `coreutils/sort.o`
-  from kqcc. It compares exit status, stdout and stderr for nine commands.
+  Step 32 required both `coreutils/test.o` and `coreutils/sort.o`
+  from kqcc and compared exit status, stdout and stderr for nine commands.
   The four `test` cases check true and false comparisons, an existing file
   and an invalid number. The four `sort` cases check alphabetical order,
   numeric order by the second field, unsorted input with `-c` and a missing
   file. The `ash` command runs `test` before printing an arithmetic result.
 
+  Step 34 also requires `coreutils/od.o` from kqcc. The tenth command,
+  `od -t fL`, reads two 16-byte values, 1 + 2⁻⁶⁰ and 2¹²⁰⁰⁰. Both
+  builds printed the same output, including `2.290593203500326e+3612`.
+
   GDB access watchpoints on the mixed `busybox_unstripped` showed that
-  all nine commands use `bb_errno` from `libbb/ptr_to_globals.o`.
+  all ten commands use `bb_errno` from `libbb/ptr_to_globals.o`.
   Both `test` and `ash` access `coreutils/test_ptr_hack.o`, and `ash`
   accesses all three pointers in `shell/ash_ptr_hack.o`. None accessed
   `libbb/lineedit_ptr_hack.o` or hit a breakpoint at `bb_makedev`.
@@ -284,7 +297,7 @@ exercise only a subset of each project.
   the device-number round trip through glibc.
 
   Breakpoints on external functions in kqcc objects hit `test_main` five
-  times across the nine runs and `sort_main` four times. The runs also
+  times, `sort_main` four times and `od_main` once. The runs also
   entered `coreutils/echo.o`, `shell/shell_common.o` and these objects
   under `libbb/` (names without `.o`).
 
@@ -297,7 +310,7 @@ exercise only a subset of each project.
   xrealloc_vector
   ```
 
-  The 138 sources still built by gcc break down by first diagnostic as follows.
+  The 137 sources still built by gcc break down by first diagnostic as follows.
 
   | Files | First error |
   |---:|---|
@@ -314,7 +327,7 @@ exercise only a subset of each project.
   | 3 | Expected an expression at `:` |
   | 2 | Unsupported statement expression declarations or results |
   | 2 | Incompatible conversions |
-  | 7 | One each for `long double`, `typeof`, `prioritynames`, a flexible member initialiser, a return value in a void function, a prefixed literal and a non-ASCII byte |
+  | 6 | One each for `typeof`, `prioritynames`, a flexible member initialiser, a return value in a void function, a prefixed literal and a non-ASCII byte |
 
 ### Compilation benchmarks
 

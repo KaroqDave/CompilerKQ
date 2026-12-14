@@ -123,6 +123,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Support x86-64 `long double` literals, arithmetic, conversions and
+  fixed and variadic calls with gcc. Compile BusyBox's `od` applet and
+  compare its extended-precision output with gcc.
+
 - Support the five GNU integer atomic builtins used by Redis with relaxed
   and sequentially consistent ordering. The Redis build now requires
   `zmalloc.o` from kqcc and compares allocator statistics with gcc.

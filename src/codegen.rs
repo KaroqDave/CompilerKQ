@@ -5,6 +5,7 @@
 //! in `eax` with the upper half clear. This lets conditions test all 64 bits
 //! without knowing the type. Binary operators use `rcx` for the right operand;
 //! when both need computing, one waits on the stack meanwhile.
+//! Extended values travel in xmm0 as raw bits between x87 operations.
 
 use std::ops::Range;
 
@@ -82,7 +83,8 @@ impl Codegen {
             result: ResultValue {
                 abi: Abi {
                     width: Width::Void,
-                    sse: [false; 2],
+                    classes: [crate::ast::AbiClass::Empty; 2],
+                    align16: false,
                 },
                 slot: 0,
             },
@@ -375,6 +377,7 @@ impl Codegen {
             | Expr::Function(_)
             | Expr::Local(..)
             | Expr::Global(..) => self.load_simple(ast, Reg::Rax, id),
+            Expr::Extended(n) => self.asm.extended_literal(n),
             Expr::Sequence(stmts, value) => {
                 for &stmt in ast.stmt_list(stmts) {
                     self.stmt(ast, stmt);
@@ -403,6 +406,7 @@ impl Codegen {
                 self.expr(ast, operand);
                 match op {
                     UnaryOp::Plus => {}
+                    UnaryOp::Negate if width == Width::LongDouble => self.asm.negate_extended(),
                     UnaryOp::Negate if width.floating() => self.asm.flip_sign(width.wide()),
                     UnaryOp::Negate => self.asm.neg(width.wide()),
                     UnaryOp::BitNot => self.asm.not(width.wide()),
@@ -411,6 +415,12 @@ impl Codegen {
                         self.asm.set_eax(Cond::Equal);
                     }
                 }
+            }
+            Expr::Binary(op, left, right, Width::LongDouble) => {
+                self.expr(ast, right);
+                self.push_extended();
+                self.expr(ast, left);
+                self.extended_binary(op);
             }
             Expr::Binary(op, left, right, width) => {
                 // Keep the literal across the recursive call so we only
@@ -443,7 +453,31 @@ impl Codegen {
                 self.expr(ast, otherwise);
                 self.place(end);
             }
-            Expr::Assign(target, value) => self.assign(ast, target, None, value),
+            Expr::Assign(target, value, Width::LongDouble) => {
+                let (mem, _) = self.target(ast, target, Reg::Rax);
+                if matches!(mem, Mem::Indirect(_)) {
+                    self.push_rax();
+                }
+                self.expr(ast, value);
+                let dest = if matches!(mem, Mem::Indirect(_)) {
+                    self.pop(Reg::Rdi);
+                    Mem::Indirect(Reg::Rdi)
+                } else {
+                    mem
+                };
+                self.asm.store(dest, Width::LongDouble, Reg::Rax);
+            }
+            Expr::Assign(target, value, _) => self.assign(ast, target, None, value),
+            Expr::AssignOp(op, target, value, Width::LongDouble) => {
+                self.expr(ast, value);
+                self.push_extended();
+                let (mem, width) = self.target(ast, target, Reg::Rdi);
+                self.asm.prepare_store(mem, width, true);
+                self.asm.cast(width, Width::LongDouble);
+                self.extended_binary(op);
+                self.asm.cast(Width::LongDouble, width);
+                self.asm.store(mem, width, Reg::Rax);
+            }
             Expr::AssignOp(op, target, value, common) => {
                 self.assign(ast, target, Some((op, common)), value)
             }
@@ -454,6 +488,10 @@ impl Codegen {
             } => {
                 let (mem, width) = self.target(ast, target, Reg::Rdi);
                 self.asm.prepare_store(mem, width, true);
+                if width == Width::LongDouble {
+                    self.asm.increment_extended(mem, delta, postfix);
+                    return;
+                }
                 if postfix {
                     self.asm.mov64(Reg::Rsi, Reg::Rax);
                 }
@@ -772,6 +810,7 @@ fn comparison(op: BinaryOp, width: Width) -> Option<Cond> {
 }
 
 mod numeric;
+mod x87;
 
 /// A register, by its number in the instruction encoding. Each method of
 /// `Asm` says whether it uses the 64-bit register or its low 32 bits.
@@ -875,8 +914,8 @@ impl Asm {
             Mem::Indirect(base) => base,
         };
         self.rex(wide, base, reg, opcode == 0x88);
-        if matches!(opcode, 0xBE | 0xBF | 0xB6 | 0xB7) {
-            self.code.push(0x0F); // movsx or movzx
+        if matches!(opcode, 0xBE | 0xBF | 0xB6 | 0xB7 | 0x10 | 0x11) {
+            self.code.push(0x0F); // movsx, movzx or movups
         }
         let modrm = (reg.low() << 3) | base.low();
         match mem {
@@ -949,6 +988,7 @@ impl Asm {
 
     fn load(&mut self, reg: Reg, mem: Mem, width: Width) {
         match width {
+            Width::LongDouble => self.load_extended(mem),
             Width::Char => self.op_mem(0xBE, reg, mem, false),
             Width::Bool | Width::UChar => self.op_mem(0xB6, reg, mem, false),
             Width::Short => self.op_mem(0xBF, reg, mem, false),
@@ -965,6 +1005,7 @@ impl Asm {
 
     fn store(&mut self, mem: Mem, width: Width, reg: Reg) {
         match width {
+            Width::LongDouble => self.store_extended(mem),
             Width::Bool | Width::Char | Width::UChar => self.op_mem(0x88, reg, mem, false),
             Width::Short | Width::UShort => {
                 self.code.push(0x66);

@@ -674,6 +674,101 @@ int main(void) {
     check_objects(&dir, 0, b"42.25\n");
 }
 
+#[test]
+fn long_double_calls_and_va_lists_interoperate_with_gcc() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("extended_abi");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("shared.h"),
+        r#"
+#include <stdarg.h>
+struct scalar { long double value; };
+struct pair { int tag; long double value; };
+union overlay { long double value; double d; };
+union words { long double value; unsigned long halves[2]; };
+struct scalar increase(struct scalar x);
+struct pair shift(struct pair x);
+union overlay flip(union overlay x);
+union words swap_words(union words x);
+union conflict { long double value; double d; unsigned long halves[2]; };
+union conflict modify(union conflict x);
+struct padded { long tag; long double tail[0]; };
+struct padded bump(struct padded x, int n, double d);
+long double tail(va_list ap);
+long double mix(int a, int b, int c, int d, int e, int f, int g,
+                long double x, double y, int h, ...);
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("library.c"),
+        r#"
+#include "shared.h"
+struct scalar increase(struct scalar x) { x.value++; return x; }
+union conflict modify(union conflict x) { x.value *= 2; return x; }
+struct padded bump(struct padded x, int n, double d) { x.tag += n + d; return x; }
+struct pair shift(struct pair x) { x.value += x.tag; return x; }
+union overlay flip(union overlay x) { x.value = -x.value; return x; }
+union words swap_words(union words x) {
+    unsigned long tmp = x.halves[0];
+    x.halves[0] = x.halves[1];
+    x.halves[1] = tmp;
+    return x;
+}
+long double mix(int a, int b, int c, int d, int e, int f, int g,
+                long double x, double y, int h, ...) {
+    if (a+b+c+d+e+f+g != 28 || h != 8 || y != 2.5) return -1;
+    va_list ap, copy;
+    va_start(ap, h);
+    long double extra = va_arg(ap, long double);
+    if (va_arg(ap, int) != 9) return -2;
+    va_copy(copy, ap);
+    long double total = tail(copy);
+    va_end(copy);
+    struct scalar s = va_arg(ap, struct scalar);
+    va_end(ap);
+    if (s.value != 0.125L) return -3;
+    return (x - 0x1p63L) + extra + total;
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("caller.c"),
+        r#"
+#include "shared.h"
+#include <stdio.h>
+long double tail(va_list ap) {
+    struct scalar s = va_arg(ap, struct scalar);
+    double d = va_arg(ap, double);
+    int tag = va_arg(ap, int);
+    struct pair p = va_arg(ap, struct pair);
+    long double z = va_arg(ap, long double);
+    if (tag != 10 || p.tag != 11) return -4;
+    return s.value + p.value + d + z;
+}
+int main(void) {
+    struct scalar s = {0x1p63L};
+    struct pair p = {11, 12.5L};
+    union overlay u = {4.25L};
+    union words w = {.halves = {1, 2}};
+    union conflict c = {1.25L};
+    struct padded h = {5};
+    if (bump(h, 6, 7.0).tag != 18 || modify(c).value != 2.5L) return 2;
+    w = swap_words(w);
+    if (w.halves[0] != 2 || w.halves[1] != 1) return 1;
+    long double (*fp)(int,int,int,int,int,int,int,long double,double,int,...) = mix;
+    long double sum = fp(1,2,3,4,5,6,7, increase(s).value, 2.5, 8,
+                         flip(u).value, 9, (struct scalar){0.125L}, 3.0, 10, shift(p), 2.0L);
+    printf("%.3Lf\n", sum);
+    return sum != 25.375L;
+}
+"#,
+    )
+    .unwrap();
+    check_objects(&dir, 0, b"25.375\n");
+}
+
 fn check_objects(dir: &Path, code: i32, stdout: &[u8]) {
     for (a, b) in [(KQCC, "gcc"), ("gcc", KQCC), (KQCC, KQCC)] {
         for (compiler, file) in [(a, "library.c"), (b, "caller.c")] {

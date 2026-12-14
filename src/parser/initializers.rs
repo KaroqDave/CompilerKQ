@@ -264,7 +264,7 @@ impl Parser<'_, '_> {
 
     fn local_store(&mut self, ast: &mut Ast, dest: Slot, width: Width, value: ExprId) {
         let target = ast.add_expr(Expr::Local(dest, width));
-        let assign = ast.add_expr(Expr::Assign(target, value));
+        let assign = ast.add_expr(Expr::Assign(target, value, width));
         self.pending_stmts.push(ast.add_stmt(Stmt::Expr(assign)));
     }
 

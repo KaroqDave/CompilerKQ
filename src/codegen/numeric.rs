@@ -113,13 +113,18 @@ impl Asm {
             | Width::ULong
             | Width::Pointer
             | Width::Double
+            | Width::LongDouble
             | Width::Void
             | Width::Block(_) => {}
         }
     }
 
     pub(super) fn test_value(&mut self, width: Width) {
-        if width.floating() {
+        if width == Width::LongDouble {
+            // The explicit significand is zero only for the two zeroes.
+            self.mov_from_xmm(Reg::Rax, 0, true);
+            self.test(Reg::Rax, Reg::Rax);
+        } else if width.floating() {
             // Discard the sign so that both zeroes are false, all NaNs true.
             self.shl_imm(Reg::Rax, 1, width.wide());
         } else {
@@ -135,6 +140,10 @@ impl Asm {
         if to.scalar() == Width::Bool {
             self.test_value(from);
             self.set_eax(Cond::NotEqual);
+        } else if to == Width::LongDouble {
+            self.extend_number(from);
+        } else if from == Width::LongDouble {
+            self.convert_extended(to);
         } else if from.floating() {
             self.mov_to_xmm(0, Reg::Rax, from.wide());
             if to.floating() {
@@ -226,7 +235,7 @@ impl Asm {
     }
 
     /// Conversion branches span only a fixed-size sequence of instructions.
-    fn patch_here(&mut self, at: usize) {
+    pub(super) fn patch_here(&mut self, at: usize) {
         let distance = (self.code.len() - (at + 4)) as i32;
         self.code[at..at + 4].copy_from_slice(&distance.to_le_bytes());
     }

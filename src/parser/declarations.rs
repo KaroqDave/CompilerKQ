@@ -487,7 +487,7 @@ impl<'a> Parser<'a, '_> {
             let bytes = abi.width.words() * 8;
             let slot = if regs.allocate(abi).is_some() {
                 let slot = if matches!(abi.width, Width::Block(_)) {
-                    self.reserve(bytes, 8, pos)?
+                    self.reserve(bytes, self.types[ty].align.max(8), pos)?
                 } else {
                     self.new_slot(ty, pos)?
                 };
@@ -496,6 +496,9 @@ impl<'a> Parser<'a, '_> {
                 }
                 slot
             } else {
+                if abi.align16 {
+                    stack_args = stack_args.next_multiple_of(16);
+                }
                 let slot = 16 + stack_args;
                 stack_args = stack_args
                     .checked_add(bytes)
@@ -883,7 +886,7 @@ mod tests {
         };
         assert!(accepts(b"typedef long Existing(double);"));
         assert!(!accepts(
-            b"extern int bad(int, int (*)(long), long double);"
+            b"extern int bad(int, int (*)(long), long long double);"
         ));
         assert!(accepts(b"typedef int Callback(long);"));
         assert!(accepts(b"typedef long Existing(double);"));

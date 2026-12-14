@@ -35,6 +35,7 @@ pub enum Width {
     ULong,
     Float,
     Double,
+    LongDouble,
     Pointer,
     Bits(BitField),
     /// Arrays and structs are represented by their address.
@@ -57,12 +58,13 @@ impl Width {
     pub fn words(self) -> u32 {
         match self {
             Self::Block(n) => n.div_ceil(8),
+            Self::LongDouble => 2,
             _ => 1,
         }
     }
 
     pub fn floating(self) -> bool {
-        matches!(self, Self::Float | Self::Double)
+        matches!(self, Self::Float | Self::Double | Self::LongDouble)
     }
 
     pub fn wide(self) -> bool {
@@ -108,12 +110,35 @@ pub struct Data {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Abi {
     pub width: Width,
-    pub sse: [bool; 2],
+    pub classes: [AbiClass; 2],
+    pub align16: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AbiClass {
+    Empty,
+    Integer,
+    Sse,
+    // Arguments go on the stack, results in st(0).
+    X87,
+    Memory,
 }
 
 impl Abi {
     pub fn memory(self) -> bool {
-        matches!(self.width, Width::Block(n) if n > 16)
+        self.classes[0] == AbiClass::Memory
+    }
+
+    pub fn x87(self) -> bool {
+        self.classes[0] == AbiClass::X87
+    }
+
+    pub fn register_words(self) -> u32 {
+        if self.classes[1] == AbiClass::Empty {
+            1
+        } else {
+            2
+        }
     }
 
     pub fn registers(self) -> Registers {
@@ -126,9 +151,9 @@ impl Abi {
 
     /// Spill widths in address order. Only used for register values.
     pub fn parts(self) -> impl Iterator<Item = Width> {
-        debug_assert!(!self.memory());
-        (0..self.width.words()).map(move |i| match self.width {
-            Width::Block(_) if self.sse[i as usize] => Width::Double,
+        debug_assert!(!self.memory() && !self.x87());
+        (0..self.register_words()).map(move |i| match self.width {
+            Width::Block(_) if self.classes[i as usize] == AbiClass::Sse => Width::Double,
             Width::Block(_) => Width::ULong,
             scalar => scalar,
         })
@@ -148,6 +173,7 @@ pub struct Argument {
     pub id: ExprId,
     pub abi: Abi,
     pub register: Option<Registers>,
+    pub pad_before: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -178,7 +204,7 @@ impl Registers {
     // SysV assigns the entire argument to the stack if either register
     // bank runs out. Leave both cursors unchanged for later arguments.
     pub fn allocate(&mut self, abi: Abi) -> Option<Self> {
-        if abi.memory() {
+        if abi.memory() || abi.x87() {
             return None;
         }
         let used = abi.registers();
@@ -212,6 +238,7 @@ pub enum Expr {
     Int(i32),
     /// Raw bits of an integer or floating constant.
     Number(u64, Width),
+    Extended(crate::extended::Extended),
     Function(FuncId),
     Local(Slot, Width),
     Global(DataRef, Width),
@@ -228,7 +255,7 @@ pub enum Expr {
     /// `cond ? a : b`
     Conditional(ExprId, ExprId, ExprId),
     /// Targets are addressable expressions, evaluated exactly once.
-    Assign(ExprId, ExprId),
+    Assign(ExprId, ExprId, Width),
     AssignOp(BinaryOp, ExprId, ExprId, Width),
     /// The signed step is in bytes for a pointer.
     Increment {

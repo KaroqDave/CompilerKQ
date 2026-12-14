@@ -44,7 +44,10 @@ pub(super) fn literal(text: &str) -> Result<(Expr, Ty), String> {
 
 fn floating(text: &str, hex: bool) -> Result<(Expr, Ty), String> {
     if text.ends_with(['l', 'L']) {
-        return Err("long double constants are not supported yet".to_string());
+        let body = &text[..text.len() - 1];
+        return crate::extended::parse(body, hex)
+            .map(|n| (Expr::Extended(n), Ty::LONG_DOUBLE))
+            .ok_or_else(|| format!("invalid floating constant '{text}'"));
     }
     let single = text.ends_with(['f', 'F']);
     let body = &text[..text.len() - usize::from(single)];

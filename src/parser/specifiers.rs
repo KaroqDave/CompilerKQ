@@ -269,7 +269,7 @@ impl<'a> Parser<'a, '_> {
             Ty::CHAR if !short && longs == 0 && !named => {
                 Ok(if unsigned { Ty::UCHAR } else { Ty::SCHAR })
             }
-            Ty::DOUBLE if longs == 1 => Err(Error::at(pos, "long double is not supported yet")),
+            Ty::DOUBLE if longs == 1 && sign.is_none() && !named => Ok(Ty::LONG_DOUBLE),
             _ => Err(Error::at(pos, "invalid combination of type specifiers")),
         }
     }

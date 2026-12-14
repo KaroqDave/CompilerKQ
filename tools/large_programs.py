@@ -22,7 +22,7 @@ from real_programs import REPO, require_sources
 REQUIRED = {
     "git": {"git.o", "builtin/add.o", "builtin/diff.o", "dir.o", "packfile.o", "builtin/gc.o"},
     "redis-server": {"sha1.o", "crc64.o", "endianconv.o", "zipmap.o", "zmalloc.o"},
-    "busybox": {"coreutils/test.o", "coreutils/sort.o", "coreutils/test_ptr_hack.o",
+    "busybox": {"coreutils/od.o", "coreutils/test.o", "coreutils/sort.o", "coreutils/test_ptr_hack.o",
                 "libbb/makedev.o", "libbb/ptr_to_globals.o",
                 "libbb/lineedit_ptr_hack.o", "shell/ash_ptr_hack.o"},
 }
@@ -37,6 +37,7 @@ BUSYBOX_CASES = [
     (0, ["sort", "-k2,2n", "keys"]),
     (1, ["sort", "-c", "input"]),
     (2, ["sort", "missing"]),
+    (0, ["od", "-t", "fL", "extended"]),
 ]
 
 # Record argv beside each object so parallel jobs never share a log. The
@@ -175,6 +176,9 @@ def smoke(exe):
                     ("sha1test", "crc64", "endianconv", "zipmap", "zmalloc")]
         (Path(work) / "input").write_bytes(b"c\na\nb\n")
         (Path(work) / "keys").write_bytes(b"pear  12\nplum 3\napple  5\n")
+        # Little-endian x87 values 1 + 2^-60 and 2^12000, each padded to 16 bytes.
+        (Path(work) / "extended").write_bytes(bytes.fromhex(
+            "0800000000000080 ff3f 000000000000 0000000000000080 df6e 000000000000"))
         results = []
         for status, args in BUSYBOX_CASES:
             result = subprocess.run([exe, *args], cwd=work, env=env, capture_output=True,

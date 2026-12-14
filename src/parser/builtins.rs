@@ -213,7 +213,7 @@ impl Parser<'_, '_> {
                 let pos = self.tok.start;
                 ty = self.type_name(ast)?;
                 if !(ty.integer() && ty.promote() == ty
-                    || ty == Ty::DOUBLE
+                    || matches!(ty, Ty::DOUBLE | Ty::LONG_DOUBLE)
                     || matches!(self.types[ty].kind, Kind::Pointer(_) | Kind::Struct(_)))
                 {
                     return Err(Error::at(

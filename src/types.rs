@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Index;
 
-use crate::ast::{Abi, BitField, Width};
+use crate::ast::{Abi, AbiClass, BitField, Width};
 use crate::diag::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -27,19 +27,20 @@ impl Ty {
     pub const ULLONG: Self = Self(11);
     pub const FLOAT: Self = Self(12);
     pub const DOUBLE: Self = Self(13);
-    pub const VOID: Self = Self(14);
-    pub const VA_LIST: Self = Self(16);
+    pub const LONG_DOUBLE: Self = Self(14);
+    pub const VOID: Self = Self(15);
+    pub const VA_LIST: Self = Self(17);
 
     pub fn integer(self) -> bool {
         self.0 <= Self::ULLONG.0
     }
 
     pub fn arithmetic(self) -> bool {
-        self.0 <= Self::DOUBLE.0
+        self.0 <= Self::LONG_DOUBLE.0
     }
 
     pub fn floating(self) -> bool {
-        matches!(self, Self::FLOAT | Self::DOUBLE)
+        matches!(self, Self::FLOAT | Self::DOUBLE | Self::LONG_DOUBLE)
     }
 
     pub fn unsigned(self) -> bool {
@@ -140,6 +141,7 @@ struct Record<'a> {
     union: bool,
     flexible: bool,
     integer_bytes: u16,
+    classes: [AbiClass; 2],
     fields: Vec<Field<'a>>,
 }
 
@@ -198,6 +200,7 @@ impl<'a> Types<'a> {
             (ULong, 8),
             (Float, 4),
             (Double, 8),
+            (LongDouble, 16),
             (Void, 0),
         ] {
             types.layouts.push(Layout {
@@ -247,6 +250,7 @@ impl<'a> Types<'a> {
             record.fields.clear();
             record.flexible = false;
             record.integer_bytes = 0;
+            record.classes = [AbiClass::Empty; 2];
         }
     }
 
@@ -361,6 +365,7 @@ impl<'a> Types<'a> {
             union,
             flexible: false,
             integer_bytes: 0,
+            classes: [AbiClass::Empty; 2],
             fields: Vec::new(),
         });
         id
@@ -380,6 +385,11 @@ impl<'a> Types<'a> {
         self.records[index].flexible = fields
             .iter()
             .any(|f| matches!(self[f.ty].kind, Kind::Array(_, None)) || self.flexible(f.ty));
+        self.records[index].classes = if size == 16 && align == 16 {
+            self.extended_record(&fields, integer_bytes)
+        } else {
+            classify(size, integer_bytes)
+        };
         self.records[index].integer_bytes = integer_bytes;
         self.records[index].fields = fields;
         self.layouts[ty.0].size = size;
@@ -414,22 +424,74 @@ impl<'a> Types<'a> {
         }
     }
 
+    // A long double takes both eightbytes. Merge overlapping union
+    // members in declaration order: INTEGER overrides X87, but a prior
+    // X87/SSE conflict already forced the whole object into memory.
+    fn extended_record(&self, fields: &[Field<'_>], integer_bytes: u16) -> [AbiClass; 2] {
+        use AbiClass::*;
+        let mut classes = [Empty; 2];
+        for field in fields {
+            let layout = self[field.ty];
+            if layout.size == 0 {
+                continue;
+            }
+            let mut ty = field.ty;
+            while let Kind::Array(element, Some(1)) = self[ty].kind {
+                ty = element;
+            }
+            let parts = match self[ty].kind {
+                Kind::Struct(i) => self.records[i].classes,
+                _ if ty == Ty::LONG_DOUBLE => [X87; 2],
+                _ => classify(layout.size, self.integer_bytes(ty)),
+            };
+            for (dest, part) in classes
+                .iter_mut()
+                .skip(field.offset as usize / 8)
+                .zip(parts)
+            {
+                *dest = match (*dest, part) {
+                    (Memory, _) | (_, Memory) | (X87, Sse) | (Sse, X87) => return [Memory; 2],
+                    (Integer, _) | (_, Integer) => Integer,
+                    (Empty, other) | (other, Empty) => other,
+                    (other, _) => other,
+                };
+            }
+        }
+        // Unnamed nonzero bit-fields have no Field entry.
+        for (part, mask) in classes.iter_mut().zip(integer_bytes.to_le_bytes()) {
+            if mask != 0 {
+                *part = Integer;
+            }
+        }
+        if classes.contains(&X87) && classes != [X87; 2] {
+            return [Memory; 2];
+        }
+        classes
+    }
+
     pub fn abi(&self, ty: Ty, pos: u32) -> Result<Abi, Error> {
-        let mut sse = [false; 2];
-        if let Kind::Struct(i) = self[ty].kind {
-            self[ty].complete_size(pos)?;
+        use AbiClass::*;
+        let layout = self[ty];
+        let classes = if let Kind::Struct(i) = layout.kind {
+            layout.complete_size(pos)?;
             if self.flexible(ty) {
                 return Err(Error::at(
                     pos,
                     "cannot pass a record with a flexible array member by value",
                 ));
             }
-            // INTEGER wins over SSE, including overlapping union members.
-            sse = self.records[i].integer_bytes.to_le_bytes().map(|b| b == 0);
-        }
+            self.records[i].classes
+        } else if ty == Ty::LONG_DOUBLE {
+            [X87; 2]
+        } else if ty.floating() {
+            [Sse, Empty]
+        } else {
+            [Integer, Empty]
+        };
         Ok(Abi {
-            width: self[ty].width(),
-            sse,
+            width: layout.width(),
+            classes,
+            align16: layout.align == 16,
         })
     }
 
@@ -487,4 +549,19 @@ impl<'a> Types<'a> {
         self.find_field(ty, name, &mut |_| {})
             .ok_or_else(|| Error::at(pos, format!("no member named '{name}'")))
     }
+}
+
+// INTEGER wins over SSE in each occupied eightbyte.
+fn classify(size: u32, integer_bytes: u16) -> [AbiClass; 2] {
+    use AbiClass::*;
+    if size > 16 {
+        return [Memory; 2];
+    }
+    let mut classes = integer_bytes
+        .to_le_bytes()
+        .map(|b| if b == 0 { Sse } else { Integer });
+    if size <= 8 {
+        classes[1] = Empty;
+    }
+    classes
 }

@@ -95,7 +95,7 @@ impl Codegen {
         let stack_args = args.iter().rev().filter(|a| a.register.is_none());
         let stack = stack_args
             .clone()
-            .map(|a| a.abi.width.words() as usize)
+            .map(|a| a.abi.width.words() as usize + usize::from(a.pad_before))
             .sum::<usize>();
         // The first stack argument must be at the lowest address, with rsp
         // aligned to 16 even inside another expression's temporary pushes.
@@ -106,10 +106,14 @@ impl Codegen {
         }
         for arg in stack_args {
             self.expr(ast, arg.id);
-            if matches!(arg.abi.width, Width::Block(_)) {
-                self.push_record(arg.abi.width);
-            } else {
-                self.push_rax();
+            match arg.abi.width {
+                Width::Block(_) => self.push_record(arg.abi.width),
+                Width::LongDouble => self.push_extended(),
+                _ => self.push_rax(),
+            }
+            if arg.pad_before {
+                self.asm.sub_rsp(8);
+                self.pushed += 1;
             }
         }
 
@@ -190,7 +194,13 @@ impl Codegen {
             self.pushed -= drop;
         }
         let width = result.abi.width;
-        if matches!(width, Width::Block(_)) {
+        if result.abi.x87() {
+            self.asm.fstp_extended();
+            if matches!(width, Width::Block(_)) {
+                self.asm.store_extended(Mem::Slot(result.slot));
+                self.asm.address(Reg::Rax, Mem::Slot(result.slot));
+            }
+        } else if matches!(width, Width::Block(_)) {
             if !result.abi.memory() {
                 let mut regs = Registers::default();
                 for (i, part) in result.abi.parts().enumerate() {
@@ -209,7 +219,12 @@ impl Codegen {
 
     pub(super) fn return_value(&mut self) {
         let ResultValue { abi, slot } = self.result;
-        if let Width::Block(size) = abi.width {
+        if abi.x87() {
+            if matches!(abi.width, Width::Block(_)) {
+                self.asm.load_extended(Mem::Indirect(Reg::Rax));
+            }
+            self.asm.fld_extended();
+        } else if let Width::Block(size) = abi.width {
             if abi.memory() {
                 self.asm.mov64(Reg::Rsi, Reg::Rax);
                 self.asm.load(Reg::Rdi, Mem::Slot(slot), Width::Pointer);
@@ -238,6 +253,11 @@ impl Codegen {
             } else {
                 self.pop(gp[index as usize]);
             }
+        }
+        // An aligned zero-length tail can leave an entire word of padding.
+        if abi.register_words() < abi.width.words() {
+            self.asm.add_rsp(8);
+            self.pushed -= 1;
         }
         regs.fp - first
     }
@@ -272,6 +292,11 @@ impl Codegen {
                 let width = result.abi.width;
                 if let Width::Block(size) = width {
                     self.va_record(result, size);
+                    return;
+                }
+                if width == Width::LongDouble {
+                    self.asm.va_overflow(result.abi, 16);
+                    self.asm.load_extended(Mem::Indirect(Reg::Rdx));
                     return;
                 }
                 let (offset, end, stride) = if width.floating() {
@@ -310,7 +335,7 @@ impl Codegen {
     fn va_record(&mut self, result: ResultValue, size: u32) {
         let ResultValue { abi, slot } = result;
         let done = self.new_label();
-        if !abi.memory() {
+        if !abi.memory() && !abi.x87() {
             // Test both banks before advancing either. A failed allocation
             // leaves the registers available to subsequent va_arg calls.
             let overflow = self.new_label();
@@ -343,8 +368,7 @@ impl Codegen {
             self.jump(done);
             self.place(overflow);
         }
-        self.asm.va_load_pointer(OVERFLOW);
-        self.asm.va_advance(OVERFLOW, size.next_multiple_of(8));
+        self.asm.va_overflow(abi, size.next_multiple_of(8));
         self.asm.mov64(Reg::Rsi, Reg::Rdx);
         self.asm.address(Reg::Rdi, Mem::Slot(slot));
         self.asm.mov_imm(Reg::Rcx, size as i32);
@@ -410,6 +434,18 @@ impl Asm {
     /// mov rdx, [rax + field]
     fn va_load_pointer(&mut self, field: u8) {
         self.code.extend([0x48, 0x8B, 0x50, field]);
+    }
+
+    fn va_overflow(&mut self, abi: Abi, bytes: u32) {
+        self.va_load_pointer(OVERFLOW);
+        if abi.align16 {
+            // Round up the actual overflow pointer, including after any
+            // named or unnamed arguments occupying an odd number of words.
+            self.add_imm(Reg::Rdx, 15, true);
+            self.code.extend([0x48, 0x83, 0xE2, 0xF0]); // and rdx, -16
+            self.code.extend([0x48, 0x89, 0x50, OVERFLOW]); // mov [rax+8], rdx
+        }
+        self.va_advance(OVERFLOW, bytes);
     }
 
     /// add dword/qword [rax + field], stride

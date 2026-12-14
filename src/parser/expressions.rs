@@ -191,7 +191,7 @@ impl Parser<'_, '_> {
                 Expr::AssignOp(op, left.id, right.id, common)
             } else {
                 right = self.convert(ast, left.ty, right, pos)?;
-                Expr::Assign(left.id, right.id)
+                Expr::Assign(left.id, right.id, self.types[left.ty].width())
             };
             let field = left.bitfield;
             left = self.node(ast, expr, left.ty, 1 + left.height.max(right.height))?;
@@ -882,6 +882,7 @@ impl Parser<'_, '_> {
         let (required, result, variadic) = (sig.params.len(), sig.result, sig.variadic);
         let value = self.result_value(result, token.start)?;
         let mut regs = Registers::arguments(value);
+        let mut stack_words = 0usize;
         if !self.eat(TokenKind::RParen)? {
             loop {
                 let pos = self.tok.start;
@@ -904,10 +905,16 @@ impl Parser<'_, '_> {
                 }
                 height = height.max(1 + arg.height);
                 let abi = self.types.abi(arg.ty, pos)?;
+                let register = regs.allocate(abi);
+                let pad_before = register.is_none() && abi.align16 && stack_words % 2 != 0;
+                if register.is_none() {
+                    stack_words += usize::from(pad_before) + abi.width.words() as usize;
+                }
                 self.pending_exprs.push(Argument {
                     id: arg.id,
                     abi,
-                    register: regs.allocate(abi),
+                    register,
+                    pad_before,
                 });
                 if !self.eat(TokenKind::Comma)? {
                     break;

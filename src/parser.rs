@@ -302,7 +302,7 @@ impl<'a, 'input> Parser<'a, 'input> {
         let slot = if let Width::Block(size) = abi.width {
             // Reserve whole words so that the last register can be stored
             // without overwriting an adjacent local.
-            self.reserve(size.next_multiple_of(8), 8, pos)?
+            self.reserve(size.next_multiple_of(8), self.types[ty].align.max(8), pos)?
         } else {
             0
         };

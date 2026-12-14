@@ -85,7 +85,7 @@ syscall
 ## What works today
 
 - **Types:** `_Bool`, signed and unsigned integers from `char` to `long long`,
-  `float`, `double`, `void`, enums, typedefs and 64-bit pointers. Plain `char`
+  `float`, `double`, `long double`, `void`, enums, typedefs and 64-bit pointers. Plain `char`
   is signed; `short` is 16 bits, `int` 32, and `long` and `long long` 64.
   Enum objects use `unsigned int` or `unsigned long` for nonnegative ranges
   and `int` or `long` for ranges that include negative values. As in gcc 16,
@@ -96,6 +96,12 @@ syscall
   Typedefs and enumerators share a
   [scoped name index](CONTRIBUTING.md#identifier-lookup) that restores
   shadowed declarations when a block ends.
+- **Extended precision** uses the x86-64 80-bit format with a 64-bit
+  significand. A `long double` occupies 16 bytes with 16-byte alignment.
+  Decimal and hexadecimal floating literals with an `L` or `l` suffix
+  round directly to this format. Arithmetic, conversions, initialisers
+  and [variadic arguments](tests/run/long_double_varargs.c) retain the
+  extra precision.
 - **Atomic counters** on naturally aligned 32-bit and 64-bit integers.
   kqcc supports the GNU builtins `__atomic_load_n`, `__atomic_store_n`,
   `__atomic_fetch_add`, `__atomic_add_fetch` and `__atomic_sub_fetch`.
@@ -195,7 +201,7 @@ syscall
   matched gcc, including packing and reading back a tree and blob.
   Mixed builds of Redis and BusyBox passed smoke tests with the system linker.
   kqcc builds Redis's allocator, including its memory usage counter,
-  and BusyBox's `test` and `sort` implementations. BusyBox exit status,
+  and BusyBox's `test`, `sort` and `od` implementations. BusyBox exit status,
   output and diagnostics matched gcc on successful and failing commands.
   [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
 - [Compilation benchmarks](#compilation-benchmarks) compare kqcc with
@@ -217,8 +223,8 @@ syscall
 
 Other differences from C11:
 
-- This is not a conforming C11 implementation. In particular, `long double`,
-  complex numbers, variable-length arrays, `_Atomic` and thread-local storage
+- This is not a conforming C11 implementation. In particular, complex
+  numbers, variable-length arrays, `_Atomic` and thread-local storage
   are unsupported. Type qualifiers are accepted but not enforced.
 - Layout pragmas such as `#pragma pack` are rejected.
 
@@ -348,6 +354,7 @@ replaced only after the new one has been written successfully.
 | Header cache | [`src/preprocess/tape.rs`](src/preprocess/tape.rs), [`disk.rs`](src/preprocess/tape/disk.rs) | Shares scanned headers between workers and saves system headers for incremental builds. |
 | Lexer | [`src/lexer.rs`](src/lexer.rs), [`src/scan.rs`](src/scan.rs) | Pulls batches of expanded tokens or scans source bytes directly when preprocessing is unnecessary. Shares byte searches with the preprocessor. |
 | Parser | [`src/parser.rs`](src/parser.rs), [`src/parser/`](src/parser/) | Recursive descent. Checks names, declarations, conversions and constant expressions as it goes. |
+| Extended constants | [`src/extended.rs`](src/extended.rs), [`literal.rs`](src/extended/literal.rs) | Rounds literals and evaluates constant expressions in x87 precision. |
 | Types | [`src/types.rs`](src/types.rs) | Tracks object sizes, alignment, array bounds and struct members. |
 | Syntax tree | [`src/ast.rs`](src/ast.rs) | The tree of one function, as flat arrays that are reused for the next function. |
 | Code generator | [`src/codegen.rs`](src/codegen.rs) | Emits x86-64 machine code from the tree, plus the few instructions that call `main` and exit. |
@@ -361,12 +368,17 @@ There is no intermediate representation and no optimiser. Most functions are
 parsed, turned into machine code and forgotten before the next one is read.
 Plain `inline` bodies wait until the end of the file because a later
 declaration can make the definition external.
-Scalar expressions use `rax` for their bits. Floating-point operations use
-SSE2. Arguments and results cross function boundaries using the System V
-AMD64 calling convention. For records up to 16 bytes, each eight-byte
-part can use an integer or vector register. If any required register
-is unavailable, the entire argument goes on the stack. For larger
-results the caller passes the address of a buffer in `rdi`.
+Most scalar expressions use `rax` for their bits. Operations on `float`
+and `double` use SSE2. The [x87 generator](src/codegen/x87.rs) keeps
+`long double` values in `xmm0` between operations so nested expressions
+and calls cannot exhaust the eight x87 registers.
+
+Arguments and results follow the System V AMD64 calling convention.
+`long double` arguments go on the stack and results use `st(0)`.
+For records up to 16 bytes, each eight-byte part can use an integer or
+vector register. If any required register is unavailable, the entire
+argument goes on the stack. For results classified as memory, the
+caller passes the address of a buffer in `rdi`.
 
 ## Testing
 
@@ -534,9 +546,10 @@ rejected file and which objects the smoke tests exercise.
       memory orders used by `atomicvar.h`. Test with multiple threads
       and reject unsupported atomic types and operations.
       [Build results](CONTRIBUTING.md#git-redis-and-busybox).
-- [ ] **34. Extended precision.** Support x86-64 `long double` arithmetic,
+- [x] **34. Extended precision.** Support x86-64 `long double` arithmetic,
       conversions and the System V ABI. Check fixed and variadic calls
       with gcc in both directions and retry the files blocked by `util.h`.
+      [Build results](CONTRIBUTING.md#git-redis-and-busybox).
 - [ ] **35. Linux interfaces for Redis.** Handle `__builtin_clzl` in
       `dict.c` and the statement expression in `CPU_SET`. Verify the
       packed layout of `struct epoll_event` against gcc and test event

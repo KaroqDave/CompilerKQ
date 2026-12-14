@@ -87,6 +87,7 @@ static int fold(int n, ...) {{
     if (n < 0) exit(1);
     Word word = va_arg(ap, Word);
     double f = va_arg(ap, double);
+    long double extra = va_arg(ap, long double);
     va_end(ap);
     union Choice u = {{ .wide = word }};
     Word (*op)(Word) = mode ? scramble : (void *)0;
@@ -113,6 +114,9 @@ done:
     n += 64 * (flags > 2147483648L);
     n += 128 * ((flags & 1) != 0);
     n += ({{ unsigned char byte = word >> {shift}; byte & 31; }});
+    long double precise = ((long double)word + extra) * 0.5L;
+    n += (Word)precise & 255;
+    n += (precise * 2 - extra == (long double)word);
     {counter_type} counter;
     __atomic_store_n(&counter, word, {order});
     Word result = __atomic_{operation}(&counter, {rng.randrange(-1000, 1001)}, {order});
@@ -462,7 +466,8 @@ int JOIN(ad, just)({rng.choice(["", "register "])}int n) {{
 #undef VALUE
 """
         main += "    h = (h * 31 + mix(h % 1024) + adjust(h % 1024) + 66545) % 65521;\n"
-        main += f"    h ^= fold(h, (Word)h + {rng.getrandbits(64)}ULL, (float)(h & 255));\n"
+        extra = rng.choice(["1.0L", "0x1p-63L", "0.75l", "0x1.fffffffffffffffep0L"])
+        main += f"    h ^= fold(h, (Word)h + {rng.getrandbits(64)}ULL, (float)(h & 255), {extra});\n"
         main += "    h ^= records(h);\n"
         if rng.randrange(8) == 0:
             hint = rng.choice(["unused", "__unused__", "unused, deprecated"])

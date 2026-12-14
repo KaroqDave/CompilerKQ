@@ -5,6 +5,7 @@ mod cache;
 mod codegen;
 mod diag;
 mod elf;
+mod extended;
 mod lexer;
 mod linker;
 mod object;

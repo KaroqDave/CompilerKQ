@@ -8,6 +8,7 @@ enum Value {
     // i128 holds both signed and unsigned 64-bit operands without loss.
     Integer(i128),
     Floating(f64),
+    Extended(crate::extended::Extended),
     // An absent symbol denotes an absolute address, including null.
     Address(Option<DataRef>, i64),
 }
@@ -17,6 +18,7 @@ impl Value {
         match self {
             Self::Integer(n) => n != 0,
             Self::Floating(n) => n != 0.0,
+            Self::Extended(n) => n.significand != 0,
             Self::Address(symbol, offset) => symbol.is_some() || offset != 0,
         }
     }
@@ -30,12 +32,21 @@ impl Value {
         if width == Width::Bool {
             return Some(Self::boolean(self.truth()));
         }
+        if width == Width::LongDouble {
+            return Some(Extended(match self {
+                Integer(n) => crate::extended::Extended::from_integer(n),
+                Floating(n) => crate::extended::Extended::from_double(n),
+                Extended(n) => n,
+                Address(..) => return None,
+            }));
+        }
         if width.floating() {
             let n = match (self, width) {
                 (Integer(n), Width::Float) => f64::from(n as f32),
                 (Integer(n), _) => n as f64,
                 (Floating(n), Width::Float) => f64::from(n as f32),
                 (Floating(n), _) => n,
+                (Extended(n), _) => n.rounded(width == Width::Float),
                 (Address(..), _) => return None,
             };
             return n.is_finite().then_some(Floating(n));
@@ -44,12 +55,13 @@ impl Value {
             return match self {
                 Address(..) => Some(self),
                 Integer(n) => Some(Address(None, n as i64)),
-                Floating(_) => None,
+                Floating(_) | Extended(_) => None,
             };
         }
         let n = match self {
             Integer(n) => n,
             Floating(n) => n as i128,
+            Extended(n) => n.integer()?,
             Address(None, n) => i128::from(n),
             Address(Some(_), _) => {
                 return matches!(width, Width::Long | Width::ULong).then_some(self);
@@ -58,7 +70,7 @@ impl Value {
         let converted = narrow(n, width)?;
         // Unlike integer conversions, an out-of-range float-to-integer
         // conversion is undefined even when the target type is unsigned.
-        if matches!(self, Floating(_)) && converted != n {
+        if matches!(self, Floating(_) | Extended(_)) && converted != n {
             return None;
         }
         Some(Integer(converted))
@@ -100,6 +112,7 @@ fn evaluate(ast: &Ast, id: ExprId) -> Option<Value> {
     let eval = |id| evaluate(ast, id);
     Some(match ast.expr(id) {
         Expr::Int(n) => Integer(n.into()),
+        Expr::Extended(n) => Extended(n),
         Expr::Number(n, Width::Float) => Floating(f32::from_bits(n as u32).into()),
         Expr::Number(n, Width::Double) => Floating(f64::from_bits(n)),
         Expr::Number(n, width) => Integer(n.into()).cast(width)?,
@@ -117,6 +130,7 @@ fn evaluate(ast: &Ast, id: ExprId) -> Option<Value> {
             (UnaryOp::LogicalNot, v) => Value::boolean(!v.truth()),
             (UnaryOp::Plus, v) => v,
             (UnaryOp::Negate, Floating(n)) => Floating(-n),
+            (UnaryOp::Negate, Extended(n)) => Extended(n.negated()),
             (UnaryOp::Negate, Integer(n)) => checked(-n, width)?,
             (UnaryOp::BitNot, Integer(n)) => checked(!n, width)?,
             _ => return None,
@@ -126,6 +140,10 @@ fn evaluate(ast: &Ast, id: ExprId) -> Option<Value> {
         Expr::Conditional(cond, a, b) => eval(if eval(cond)?.truth() { a } else { b })?,
         Expr::Binary(op, a, b, width) => match (eval(a)?, eval(b)?) {
             (Integer(a), Integer(b)) => integer_op(op, a, b, width)?,
+            (Extended(a), Extended(b)) => match a.arithmetic(op, b) {
+                Some(n) => Extended(n),
+                None => Value::boolean(a.compare(op, b)),
+            },
             (Floating(a), Floating(b)) if width == Width::Float => {
                 float_op(op, a as f32, b as f32)?
             }
@@ -259,6 +277,10 @@ pub(super) fn initialize(
     let invalid = || Error::at(pos, "global initializer must be a constant");
     let value = evaluate(ast, id).ok_or_else(invalid)?;
     let bits = match value {
+        Value::Extended(n) if width == Width::LongDouble => {
+            data.bytes[offset as usize..][..16].copy_from_slice(&n.bytes());
+            return Ok(());
+        }
         Value::Integer(n) => n as u64,
         Value::Floating(n) if width == Width::Float => u64::from((n as f32).to_bits()),
         Value::Floating(n) => n.to_bits(),
@@ -289,7 +311,9 @@ pub(super) fn initialize(
             dest.copy_from_slice(&merged.to_le_bytes()[..dest.len()]);
             return Ok(());
         }
-        Width::Void | Width::Block(_) => unreachable!("not a scalar initializer"),
+        Width::LongDouble | Width::Void | Width::Block(_) => {
+            unreachable!("not a scalar initializer")
+        }
     };
     dest[..size].copy_from_slice(&bits.to_le_bytes()[..size]);
     Ok(())
