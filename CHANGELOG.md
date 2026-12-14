@@ -123,6 +123,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Evaluate array alignment expressions and carry alignment from declarations
+  to definitions, including arrays with inferred bounds.
+
 - Support 64-byte aligned records in static storage and compile all
   93 Redis server sources. Test threaded reads and writes with 16 clients.
 

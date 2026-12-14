@@ -588,10 +588,10 @@ impl Expansion<'_> {
             // Expand aliases and token pastes before checking the list.
             let attributes: Vec<Token> =
                 self.rescan(args.pop().unwrap().raw.into_iter(), depth + 1)?;
-            if matches!(attributes.as_slice(), [outer, name, open, n, close, end]
+            if matches!(attributes.as_slice(), [outer, name, open, args @ .., close, end]
                 if matches!(name.text.as_ref(), "aligned" | "__aligned__")
                     && outer.kind == TokenKind::LParen && open.kind == TokenKind::LParen
-                    && n.kind == TokenKind::Number
+                    && !args.iter().any(|t| t.kind == TokenKind::Comma)
                     && close.kind == TokenKind::RParen && end.kind == TokenKind::RParen)
                 || matches!(attributes.as_slice(), [open, name, close]
                     if matches!(name.text.as_ref(), "packed" | "__packed__")

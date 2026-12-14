@@ -194,9 +194,10 @@ impl<'a> Parser<'a, '_> {
                         return Err(self.unexpected("'{' or ';'"));
                     }
                 } else {
-                    let align = self.array_alignment(ty)?;
+                    let align = self.array_alignment(ast, ty)?;
+                    let name = self.text(token);
+                    let align = self.global_alignment(token, align)?;
                     if self.tok.kind == TokenKind::Assign {
-                        let name = self.text(token);
                         let ty = self.object_type(token, ty)?;
                         if let Some((_, DataRef::Bytes(_))) = self.globals.get(name) {
                             return Err(Error::at(
@@ -218,7 +219,24 @@ impl<'a> Parser<'a, '_> {
         }
     }
 
-    fn array_alignment(&mut self, ty: Ty) -> Result<u32, Error> {
+    fn global_alignment(&mut self, token: Token, align: u32) -> Result<u32, Error> {
+        let name = self.text(token);
+        let old = self.alignments.get(name).copied().unwrap_or(1);
+        if align > old {
+            if let Some(&(_, DataRef::Bytes(addr))) = self.globals.get(name) {
+                if addr % align != 0 {
+                    return Err(Error::at(
+                        token.start,
+                        "alignment conflicts with earlier definition",
+                    ));
+                }
+            }
+            self.alignments.insert(name, align);
+        }
+        Ok(old.max(align))
+    }
+
+    fn array_alignment(&mut self, ast: &mut Ast, ty: Ty) -> Result<u32, Error> {
         use TokenKind::*;
         if self.tok.kind != Ident
             || self.text(self.tok) != "__attribute__"
@@ -226,39 +244,16 @@ impl<'a> Parser<'a, '_> {
         {
             return Ok(1);
         }
-        let pos = self.bump()?.start;
+        self.bump()?;
         self.expect(LParen, "'('")?;
         self.expect(LParen, "'('")?;
         if !matches!(self.text(self.tok), "aligned" | "__aligned__") {
             return Err(self.unexpected("an array alignment attribute"));
         }
         self.bump()?;
-        self.expect(LParen, "'('")?;
-        let number = self.expect(Number, "an array alignment")?;
-        let align = match self.text(number) {
-            "1" => 1,
-            "2" => 2,
-            "4" => 4,
-            "8" => 8,
-            "16" => 16,
-            _ => {
-                return Err(Error::at(
-                    number.start,
-                    "expected array alignment of 1, 2, 4, 8 or 16",
-                ));
-            }
-        };
+        let align = self.alignment_value(ast, 16)?;
         self.expect(RParen, "')'")?;
         self.expect(RParen, "')'")?;
-        self.expect(RParen, "')'")?;
-        // A tentative or external declaration may get its storage from
-        // another declaration. Only accept guarantees already met there.
-        if self.tok.kind != Assign && align > self.types[ty].object_align() {
-            return Err(Error::at(
-                pos,
-                "increased array alignment requires an initializer",
-            ));
-        }
         Ok(align)
     }
 
@@ -338,7 +333,8 @@ impl<'a> Parser<'a, '_> {
             if let Kind::Array(element, None) = self.types[ty].kind {
                 ty = self.types.array(element, Some(1), pos)?;
             }
-            let Expr::Global(data, _) = self.allocate_object(ty, pos, true, false, 1)? else {
+            let align = self.alignments.get(name).copied().unwrap_or(1);
+            let Expr::Global(data, _) = self.allocate_object(ty, pos, true, false, align)? else {
                 unreachable!()
             };
             self.globals.insert(name, (ty, data));
@@ -955,13 +951,15 @@ impl<'a> Parser<'a, '_> {
                 if !self.globals.contains_key(name) {
                     self.block_only.insert(name);
                 }
+                let align = self.array_alignment(ast, ty)?;
+                self.global_alignment(token, align)?;
                 self.declare_object(token, ty, false)?;
                 let (ty, data) = self.globals[name];
                 self.bind_external(token, data, ty)?;
             } else if let Kind::Vla(_, size) = self.types[ty].kind {
                 self.allocate_vla(ast, token, ty, size)?;
             } else {
-                let align = self.array_alignment(ty)?;
+                let align = self.array_alignment(ast, ty)?;
                 self.object(ast, Some(token), ty, token.start, persistent, align)?;
             }
             if !self.eat(TokenKind::Comma)? {

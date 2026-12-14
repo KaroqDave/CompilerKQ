@@ -33,6 +33,26 @@ REQUIRED = {
                 "libbb/lineedit_ptr_hack.o", "shell/ash_ptr_hack.o"},
 }
 
+BUSYBOX_REMAINING = set("""
+archival/bzip2.o archival/libarchive/data_extract_to_command.o
+archival/libarchive/decompress_gunzip.o archival/libarchive/open_transformer.o archival/tar.o
+archival/unzip.o coreutils/dd.o coreutils/md5_sha1_sum.o coreutils/timeout.o
+debianutils/start_stop_daemon.o editors/vi.o findutils/find.o init/bootchartd.o libbb/appletlib.o
+libbb/duration.o libbb/getopt32.o libbb/hash_md5_sha.o libbb/loop.o libbb/pw_encrypt.o
+libbb/unicode.o libbb/xconnect.o libbb/xfuncs_printf.o libpwdgrp/uidgid_get.o loginutils/login.o
+loginutils/vlock.o mailutils/mail.o miscutils/conspy.o miscutils/crontab.o miscutils/fbsplash.o
+miscutils/hdparm.o miscutils/seedrng.o miscutils/time.o miscutils/ubi_tools.o networking/dnsd.o
+networking/ftpd.o networking/httpd.o networking/ifplugd.o networking/ifupdown.o networking/inetd.o
+networking/libiproute/iplink.o networking/libiproute/ipneigh.o networking/libiproute/iproute.o
+networking/libiproute/iprule.o networking/nbd-client.o networking/nc.o networking/nslookup.o
+networking/tls.o networking/tls_aes.o networking/tls_aesgcm.o networking/tls_sp_c32.o
+networking/traceroute.o networking/udhcp/dhcpd.o networking/udhcp/dumpleases.o networking/wget.o
+procps/top.o runit/runsv.o runit/runsvdir.o runit/sv.o runit/svlogd.o shell/ash.o shell/hush.o
+shell/math.o sysklogd/syslogd_and_logger.o util-linux/acpid.o util-linux/hwclock.o
+util-linux/readprofile.o util-linux/script.o util-linux/volume_id/cramfs.o
+util-linux/volume_id/hfs.o util-linux/volume_id/sysv.o
+""".split())
+
 BUSYBOX_CASES = [
     (0, ["test", "1", "-eq", "1"]),
     (1, ["test", "1", "-eq", "2"]),
@@ -398,6 +418,8 @@ def check(name, src, jobs, kqcc):
                              if line.endswith(" io_threads_pending"))
                 if int(entry[0], 16) % 64 or int(entry[1], 16) != 128 * 64:
                     raise SystemExit(f"unexpected io_threads_pending in {obj}: {entry}")
+        if name == "busybox":
+            required = {str(obj) for obj, _ in inputs} - BUSYBOX_REMAINING
         missing = required.difference(map(str, built))
         if missing:
             raise SystemExit(f"missing kqcc objects: {', '.join(sorted(missing))}")

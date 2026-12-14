@@ -259,6 +259,19 @@ impl Parser<'_, '_> {
                 Infix::LogicalAnd | Infix::LogicalOr => {
                     let a = self.truth(ast, left, pos)?;
                     let b = self.truth(ast, right, pos)?;
+                    // Even inside a nonconstant condition the right operand
+                    // may refer to a disabled feature with no definition.
+                    if let Some(n) = constants::integer(ast, a.id) {
+                        if (n == 0) == matches!(op, Infix::LogicalAnd) {
+                            left = self.node(
+                                ast,
+                                Expr::Number(u64::from(n != 0), Width::Int),
+                                Ty::INT,
+                                0,
+                            )?;
+                            continue;
+                        }
+                    }
                     let expr = match op {
                         Infix::LogicalAnd => Expr::LogicalAnd(a.id, b.id),
                         _ => Expr::LogicalOr(a.id, b.id),

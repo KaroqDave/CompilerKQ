@@ -1,0 +1,100 @@
+# BusyBox 1.37.0 build log
+
+[Build options and commands](CONTRIBUTING.md#git-redis-and-busybox).
+Each step lists newly compiled files. The first table gives the first
+diagnostic for every remaining source. Later tables give only changes.
+A source keeps its last diagnostic until it compiles.
+
+## Step 38 (501/571)
+
+`archival/dpkg.c`, `console-tools/reset.c`, `libbb/capability.c`,
+`libbb/common_bufsiz.c`, `libbb/get_console.c`, `miscutils/bc.c`,
+`miscutils/i2c_tools.c`, `miscutils/man.c`, `modutils/modinfo.c`,
+`networking/ifconfig.c`, `networking/interface.c`, `networking/ip.c`,
+`networking/libiproute/ipaddress.c`, `networking/libiproute/rt_names.c`,
+`networking/netstat.c`, `networking/udhcp/arpping.c`, `networking/udhcp/common.c`,
+`networking/udhcp/d6_dhcpc.c`, `networking/udhcp/d6_packet.c`,
+`networking/udhcp/d6_socket.c`, `networking/udhcp/dhcpc.c`,
+`networking/udhcp/dhcprelay.c`, `networking/udhcp/domain_codec.c`,
+`networking/udhcp/packet.c`, `networking/udhcp/signalpipe.c`,
+`networking/udhcp/socket.c`, `procps/nmeter.c`, `procps/ps.c`, `util-linux/fdisk.c`,
+`util-linux/hexdump.c`, `util-linux/nsenter.c`, `util-linux/unshare.c`,
+`util-linux/volume_id/volume_id.c`.
+
+The ten command comparisons passed. GDB hit no external function in
+the 33 new objects. The build also exposed a reference to the disabled
+SGI partition code in fdisk. A constant left operand now suppresses
+unreachable calls inside a larger logical expression.
+
+| Source | First error |
+|---|---|
+| `archival/bzip2.c` | `archival/libarchive/bz/bzlib_private.h:175:22 expected ';', found '__attribute__'` |
+| `archival/libarchive/data_extract_to_command.c` | `84:28 expected an expression, found 'if'` |
+| `archival/libarchive/decompress_gunzip.c` | `197:32 expected ';', found '__attribute__'` |
+| `archival/libarchive/open_transformer.c` | `112:27 expected an expression, found 'if'` |
+| `archival/tar.c` | `588:6 expected an expression, found 'if'` |
+| `archival/unzip.c` | `108:18 expected ';', found '__attribute__'` |
+| `coreutils/dd.c` | `615:12 call to undeclared function '__bswap_16'` |
+| `coreutils/md5_sha1_sum.c` | `184:10 incompatible types in conversion` |
+| `coreutils/timeout.c` | `121:8 expected an expression, found 'if'` |
+| `debianutils/start_stop_daemon.c` | `569:15 expected an expression, found 'if'` |
+| `editors/vi.c` | `791:33 expected an expression, found ':'` |
+| `findutils/find.c` | `455:25 macro 'ACTS' expects at least 2 arguments, got 1` |
+| `init/bootchartd.c` | `457:15 expected an expression, found 'if'` |
+| `libbb/appletlib.c` | `682:59 expected an expression, found 'if'` |
+| `libbb/duration.c` | `73:21 call to undeclared function 'typeof'` |
+| `libbb/getopt32.c` | `373:23 call to undeclared function 'alloca'` |
+| `libbb/hash_md5_sha.c` | `99:9 call to undeclared function '__bswap_64'` |
+| `libbb/loop.c` | `/usr/include/linux/version.h:2:9 redefinition of macro 'KERNEL_VERSION'` |
+| `libbb/pw_encrypt.c` | `libbb/pw_encrypt_sha.c:41:6 expected ';', found '__attribute__'` |
+| `libbb/unicode.c` | `152:13 prefixed literals are not supported yet` |
+| `libbb/xconnect.c` | `225:23 call to undeclared function 'alloca'` |
+| `libbb/xfuncs_printf.c` | `704:8 expected an expression, found 'if'` |
+| `libpwdgrp/uidgid_get.c` | `42:10 call to undeclared function 'alloca'` |
+| `loginutils/login.c` | `353:55 expected an expression, found ':'` |
+| `loginutils/vlock.c` | `61:17 incomplete object type` |
+| `mailutils/mail.c` | `56:8 expected an expression, found 'if'` |
+| `miscutils/conspy.c` | `335:12 expected an expression, found 'if'` |
+| `miscutils/crontab.c` | `48:8 expected an expression, found 'if'` |
+| `miscutils/fbsplash.c` | `182:29 expected an expression, found ':'` |
+| `miscutils/hdparm.c` | `1362:4 cannot initialize a flexible array member` |
+| `miscutils/seedrng.c` | `/usr/include/sys/random.h:26:9 redefinition of macro 'GRND_NONBLOCK'` |
+| `miscutils/time.c` | `416:8 expected an expression, found 'if'` |
+| `miscutils/ubi_tools.c` | `120:25 incomplete object type` |
+| `networking/dnsd.c` | `77:16 expected ';', found '__attribute__'` |
+| `networking/ftpd.c` | `704:27 expected an expression, found 'if'` |
+| `networking/httpd.c` | `724:14 call to undeclared function 'alloca'` |
+| `networking/ifplugd.c` | `272:15 incomplete object type` |
+| `networking/ifupdown.c` | `1238:8 expected an expression, found 'if'` |
+| `networking/inetd.c` | `1577:26 call to undeclared function 'alloca'` |
+| `networking/libiproute/iplink.c` | `324:13 incomplete object type` |
+| `networking/libiproute/ipneigh.c` | `104:29 incomplete object type` |
+| `networking/libiproute/iproute.c` | `/usr/include/linux/version.h:2:9 redefinition of macro 'KERNEL_VERSION'` |
+| `networking/libiproute/iprule.c` | `/usr/include/linux/version.h:2:9 redefinition of macro 'KERNEL_VERSION'` |
+| `networking/nbd-client.c` | `200:18 call to undeclared function '__bswap_64'` |
+| `networking/nc.c` | `networking/nc_bloaty.c:420:8 expected an expression, found 'if'` |
+| `networking/nslookup.c` | `732:6 call to undeclared function 'ns_initparse'` |
+| `networking/tls.c` | `686:24 call to undeclared function '__bswap_64'` |
+| `networking/tls_aes.c` | `150:17 expected an initialized integer in statement expression` |
+| `networking/tls_aesgcm.c` | `91:24 call to undeclared function '__bswap_64'` |
+| `networking/tls_sp_c32.c` | `55:3 expected ';', found '__attribute__'` |
+| `networking/traceroute.c` | `383:27 expected ';', found '__attribute__'` |
+| `networking/udhcp/dhcpd.c` | `471:15 call to undeclared function '__bswap_64'` |
+| `networking/udhcp/dumpleases.c` | `66:15 call to undeclared function '__bswap_64'` |
+| `networking/wget.c` | `276:48 expected ';', found '__attribute__'` |
+| `procps/top.c` | `1303:43 incompatible types in conversion` |
+| `runit/runsv.c` | `runit/runit_lib.h:34:21 expected ';', found '__attribute__'` |
+| `runit/runsvdir.c` | `runit/runit_lib.h:34:21 expected ';', found '__attribute__'` |
+| `runit/sv.c` | `runit/runit_lib.h:34:21 expected ';', found '__attribute__'` |
+| `runit/svlogd.c` | `runit/runit_lib.h:34:21 expected ';', found '__attribute__'` |
+| `shell/ash.c` | `2276:38 expected an expression, found ':'` |
+| `shell/hush.c` | `7665:27 expected an expression, found 'if'` |
+| `shell/math.c` | `679:26 call to undeclared function 'alloca'` |
+| `sysklogd/syslogd_and_logger.c` | `53:45 use of undeclared variable 'prioritynames'` |
+| `util-linux/acpid.c` | `174:10 incomplete object type` |
+| `util-linux/hwclock.c` | `198:2 'return' with a value in a void function` |
+| `util-linux/readprofile.c` | `149:11 call to undeclared function '__bswap_16'` |
+| `util-linux/script.c` | `133:14 expected an expression, found 'if'` |
+| `util-linux/volume_id/cramfs.c` | `55:19 call to undeclared function '__bswap_32'` |
+| `util-linux/volume_id/hfs.c` | `199:22 call to undeclared function '__bswap_32'` |
+| `util-linux/volume_id/sysv.c` | `105:64 call to undeclared function '__bswap_32'` |

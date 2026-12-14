@@ -292,13 +292,20 @@ fn array_alignment_across_objects() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("library.c"),
-        "int pad; int a[4]; int n = 1; int b[4] = {2};",
+        "int pad; int a[4]; int n = 1; int b[4] = {2};
+        extern char mac[6] __attribute__((aligned(sizeof(void *))));
+        char gap = 1;
+        char mac[] = {1,2,3,4,5,6};",
     )
     .unwrap();
     fs::write(
         dir.join("caller.c"),
         "extern int a[4], b[4];
-        int main(void) { return ((unsigned long)a | (unsigned long)b) & 15; }",
+        extern char mac[6] __attribute__((aligned(8)));
+        int main(void) {
+            if ((unsigned long)mac % 8 || mac[5] != 6) return 1;
+            return ((unsigned long)a | (unsigned long)b) & 15;
+        }",
     )
     .unwrap();
     check_objects(&dir, 0, b"");

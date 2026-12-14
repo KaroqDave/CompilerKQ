@@ -1,6 +1,7 @@
 // Disabled features and width checks need no definition of the fallback.
 extern int unavailable(void);
 static int dispatch(int n) {
+    if (n == 0 || (0 && unavailable())) return 0;
     if (0 && n) unavailable();
     if (sizeof(unsigned) == 4) return n;
     return unavailable();

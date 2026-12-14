@@ -63,7 +63,7 @@ class Generator:
         index = rng.randrange(4)
         scale = rng.choice([".5f", "1.25", "0x1.8p+0"])
         flag = rng.choice(["1u << 31", "(-2147483647 - 1)", f"1ULL << {wide}"])
-        align = rng.choice([1, 2, 4, 8, 16])
+        align = rng.choice([1, 2, 4, 8, 16, "sizeof(void *)", "__alignof__(long)"])
         counter_type = rng.choice(["unsigned", "unsigned long", "Word"])
         operation = rng.choice(["fetch_add", "add_fetch", "sub_fetch"])
         order = rng.choice(["__ATOMIC_RELAXED", "__ATOMIC_SEQ_CST"])

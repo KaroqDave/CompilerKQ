@@ -63,7 +63,7 @@ TOKENS = [
     'u8"λ—水"'.encode(), b'"\\u263a"', b'u8"\\U00110000"', b'"\\uD800"', b'"\\xff"', b'"\xff"',
     b"__builtin_clzl(", b"CPU_SET(", b"({ unsigned long n = 1; n; })",
     b"__attribute__((packed))", b"struct __attribute__((__packed__)) X {",
-    b"__attribute__((", b"__attribute__((unused, packed))", b"__aligned__(8)", b"aligned(64)", b"__packed__",
+    b"__attribute__((", b"__attribute__((unused, packed))", b"__aligned__(8)", b"aligned(64)", b"aligned(__alignof__(long))", b"__packed__",
     b"__attribute__((aligned(2)))", b"asm volatile", b'("" ::: "memory")', b"asm",
     b"({ unsigned char tmp = 9; tmp < 32; })", b"({", b"; })", b"#include <alloca.h>\n",
     b"#define _FILE_OFFSET_BITS 64\n", b"#include <dirent.h>\n", b"#include <sys/resource.h>\n",

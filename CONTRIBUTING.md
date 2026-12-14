@@ -408,6 +408,11 @@ six upstream tests, socket commands and four RDB reloads. Sixteen clients
 queued three batches of PINGs with two I/O threads enabled. Both threaded
 read and write counters increased. Bundled libraries still use gcc.
 
+#### Steps 38–45
+
+The [BusyBox build log](BUSYBOX.md) records new objects, test coverage
+and first diagnostics by source. Step 38 compiled 501 of 571 files.
+
 ### Compilation benchmarks
 
 Install gcc, clang and tcc, then run the benchmark on an otherwise idle

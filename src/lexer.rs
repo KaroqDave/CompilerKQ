@@ -606,7 +606,7 @@ fn keyword(word: &[u8]) -> Option<TokenKind> {
         b"union" => KwUnion,
         b"unsigned" => KwUnsigned,
         b"volatile" => KwVolatile,
-        b"_Alignof" => KwAlignof,
+        b"_Alignof" | b"__alignof__" => KwAlignof,
         b"_Bool" => KwBool,
         b"_Generic" => KwGeneric,
         b"_Static_assert" => KwStaticAssert,

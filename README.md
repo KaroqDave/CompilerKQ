@@ -131,7 +131,8 @@ syscall
   Function parameters can use bounds from earlier parameters.
   An array declaration can end in `__attribute__((aligned(N)))` with
   `N` equal to 1, 2, 4, 8 or 16. Raising the storage alignment above
-  the usual value requires an initialiser. Element layout stays the same.
+  the usual value also works on external and tentative declarations.
+  Alignment expressions can use `sizeof` and `__alignof__(type)`.
   The last member of a struct with a preceding member can also have a
   zero bound, as in Linux's `struct sysinfo`. It keeps its element
   alignment and has size zero. Its elements need extra storage.
@@ -218,7 +219,7 @@ syscall
   kqcc compiles all 93 Redis server files. The bundled libraries and
   final link still use gcc. Threaded I/O, commands and four database
   reloads matched gcc over a private Unix socket.
-  kqcc compiles 468 of 571 BusyBox files,
+  kqcc compiles 501 of 571 BusyBox files,
   including the `test`, `sort` and `od` implementations. BusyBox exit status,
   output and diagnostics matched gcc on successful and failing commands.
   [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
@@ -453,7 +454,7 @@ headers, macro expansion and native multi-file builds separately.
 ## Roadmap
 
 Next up is [compiling all of Redis and BusyBox](#compiling-all-of-redis-and-busybox),
-starting with step 38.
+starting with step 39.
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
 - [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
@@ -609,7 +610,7 @@ runs. A file can expose another error once its first one is fixed.
       93 objects from kqcc. Run the six upstream tests, socket commands
       and all four database reloads. Exercise threaded I/O with multiple
       clients.
-- [ ] **38. BusyBox array alignment.** Evaluate `sizeof` and `__alignof__`
+- [x] **38. BusyBox array alignment.** Evaluate `sizeof` and `__alignof__`
       in alignment attributes, including on arrays whose initialisers
       determine their length. Match declarations such as `MAC_BCAST_ADDR`
       in `udhcp` to their definitions. Check addresses across object files.
