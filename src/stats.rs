@@ -31,6 +31,7 @@ pub enum Metric {
     Expansions,
     Functions,
     Reused,
+    Skipped,
     Allocations,
     Reallocations,
 }
@@ -131,6 +132,7 @@ pub fn report(start: Instant) {
         (Expansions, "macro expansions"),
         (Functions, "functions emitted"),
         (Reused, "functions reused"),
+        (Skipped, "function bodies skipped"),
         (Allocations, "allocations"),
         (Reallocations, "reallocations"),
     ] {

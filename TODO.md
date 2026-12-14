@@ -50,9 +50,10 @@ and retain the built-in linker.
 - [x] **18. Faster parsing.** Reduce the cost of parsing expressions,
       allocating memory and looking up types.
       [Measurements](CONTRIBUTING.md#faster-parsing).
-- [ ] **19. Incremental parsing.** Skip parsing unchanged functions when
+- [x] **19. Incremental parsing.** Skip parsing unchanged functions when
       their dependencies can be validated. Check that incremental builds
       preserve diagnostics and match clean builds.
+      [Measurements](CONTRIBUTING.md#incremental-parsing).
 - [ ] **20. Persistent header cache.** Reuse scanned system headers across
       invocations. Detect header changes and evaluate directives in each
       translation unit's macro environment.
@@ -68,13 +69,11 @@ Not planned: optimisation, other operating systems or processors, and C++.
 This is a copy of the [roadmap in the README](README.md#roadmap). Tick a step
 in both places when it is finished.
 
-## Next up — step 19
+## Next up — step 20
 
-The [function cache](CONTRIBUTING.md#incremental-compilation) still
-requires a resolved tree for every function. Investigate when the parser
-can skip an unchanged body after checking its tokens and dependencies.
-Compare objects and diagnostics with clean builds after edits to headers,
-macros, typedefs and declarations used by the body.
+Investigate reusing [scanned system headers](CONTRIBUTING.md#shared-header-scanning)
+across invocations. Check edits to headers and include paths, and compare
+clean and cached builds with different macro definitions in each source.
 
 ## Review findings
 

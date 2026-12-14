@@ -473,6 +473,10 @@ impl<'a> Parser<'a, '_> {
             return Err(Error::at(pos, "a struct must have at least one member"));
         }
         self.defining.pop();
+        // The definition can complete a tag introduced by a parameter.
+        if let Some(effects) = &mut self.effects {
+            effects.declares = true;
+        }
         self.types.define_struct(
             ty,
             fields,

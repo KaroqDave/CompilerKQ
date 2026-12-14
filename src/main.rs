@@ -39,7 +39,7 @@ options:
   -I <dir>       search <dir> before system headers
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
-  --incremental <dir>  cache machine code for unchanged functions
+  --incremental <dir>  skip parsing and reuse code for unchanged functions
   --stats        report compilation times and counters on stderr
   -h, --help     show this help
   -V, --version  show the version";
@@ -180,17 +180,25 @@ fn object_path(input: &str) -> Result<PathBuf, String> {
 }
 
 fn compile(
-    lexer: lexer::Lexer<'_, '_>,
+    mut lexer: lexer::Lexer<'_, '_>,
     object: bool,
     mut cache: Option<&mut Cache<'_>>,
 ) -> Result<Product, Error> {
+    if cache.is_some() {
+        lexer.record_input();
+    }
     let mut parser = Metric::Parse.time(|| Parser::new(lexer))?;
     let mut codegen = Codegen::new();
     // One tree, reused: each function is parsed, turned into code and
     // forgotten before the next one is read.
     let mut ast = ast::Ast::default();
-    while let Some(func) = Metric::Parse.time(|| parser.next_function(&mut ast))? {
-        codegen.function(&func, &ast, cache.as_deref_mut());
+    while let Some(definition) =
+        Metric::Parse.time(|| parser.next_function(&mut ast, cache.as_deref_mut()))?
+    {
+        match definition {
+            parser::Definition::Parsed(func) => codegen.function(&func, &ast, cache.as_deref_mut()),
+            parser::Definition::Cached(id, hit) => hit.emit(&mut codegen, id),
+        }
         Metric::Functions.add(1);
     }
     let unit = Metric::Parse.time(|| parser.finish(object))?;

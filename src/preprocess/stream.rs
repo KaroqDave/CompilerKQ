@@ -60,6 +60,25 @@ pub struct Stream<'a> {
     types: HeaderTypes<'a>,
     pos: usize,
     failure: Option<Failure>,
+    history: Option<History>,
+}
+
+// A failed incremental comparison may span several refills. Replay through
+// the first mismatch without expanding macros or issuing warnings twice.
+#[derive(Default)]
+struct History {
+    encoded: Vec<u8>,
+    replay: Vec<Token>,
+}
+
+// Punctuation and supported keywords have one canonical spelling. For
+// the others keep the boundaries as well as the bytes (e.g. + + vs ++).
+fn variable_spelling(kind: TokenKind) -> bool {
+    use TokenKind::*;
+    matches!(
+        kind,
+        Ident | Number | StringLiteral | CharLiteral | KwOther | Invalid
+    )
 }
 
 impl Preprocessor<'_> {
@@ -82,6 +101,7 @@ impl<'a> Stream<'a> {
             types: HeaderTypes::default(),
             pos: 0,
             failure: None,
+            history: None,
         }
     }
 
@@ -103,6 +123,30 @@ impl<'a> Stream<'a> {
 
     #[inline]
     pub fn read(&mut self, advance: bool) -> Result<Token, Error> {
+        let Some(history) = &mut self.history else {
+            return self.next(advance);
+        };
+        let token = if let Some(&token) = history.replay.last() {
+            if advance {
+                history.replay.pop();
+            }
+            token
+        } else {
+            self.next(advance)?
+        };
+        if advance && token.kind != TokenKind::Eof {
+            let bytes = variable_spelling(token.kind).then(|| self.bytes(token));
+            let out = &mut self.history.as_mut().unwrap().encoded;
+            out.push(token.kind as u8);
+            if let Some(bytes) = bytes {
+                out.extend(token.len.to_le_bytes());
+                out.extend_from_slice(bytes);
+            }
+        }
+        Ok(token)
+    }
+
+    fn next(&mut self, advance: bool) -> Result<Token, Error> {
         while self.pos == self.pp.output.tokens.len() {
             Metric::Refill.time(|| self.refill())?;
         }
@@ -111,6 +155,48 @@ impl<'a> Stream<'a> {
             self.pos += 1;
         }
         Ok(token)
+    }
+
+    pub fn record(&mut self) {
+        self.history = Some(History::default());
+    }
+
+    pub fn save_tokens(&mut self, out: &mut Vec<u8>) {
+        let history = self.history.as_mut().unwrap();
+        debug_assert!(history.replay.is_empty());
+        out.extend_from_slice(&history.encoded);
+        history.encoded.clear();
+    }
+
+    pub fn skip_tokens(&mut self, mut body: &[u8]) -> Result<bool, Error> {
+        while let Some((&kind, rest)) = body.split_first() {
+            let token = self.next(true)?;
+            if token.kind != TokenKind::Eof {
+                self.history.as_mut().unwrap().replay.push(token);
+            }
+            if kind != token.kind as u8 {
+                break;
+            }
+            if variable_spelling(token.kind) {
+                let Some(tail) = rest
+                    .strip_prefix(&token.len.to_le_bytes())
+                    .and_then(|bytes| bytes.strip_prefix(self.bytes(token)))
+                else {
+                    break;
+                };
+                body = tail;
+            } else {
+                body = rest;
+            }
+        }
+        let history = self.history.as_mut().unwrap();
+        if body.is_empty() {
+            history.replay.clear();
+            Ok(true)
+        } else {
+            history.replay.reverse();
+            Ok(false)
+        }
     }
 
     fn refill(&mut self) -> Result<(), Error> {

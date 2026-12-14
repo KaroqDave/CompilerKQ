@@ -10,7 +10,7 @@ mod initializers;
 mod numbers;
 mod specifiers;
 
-pub use declarations::HeaderTypes;
+pub use declarations::{Definition, HeaderTypes};
 
 use std::collections::{HashMap, HashSet};
 
@@ -46,6 +46,7 @@ pub struct Parser<'a, 'input> {
     defining: Vec<Ty>,
     types: Types<'a>,
     data: Data,
+    effects: Option<declarations::Effects>,
     function_name: Option<(&'a str, Option<DataRef>)>,
     return_ty: Ty,
     hosted_main: bool,
@@ -161,6 +162,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             defining: Vec::new(),
             types,
             data: Data::default(),
+            effects: None,
             function_name: None,
             return_ty: Ty::INT,
             hosted_main: false,
@@ -437,11 +439,11 @@ impl<'a, 'input> Parser<'a, 'input> {
         Ok(Stmt::Label(label, self.stmt(ast)?))
     }
 
-    /// Parses declarations and statements after a `{`, up to and including
-    /// the `}`.
+    /// Leave the closing brace current so the cache can capture exactly
+    /// the body before we read the first token of the next declaration.
     fn block_items(&mut self, ast: &mut Ast) -> Result<StmtList, Error> {
         let base = self.pending_stmts.len();
-        while !self.eat(TokenKind::RBrace)? {
+        while self.tok.kind != TokenKind::RBrace {
             let kind = self.tok.kind;
             let item = match kind {
                 TokenKind::Eof => return Err(self.unexpected("'}'")),
@@ -500,7 +502,9 @@ impl<'a, 'input> Parser<'a, 'input> {
             }
             TokenKind::LBrace => {
                 self.bump()?;
-                Stmt::Block(self.block_items(ast)?)
+                let items = self.block_items(ast)?;
+                self.bump()?;
+                Stmt::Block(items)
             }
             TokenKind::KwReturn => {
                 self.bump()?;

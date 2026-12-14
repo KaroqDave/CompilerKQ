@@ -213,6 +213,12 @@ scan) and definedness tests. Allocations include zeroed requests, with
 reallocations reported separately. Peak RSS is the whole process's resident
 high-water mark from Linux `/proc`, not just the heap.
 
+With `--incremental`, `function bodies skipped` counts definitions that
+needed no body parse. These also count towards `functions reused`, which
+includes machine code reused after parsing. The parsing timer includes
+checking the source or expanded tokens. The function cache timer covers
+cache I/O, resolved tree comparisons and machine code replay.
+
 Use `--stats` to locate work, not to compare compiler speeds: instrumentation
 adds overhead, particularly on short lines. Run the benchmark and `perf stat`
 without it. Hardware counters require permission to use Linux perf events.
@@ -596,6 +602,49 @@ SQLite. The time savings were small because preprocessing and parsing
 still dominate. Holding the snapshot also raised peak RSS. In separate
 `--stats` runs on unchanged files with the extra function, the generated
 input went from 26,432 to 45,564 KiB and SQLite from 28,740 to 35,616 KiB.
+
+#### Incremental parsing
+
+Step 19 adds an earlier check to the [function cache](#incremental-compilation).
+The parser reads each function declaration through its opening brace.
+The cache compares the declarations so far, including this one, against
+the saved snapshot and any update. Each file stores the declaration
+sequence once, with a length per function. A mismatch rules out skipping
+later bodies from that snapshot. An edit confined to an ordinary function
+body leaves later declarations unchanged.
+
+On direct input, the comparison uses exact source bytes. Even a change
+to a comment can cause a miss. With preprocessing, the comparison uses
+expanded tokens, including boundaries and spellings. Directives still run
+in order. If a body differs partway through, the parser reads the tokens
+already compared before asking the preprocessor for more. This keeps
+source locations and avoids repeating warnings.
+
+Matching declarations preserve function IDs, symbol indices and static
+data offsets. A skipped body restores its calls, address references and
+the set of functions it used, including references needed for undefined
+static function diagnostics. Bodies that add static storage, define records
+or declare external symbols are parsed again and included in the history
+checked for later functions. Deferred inline definitions are parsed too.
+After a miss, the resolved tree can still qualify for machine code reuse.
+
+| Serial build | No cache (ms) | Empty cache (ms) | Unchanged (ms) | One edit (ms) |
+|---|---:|---:|---:|---:|
+| Generated 3,000, step 18 | 102.228 | 116.820 | 99.626 | 99.290 |
+| Generated 3,000, step 19 | 99.895 | 117.324 | 13.569 | 13.066 |
+| SQLite engine, step 18 | 81.795 | 86.389 | 81.344 | 81.446 |
+| SQLite engine, step 19 | 82.330 | 90.195 | 72.487 | 73.805 |
+
+These are medians using the [step 16 procedure](#incremental-compilation)
+on CPU 4, rotating the eight cases for each input over 12 timed rounds.
+The final objects matched clean builds byte for byte. Unchanged builds
+skipped all 3,001 bodies on the generated file and 2,150 of 2,548 on
+`sqlite3.c`. Preprocessing still runs on SQLite.
+
+Saving the extra inputs took more time on an empty cache and more
+memory on a warm build. In five separate `--stats` runs on unchanged
+inputs, median peak RSS rose from 45,260 to 52,908 KiB for the generated
+file and from 35,632 to 41,000 KiB for SQLite.
 
 ## Code style
 

@@ -698,6 +698,111 @@ fn incremental_dir(name: &str) -> PathBuf {
     dir
 }
 
+fn check_incremental_object(dir: &Path, skipped: usize) {
+    let clean = driver(dir, &["-c", "input.c", "-o", "clean.o"]);
+    assert!(clean.status.success(), "{}", text(&clean.stderr));
+    let cached = driver(dir, &["--incremental", "cache", "--stats", "-c", "input.c"]);
+    let stats = text(&cached.stderr);
+    assert!(cached.status.success(), "{stats}");
+    assert!(
+        stats.starts_with(&format!("{}kqcc: stats (", text(&clean.stderr))),
+        "{stats}"
+    );
+    assert!(
+        stats.contains(&format!("function bodies skipped: {skipped}\n")),
+        "{stats}"
+    );
+    assert_eq!(
+        fs::read(dir.join("input.o")).unwrap(),
+        fs::read(dir.join("clean.o")).unwrap()
+    );
+}
+
+fn check_incremental_error(dir: &Path) {
+    let clean = driver(dir, &["-c", "input.c"]);
+    let cached = driver(dir, &["--incremental", "cache", "-c", "input.c"]);
+    assert_eq!(clean.status.code(), Some(1));
+    assert_eq!(cached.status, clean.status);
+    assert_eq!(text(&cached.stderr), text(&clean.stderr));
+}
+
+#[test]
+fn incremental_parsing_validates_declarations_and_replays_references() {
+    let dir = incremental_dir("incremental-parsing");
+    let file = dir.join("input.c");
+    let source = include_str!("run/incremental_parsing.c");
+    fs::write(&file, source).unwrap();
+    check_incremental_object(&dir, 0);
+    check_incremental_object(&dir, 3);
+    incremental_build(&dir, &["input.c"], 3, 3);
+    assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(42));
+
+    // A longer body shifts the other definitions without changing their context.
+    let edited = source.replace("op(input) + 2", "op(input) + twice(3)");
+    fs::write(&file, &edited).unwrap();
+    check_incremental_object(&dir, 2);
+    check_incremental_object(&dir, 3);
+    let changed = edited.replace("typedef int", "typedef long");
+    fs::write(&file, &changed).unwrap();
+    check_incremental_object(&dir, 0);
+    check_incremental_object(&dir, 3);
+    fs::write(&file, changed.replace("twice(Value);", "twice(double);")).unwrap();
+    check_incremental_error(&dir);
+    fs::write(&file, changed.replace("Value input", "Value other")).unwrap();
+    check_incremental_error(&dir);
+    fs::write(&file, changed).unwrap();
+    check_incremental_object(&dir, 3);
+}
+
+#[test]
+fn incremental_parsing_keeps_static_function_diagnostics() {
+    let dir = incremental_dir("incremental-static");
+    let source = include_str!("errors/incremental_static_call.c");
+    let file = dir.join("input.c");
+    fs::write(
+        &file,
+        format!("{source}static int twice(int n) {{ return n * 2; }}"),
+    )
+    .unwrap();
+    check_incremental_object(&dir, 0);
+    fs::write(&file, source).unwrap();
+    check_incremental_error(&dir);
+}
+
+#[test]
+fn incremental_parsing_rebuilds_static_data_and_block_declarations() {
+    let dir = incremental_dir("incremental-data");
+    let file = dir.join("input.c");
+    let source = include_str!("run/incremental_data.c");
+    fs::write(&file, source).unwrap();
+    check_incremental_object(&dir, 0);
+    check_incremental_object(&dir, 1);
+    fs::write(&file, source.replace("ab", "longer")).unwrap();
+    check_incremental_object(&dir, 0);
+    check_incremental_object(&dir, 1);
+}
+
+#[test]
+fn incremental_parsing_compares_token_boundaries_and_replays_partial_matches() {
+    let dir = incremental_dir("incremental-stream");
+    let file = dir.join("input.c");
+    let source = include_str!("run/pp_incremental_tokens.c").replace(
+        "return TWICE",
+        &format!("{}\n#warning once\nreturn TWICE", "x += 0; ".repeat(200)),
+    );
+    fs::write(&file, &source).unwrap();
+    check_incremental_object(&dir, 0);
+    check_incremental_object(&dir, 2);
+    // Identical spelling bytes, different token boundaries.
+    fs::write(&file, source.replace("+ +", "++")).unwrap();
+    check_incremental_error(&dir);
+    fs::write(&file, source.replace("ADD 2", "ADD missing")).unwrap();
+    check_incremental_error(&dir);
+    fs::write(&file, source.replace("ADD 2", "ADD 3")).unwrap();
+    check_incremental_object(&dir, 1);
+    check_incremental_object(&dir, 2);
+}
+
 #[test]
 fn incremental_rebinds_calls_and_addresses_in_executables_and_objects() {
     let dir = incremental_dir("incremental");

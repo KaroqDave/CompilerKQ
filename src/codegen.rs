@@ -31,7 +31,7 @@ const SYS_EXIT_GROUP: i32 = 231;
 mod abi;
 mod cache;
 
-pub use cache::Cache;
+pub use cache::{Cache, Cached};
 
 /// The integer argument registers, in order.
 const ARG_REGS: [Reg; REGISTER_ARGS as usize] =
@@ -88,16 +88,20 @@ impl Codegen {
     pub fn function(&mut self, func: &Function, ast: &Ast, cache: Option<&mut Cache<'_>>) {
         use crate::stats::Metric;
 
-        let index = func.id.0 as usize;
-        if self.funcs.len() <= index {
-            self.funcs.resize(index + 1, None);
-        }
         let start = self.asm.code.len();
 
         if let Some(cache) = cache {
             cache.function(self, func, ast);
         } else {
             Metric::Codegen.time(|| self.generate(func, ast));
+        }
+        self.record_function(func.id, start);
+    }
+
+    fn record_function(&mut self, id: FuncId, start: usize) {
+        let index = id.0 as usize;
+        if self.funcs.len() <= index {
+            self.funcs.resize(index + 1, None);
         }
         self.funcs[index] = Some(start..self.asm.code.len());
     }

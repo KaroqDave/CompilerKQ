@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Skip parsing unchanged function bodies with `--incremental` when their
+  declarations and inputs match. `--stats` reports how many bodies were
+  skipped. The cache now contains source text and expanded tokens.
+
 - Speed up parsing by scanning parenthesised operands once, simplifying
   integer conversions, reusing declarator storage and indexing function
   signatures.
@@ -89,9 +93,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- Reuse machine code between builds with `--incremental <dir>`. kqcc
-  checks each function after parsing and resolves its calls and addresses
-  again. `--stats` reports the number of functions reused.
+- Reuse machine code between builds with `--incremental <dir>`. For
+  functions parsed again, kqcc checks the resolved tree and rebinds
+  calls and addresses. `--stats` reports the number of functions reused.
 
 - Report compilation times, work counters and memory use with `--stats`.
   Run `tools/benchmark.py --extended` to compare startup, header-heavy and

@@ -159,9 +159,10 @@ syscall
   stage timings, token and macro counts, allocations and peak resident memory.
 - **Parallel compilation** of independent source files with a shared job
   limit. Each file has its own preprocessor, parser and code generator.
-- **Incremental compilation** with `--incremental <dir>`. Reuse machine
-  code across builds after checking each function's resolved types,
-  operations and calling convention. Report reuse with `--stats`.
+- **Incremental compilation** with `--incremental <dir>`. Skip parsing
+  unchanged function bodies when their dependencies match. For bodies
+  parsed again, reuse machine code when the resolved trees match.
+  `--stats` reports both counts.
 - **Built-in linker** for x86-64 ELF objects. Combine C sources and object
   files into a static executable or import functions and data from glibc
   and, with `-lm`, libm. Use `-c` to keep the relocatable objects.
@@ -217,7 +218,7 @@ kqcc [options] <file.c|file.o> ...
   -I <dir>       search <dir> before system headers
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
-  --incremental <dir>  cache machine code for unchanged functions
+  --incremental <dir>  skip parsing and reuse code for unchanged functions
   --stats        report compilation times and counters on stderr
   -h, --help     show this help
   -V, --version  show the version
@@ -247,14 +248,16 @@ kqcc --incremental target/kq-cache --stats -j4 main.c helper.c -o program
 ```
 
 This works with executables and `-c`. The first build populates the cache.
-Later builds still preprocess and parse each file, so edits to headers,
-macros and declarations take effect. kqcc reuses matching function bodies
-and resolves calls and addresses against the current program. `-E` skips
-the cache. The [measurements](CONTRIBUTING.md#incremental-compilation)
-show the time and memory costs.
+Later builds still preprocess each file and parse its declarations.
+kqcc can skip a function body when both the body and the preceding
+declarations match. A change to a declaration can cause later bodies
+to be parsed again, even if they do not use that name. Functions that
+add static data or declare external symbols are always parsed.
+`-E` skips the cache. See the [time and memory measurements](CONTRIBUTING.md#incremental-parsing).
 
-The directory contains machine code. Use a directory you trust and keep
-it separate from sources and outputs. You can delete it between builds.
+The directory contains source text, expanded tokens and machine code.
+Use a directory you trust and keep it separate from sources and outputs.
+You can delete it between builds.
 
 The linker accepts kqcc objects and ordinary x86-64 gcc objects with
 supported sections and relocations. It resolves local and global symbols,
@@ -281,7 +284,7 @@ replaced only after the new one has been written successfully.
 | Types | [`src/types.rs`](src/types.rs) | Tracks object sizes, alignment, array bounds and struct members. |
 | Syntax tree | [`src/ast.rs`](src/ast.rs) | The tree of one function, as flat arrays that are reused for the next function. |
 | Code generator | [`src/codegen.rs`](src/codegen.rs) | Emits x86-64 machine code from the tree, plus the few instructions that call `main` and exit. |
-| Function cache | [`src/codegen/cache.rs`](src/codegen/cache.rs) | Compares resolved trees and restores machine code with references to the current symbols. |
+| Function cache | [`src/codegen/cache.rs`](src/codegen/cache.rs) | Checks function inputs or resolved trees and restores code and references. |
 | ELF writer | [`src/elf.rs`](src/elf.rs) | Lays out executable code and, when needed, a separate writable data segment with zero-filled storage. |
 | Object writer | [`src/object.rs`](src/object.rs) | Emits ELF sections, symbols and relocations. |
 | Linker | [`src/linker.rs`](src/linker.rs), [`src/linker/`](src/linker/) | Reads ELF objects, resolves references and prepares dynamic imports. |
@@ -395,9 +398,10 @@ and retain the built-in linker.
 - [x] **18. Faster parsing.** Reduce the cost of parsing expressions,
       allocating memory and looking up types.
       [Measurements](CONTRIBUTING.md#faster-parsing).
-- [ ] **19. Incremental parsing.** Skip parsing unchanged functions when
+- [x] **19. Incremental parsing.** Skip parsing unchanged functions when
       their dependencies can be validated. Check that incremental builds
       preserve diagnostics and match clean builds.
+      [Measurements](CONTRIBUTING.md#incremental-parsing).
 - [ ] **20. Persistent header cache.** Reuse scanned system headers across
       invocations. Detect header changes and evaluate directives in each
       translation unit's macro environment.

@@ -2,6 +2,18 @@
 
 use super::specifiers::Storage;
 use super::*;
+use crate::codegen::{Cache, Cached};
+
+pub enum Definition<'a, 'cache> {
+    Parsed(Function<'a>),
+    Cached(FuncId, Cached<'cache>),
+}
+
+#[derive(Default)]
+pub(super) struct Effects {
+    pub(super) called: Vec<FuncId>,
+    pub(super) declares: bool,
+}
 
 // Read from the name outwards, then apply in reverse: *a[3] is an array
 // of pointers, whereas (*a)[3] is a pointer to an array.
@@ -70,7 +82,7 @@ impl<'a> HeaderTypes<'a> {
         parser.tags = std::mem::take(&mut self.tags);
         parser.names = std::mem::take(&mut self.names);
         parser.declarators = std::mem::take(&mut self.declarators);
-        let accepted = matches!(parser.next_function(&mut self.ast), Ok(None));
+        let accepted = matches!(parser.next_function(&mut self.ast, None), Ok(None));
         if !accepted {
             parser.declarators.parts.clear();
             parser.declarators.params.clear();
@@ -87,7 +99,11 @@ impl<'a> HeaderTypes<'a> {
 }
 
 impl<'a> Parser<'a, '_> {
-    pub fn next_function(&mut self, ast: &mut Ast) -> Result<Option<Function<'a>>, Error> {
+    pub fn next_function<'cache>(
+        &mut self,
+        ast: &mut Ast,
+        mut cache: Option<&mut Cache<'cache>>,
+    ) -> Result<Option<Definition<'a, 'cache>>, Error> {
         loop {
             ast.clear();
             if self.tok.kind == TokenKind::Eof {
@@ -97,7 +113,7 @@ impl<'a> Parser<'a, '_> {
                     let info = &mut self.funcs[func.id.0 as usize];
                     if !info.inline_only {
                         *ast = body;
-                        return Ok(Some(func));
+                        return Ok(Some(Definition::Parsed(func)));
                     }
                     info.defined = false;
                 }
@@ -157,12 +173,16 @@ impl<'a> Parser<'a, '_> {
                                 "a function definition requires a parameter list",
                             ));
                         };
-                        let func = self.function(ast, token, id, params)?;
-                        if self.funcs[id.0 as usize].inline_only {
-                            self.inline_bodies.push((func, std::mem::take(ast)));
-                            break;
+                        // Deferred inline bodies can still be discarded at EOF.
+                        let defer = self.funcs[id.0 as usize].inline_only;
+                        let active = cache.as_deref_mut().filter(|_| !defer);
+                        match self.function(ast, token, id, params, active)? {
+                            Definition::Parsed(func) if defer => {
+                                self.inline_bodies.push((func, std::mem::take(ast)));
+                                break;
+                            }
+                            definition => return Ok(Some(definition)),
                         }
-                        return Ok(Some(func));
                     }
                     if first && !matches!(self.tok.kind, TokenKind::Semi | TokenKind::Comma) {
                         return Err(self.unexpected("'{' or ';'"));
@@ -325,17 +345,18 @@ impl<'a> Parser<'a, '_> {
         Ok(id)
     }
 
-    fn function(
+    fn function<'cache>(
         &mut self,
         ast: &mut Ast,
         token: Token,
         id: FuncId,
         params: Parameters,
-    ) -> Result<Function<'a>, Error> {
+        mut cache: Option<&mut Cache<'cache>>,
+    ) -> Result<Definition<'a, 'cache>, Error> {
         let name = self.text(token);
-        self.bump()?;
         let info = &mut self.funcs[id.0 as usize];
         if info.defined {
+            self.bump()?;
             return Err(Error::at(token.start, format!("redefinition of '{name}'")));
         }
         info.defined = true;
@@ -343,6 +364,17 @@ impl<'a> Parser<'a, '_> {
         self.return_ty = sig.result;
         self.variadic = sig.variadic;
         self.last_param = params.last.map(|param| self.text(param));
+        if let Some(cache) = &mut cache {
+            if let Some(hit) = cache.begin_body(&mut self.lexer, name, self.funcs.len())? {
+                self.bump()?;
+                for callee in hit.called() {
+                    self.funcs[callee.0 as usize].called = true;
+                }
+                self.pop_scope();
+                return Ok(Definition::Cached(id, hit));
+            }
+        }
+        self.bump()?;
         let va_save = if self.variadic {
             Some(self.reserve(176, 16, token.start)?)
         } else {
@@ -350,11 +382,23 @@ impl<'a> Parser<'a, '_> {
         };
         self.function_name = Some((name, None));
         self.begin_labels();
+        let storage = (self.data.bytes.len(), self.data.bss);
+        if cache.is_some() {
+            let effects = self.effects.get_or_insert_default();
+            effects.called.clear();
+            effects.declares = false;
+        }
         let body = self.block_items(ast)?;
+        if let Some(cache) = cache {
+            let effects = self.effects.as_ref().unwrap();
+            let stateful = effects.declares || storage != (self.data.bytes.len(), self.data.bss);
+            cache.end_body(&mut self.lexer, stateful, &effects.called);
+        }
+        self.bump()?;
         self.finish_labels()?;
         self.function_name = None;
         self.pop_scope();
-        Ok(Function {
+        Ok(Definition::Parsed(Function {
             id,
             name,
             params: params.registers,
@@ -363,7 +407,7 @@ impl<'a> Parser<'a, '_> {
             stack_args: params.stack_args,
             frame_size: self.frame_max.next_multiple_of(16),
             body,
-        })
+        }))
     }
 
     pub(super) fn named(&mut self, ast: &mut Ast, base: Ty) -> Result<(Token, Ty), Error> {
@@ -613,6 +657,11 @@ impl<'a> Parser<'a, '_> {
     }
 
     fn bind_external(&mut self, token: Token, data: DataRef, ty: Ty) -> Result<(), Error> {
+        // Even a block-scope prototype can change the composite type
+        // or symbol numbering seen by later functions.
+        if let Some(effects) = &mut self.effects {
+            effects.declares = true;
+        }
         let first = self.scopes.last().expect("a block is open").locals_len;
         let name = self.text(token);
         if let Some(old) = self.locals[first..].iter_mut().find(|l| l.name == name) {

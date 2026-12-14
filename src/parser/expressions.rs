@@ -755,7 +755,12 @@ impl Parser<'_, '_> {
                 };
                 let value = if let Some((ty, expr)) = object {
                     if let Expr::Function(id) = expr {
-                        self.funcs[id.0 as usize].called |= !self.unevaluated;
+                        if !self.unevaluated {
+                            self.funcs[id.0 as usize].called = true;
+                            if let Some(effects) = &mut self.effects {
+                                effects.called.push(id);
+                            }
+                        }
                     }
                     self.node(ast, expr, ty, 0)?
                 } else if is_call {

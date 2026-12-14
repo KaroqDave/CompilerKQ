@@ -175,6 +175,41 @@ impl<'a, 'input> Lexer<'a, 'input> {
         &self.src[start as usize..][..token.len as usize]
     }
 
+    pub fn record_input(&mut self) {
+        if let Input::Stream(stream) = &mut self.input {
+            stream.record();
+        }
+    }
+
+    // The parser takes a snapshot immediately after each function brace.
+    // Raw source and expanded tokens use distinct encodings.
+    pub fn save_input(&mut self, start: &mut usize, out: &mut Vec<u8>) {
+        match &mut self.input {
+            Input::Source => {
+                out.push(0);
+                out.extend_from_slice(&self.src[*start..self.pos]);
+                *start = self.pos;
+            }
+            Input::Stream(stream) => {
+                out.push(1);
+                stream.save_tokens(out);
+            }
+            Input::Declaration(..) => unreachable!(),
+        }
+    }
+
+    pub fn skip_body(&mut self, start: &mut usize, body: &[u8]) -> Result<bool, Error> {
+        match (&mut self.input, body.split_first()) {
+            (Input::Source, Some((0, bytes))) if self.src[self.pos..].starts_with(bytes) => {
+                self.pos += bytes.len();
+                *start = self.pos;
+                Ok(true)
+            }
+            (Input::Stream(stream), Some((1, bytes))) => stream.skip_tokens(bytes),
+            _ => Ok(false),
+        }
+    }
+
     pub fn peek(&mut self) -> Result<Token, Error> {
         let pos = self.pos;
         let token = self.read(false);

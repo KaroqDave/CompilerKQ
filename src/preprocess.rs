@@ -1048,7 +1048,7 @@ mod tests {
                 .unwrap();
         assert!(
             parser
-                .next_function(&mut crate::ast::Ast::default())
+                .next_function(&mut crate::ast::Ast::default(), None)
                 .unwrap()
                 .is_none()
         );
