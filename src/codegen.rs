@@ -239,6 +239,25 @@ impl Codegen {
     fn stmt(&mut self, ast: &Ast, id: StmtId) {
         match ast.stmt(id) {
             Stmt::Empty => {}
+            Stmt::ArraySize {
+                count,
+                stride,
+                size,
+            } => {
+                self.operands(ast, count, stride);
+                self.asm.array_size();
+                self.asm.store(Mem::Slot(size), Width::ULong, Reg::Rax);
+            }
+            Stmt::Allocate { size, address } => {
+                // Both the previous stack pointer and the new array base
+                // live in the fixed frame, above any dynamic allocations.
+                self.asm
+                    .store(Mem::Slot(address + 8), Width::Pointer, Reg::Rsp);
+                self.asm.load(Reg::Rax, Mem::Slot(size), Width::ULong);
+                self.asm.allocate_array();
+                self.asm.store(Mem::Slot(address), Width::Pointer, Reg::Rsp);
+            }
+            Stmt::Restore(slot) => self.asm.load(Reg::Rsp, Mem::Slot(slot), Width::Pointer),
             Stmt::Zero(slot, size) => {
                 self.asm.address(Reg::Rdi, Mem::Slot(slot));
                 self.asm.mov_imm(Reg::Rcx, size as i32);
@@ -485,6 +504,7 @@ impl Codegen {
             Expr::Increment {
                 target,
                 delta,
+                stride,
                 postfix,
             } => {
                 let (mem, width) = self.target(ast, target, Reg::Rdi);
@@ -496,7 +516,14 @@ impl Codegen {
                 if postfix {
                     self.asm.mov64(Reg::Rsi, Reg::Rax);
                 }
-                if width.floating() {
+                if let Some(slot) = stride {
+                    self.asm.load(Reg::Rcx, Mem::Slot(slot), Width::Long);
+                    if delta > 0 {
+                        self.asm.add64(Reg::Rax, Reg::Rcx);
+                    } else {
+                        self.asm.sub64(Reg::Rax, Reg::Rcx);
+                    }
+                } else if width.floating() {
                     let step = if width == Width::Float {
                         u64::from((delta as f32).to_bits())
                     } else {
@@ -1200,6 +1227,22 @@ impl Asm {
 
     fn mov_rbp_rsp(&mut self) {
         self.code.extend([0x48, 0x89, 0xE5]);
+    }
+
+    fn array_size(&mut self) {
+        // Trap on a nonpositive bound or a product that cannot fit in
+        // ptrdiff_t before it can wrap the stack pointer.
+        self.test(Reg::Rax, Reg::Rax);
+        self.code.extend([0x7F, 2, 0x0F, 0x0B]); // jg past ud2
+        self.imul(true);
+        self.code.extend([0x71, 2, 0x0F, 0x0B]); // jno past ud2
+    }
+
+    fn allocate_array(&mut self) {
+        // Round the allocation up, keeping sizeof and pointer strides exact.
+        self.add_imm(Reg::Rax, 15, true);
+        self.code.extend([0x48, 0x83, 0xE0, 0xF0]); // and rax, -16
+        self.sub64(Reg::Rsp, Reg::Rax);
     }
 
     fn sub_rsp(&mut self, bytes: u32) {

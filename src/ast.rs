@@ -257,10 +257,11 @@ pub enum Expr {
     /// Targets are addressable expressions, evaluated exactly once.
     Assign(ExprId, ExprId, Width),
     AssignOp(BinaryOp, ExprId, ExprId, Width),
-    /// The signed step is in bytes for a pointer.
+    /// Pointer steps use bytes, or multiples of a saved VLA stride.
     Increment {
         target: ExprId,
         delta: i32,
+        stride: Option<Slot>,
         postfix: bool,
     },
     /// Function designator, arguments, result location and variadic flag.
@@ -330,6 +331,16 @@ pub enum BinaryOp {
 pub enum Stmt {
     Empty,
     Zero(Slot, u32),
+    ArraySize {
+        count: ExprId,
+        stride: ExprId,
+        size: Slot,
+    },
+    Allocate {
+        size: Slot,
+        address: Slot,
+    },
+    Restore(Slot),
     Expr(ExprId),
     Return(ExprId),
     Block(StmtList),
@@ -467,6 +478,10 @@ impl Ast {
 
     pub fn expr(&self, id: ExprId) -> Expr {
         self.exprs[id.0 as usize]
+    }
+
+    pub fn replace_stmt(&mut self, id: StmtId, stmt: Stmt) {
+        self.stmts[id.0 as usize] = stmt;
     }
 
     pub fn stmt(&self, id: StmtId) -> Stmt {

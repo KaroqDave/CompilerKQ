@@ -48,6 +48,9 @@ impl Parser<'_, '_> {
         ty: Ty,
         pos: u32,
     ) -> Result<ParsedExpr, Error> {
+        if self.types.variably_modified(ty) {
+            return Err(Error::at(pos, "variably modified compound literal"));
+        }
         let bottom = self.pending_stmts.len();
         let (object, ty, height) = self.object(ast, None, ty, pos, self.scopes.is_empty(), 1)?;
         if matches!(object, Expr::Global(..)) {

@@ -1,2 +1,2 @@
-// expect-error: 2:26: error: unexpected byte 0xC3
-int main(void) { return "é"[0]; }
+// expect-error: 2:25: error: multi-character constants are not supported yet
+int main(void) { return 'é'; }

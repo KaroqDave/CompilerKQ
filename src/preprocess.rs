@@ -474,7 +474,6 @@ impl<'a> Preprocessor<'a> {
             "__ATOMIC_SEQ_CST 5",
             "__STDC_NO_COMPLEX__ 1",
             "__STDC_NO_THREADS__ 1",
-            "__STDC_NO_VLA__ 1",
             "__SIZE_TYPE__ long unsigned int",
             "__PTRDIFF_TYPE__ long int",
             "__WCHAR_TYPE__ int",

@@ -156,7 +156,7 @@ impl Parser<'_, '_> {
         let mut left = self.conditional(ast)?;
         if let Some(op) = assign_op(self.tok.kind) {
             let pos = self.tok.start;
-            if !left.place || matches!(self.types[left.ty].kind, Kind::Array(..)) {
+            if !left.place || matches!(self.types[left.ty].kind, Kind::Array(..) | Kind::Vla(..)) {
                 return Err(Error::at(
                     pos,
                     "the left side of an assignment must be a variable",
@@ -167,7 +167,7 @@ impl Parser<'_, '_> {
             let expr = if let Some(op) = op {
                 let (op, common) = match self.types[left.ty].kind {
                     Kind::Pointer(element) if right.ty.integer() => {
-                        let stride = self.types[element].stride(pos)?;
+                        let stride = self.pointer_offset(ast, element, &mut right, pos)?;
                         let op = match op {
                             BinaryOp::Add => BinaryOp::PtrAdd(stride),
                             BinaryOp::Sub => BinaryOp::PtrSub(stride),
@@ -178,7 +178,6 @@ impl Parser<'_, '_> {
                                 ));
                             }
                         };
-                        right = self.cast(ast, Ty::LONG, right)?;
                         (op, Width::Pointer)
                     }
                     _ if left.ty.arithmetic() && right.ty.arithmetic() => {
@@ -291,6 +290,28 @@ impl Parser<'_, '_> {
         })
     }
 
+    fn pointer_offset(
+        &mut self,
+        ast: &mut Ast,
+        element: Ty,
+        offset: &mut ParsedExpr,
+        pos: u32,
+    ) -> Result<u32, Error> {
+        *offset = self.cast(ast, Ty::LONG, *offset)?;
+        if let Kind::Vla(_, slot) = self.types[element].kind {
+            let size = ast.add_expr(Expr::Local(slot, Width::Long));
+            *offset = self.node(
+                ast,
+                Expr::Binary(BinaryOp::Mul, offset.id, size, Width::Long),
+                Ty::LONG,
+                offset.height + 1,
+            )?;
+            Ok(1)
+        } else {
+            self.types[element].stride(pos)
+        }
+    }
+
     fn operation(
         &mut self,
         ast: &mut Ast,
@@ -339,8 +360,7 @@ impl Parser<'_, '_> {
         let invalid = || Error::at(pos, "invalid operands for binary operator");
         let (op, result) = match (self.types[left.ty].kind, self.types[right.ty].kind) {
             (Kind::Pointer(target), _) if right.ty.integer() && matches!(op, Add | Sub) => {
-                let stride = self.types[target].stride(pos)?;
-                right = self.cast(ast, Ty::LONG, right)?;
+                let stride = self.pointer_offset(ast, target, &mut right, pos)?;
                 (
                     if op == Add {
                         PtrAdd(stride)
@@ -356,7 +376,24 @@ impl Parser<'_, '_> {
             {
                 let op = match op {
                     Sub => {
-                        self.types[other].stride(pos)?;
+                        if let Kind::Vla(_, slot) = self.types[target].kind {
+                            let bytes = ast.add_expr(Expr::Binary(
+                                PtrDiff(1),
+                                left.id,
+                                right.id,
+                                Width::Pointer,
+                            ));
+                            let size = ast.add_expr(Expr::Local(slot, Width::Long));
+                            return self.node(
+                                ast,
+                                Expr::Binary(Div, bytes, size, Width::Long),
+                                Ty::LONG,
+                                2 + left.height.max(right.height),
+                            );
+                        }
+                        if !matches!(self.types[other].kind, Kind::Vla(..)) {
+                            self.types[other].stride(pos)?;
+                        }
                         PtrDiff(self.types[target].stride(pos)?)
                     }
                     Eq => PtrEq,
@@ -402,25 +439,42 @@ impl Parser<'_, '_> {
         )
     }
 
-    // Keep types and names introduced by the operand, but discard its
-    // literal storage, relocations and temporary stack slots. No VLA
-    // bounds need runtime evaluation in the supported language.
-    pub(super) fn unevaluated<T>(
+    fn mark_called(&mut self, id: FuncId) {
+        self.funcs[id.0 as usize].called = true;
+        if let Some(effects) = &mut self.effects {
+            effects.called.push(id);
+        }
+    }
+
+    // Only after parsing sizeof's operand do we know whether it has
+    // VLA type. Keep its temporary slots and references only in that case.
+    pub(super) fn maybe_evaluated<T>(
         &mut self,
-        parse: impl FnOnce(&mut Self) -> Result<T, Error>,
+        parse: impl FnOnce(&mut Self) -> Result<(T, bool), Error>,
     ) -> Result<T, Error> {
         let outer = std::mem::replace(&mut self.unevaluated, true);
+        let calls = self.deferred_calls.len();
+        let pending = self.pending_stmts.len();
         let frame = (self.frame_used, self.frame_max);
         let name = self.function_name;
         let bytes = self.data.bytes.len();
         let pointers = self.data.pointers.len();
-        let result = parse(self);
-        self.data.bytes.truncate(bytes);
-        self.data.pointers.truncate(pointers);
-        self.function_name = name;
-        (self.frame_used, self.frame_max) = frame;
+        let (result, evaluated) = parse(self)?;
         self.unevaluated = outer;
-        result
+        if !evaluated {
+            self.data.bytes.truncate(bytes);
+            self.data.pointers.truncate(pointers);
+            self.function_name = name;
+            (self.frame_used, self.frame_max) = frame;
+            self.pending_stmts.truncate(pending);
+            self.deferred_calls.truncate(calls);
+        } else if !outer {
+            while self.deferred_calls.len() > calls {
+                let id = self.deferred_calls.pop().unwrap();
+                self.mark_called(id);
+            }
+        }
+        Ok(result)
     }
 
     // BusyBox predicates and glibc CPU masks evaluate an argument once
@@ -480,7 +534,8 @@ impl Parser<'_, '_> {
                 return self.postfix(ast, value);
             }
             self.enter_at(pos)?;
-            let ty = self.type_name(ast)?;
+            let bottom = self.pending_stmts.len();
+            let ty = self.runtime_type(ast)?;
             self.expect(RParen, "')'")?;
             if self.tok.kind == LBrace {
                 let value = self.compound_literal(ast, ty, pos)?;
@@ -499,6 +554,11 @@ impl Parser<'_, '_> {
                 return Err(Error::at(pos, "invalid cast"));
             }
             let mut result = self.cast(ast, ty, arg)?;
+            if self.pending_stmts.len() != bottom {
+                let list = ast.add_stmt_list(&self.pending_stmts[bottom..]);
+                self.pending_stmts.truncate(bottom);
+                return self.node(ast, Expr::Sequence(list, result.id), ty, result.height + 1);
+            }
             // C11 6.3.2.3 also permits an integer constant zero cast to void *.
             result.null_cast =
                 self.types[ty].kind == Kind::Pointer(Ty::VOID) && src.integer() && arg.is_null(ast);
@@ -514,14 +574,16 @@ impl Parser<'_, '_> {
         let tok = self.bump()?;
         self.enter()?;
         if matches!(tok.kind, KwSizeof | KwAlignof) {
-            let ty = self.unevaluated(|parser| {
+            let bottom = self.pending_stmts.len();
+            let (ty, height) = self.maybe_evaluated(|parser| {
                 let start = parser.tok;
                 let paren = parser.eat(LParen)?;
                 let v = if paren && parser.is_type_token() {
-                    let ty = parser.type_name(ast)?;
+                    let ty = parser.runtime_type(ast)?;
                     parser.expect(RParen, "')'")?;
+                    let dynamic = matches!(parser.types[ty].kind, Kind::Vla(..));
                     if tok.kind != KwSizeof || parser.tok.kind != LBrace {
-                        return Ok(ty);
+                        return Ok(((ty, 0), dynamic && tok.kind == KwSizeof));
                     }
                     let value = parser.compound_literal(ast, ty, tok.start)?;
                     parser.postfix(ast, value)?
@@ -536,10 +598,29 @@ impl Parser<'_, '_> {
                 } else {
                     parser.unary(ast)?
                 };
-                v.sizeof_type(ast, tok.start)
+                let ty = v.sizeof_type(ast, tok.start)?;
+                let dynamic = matches!(parser.types[ty].kind, Kind::Vla(..));
+                if dynamic {
+                    parser.pending_stmts.push(ast.add_stmt(Stmt::Expr(v.id)));
+                }
+                Ok(((ty, v.height), dynamic))
             })?;
             self.depth -= 1;
             let layout = self.types[ty];
+            if let Kind::Vla(_, size) = layout.kind {
+                if tok.kind == KwAlignof {
+                    return self.node(
+                        ast,
+                        Expr::Number(layout.align.into(), Width::ULong),
+                        Ty::ULONG,
+                        0,
+                    );
+                }
+                let list = ast.add_stmt_list(&self.pending_stmts[bottom..]);
+                self.pending_stmts.truncate(bottom);
+                let bytes = ast.add_expr(Expr::Local(size, Width::ULong));
+                return self.node(ast, Expr::Sequence(list, bytes), Ty::ULONG, height + 1);
+            }
             let size = layout.complete_size(tok.start)?;
             let n = if tok.kind == KwSizeof {
                 size
@@ -622,7 +703,9 @@ impl Parser<'_, '_> {
                 ..pointer
             });
         }
-        self.types[element].complete_size(pos)?;
+        if !matches!(self.types[element].kind, Kind::Vla(..)) {
+            self.types[element].complete_size(pos)?;
+        }
         self.node(
             ast,
             Expr::Deref(pointer.id, self.types[element].width()),
@@ -699,9 +782,12 @@ impl Parser<'_, '_> {
                 format!("the operand of '{}' must be a variable", self.text(op)),
             ));
         }
-        let step = match self.types[operand.ty].kind {
-            Kind::Pointer(element) => self.types[element].stride(op.start)? as i32,
-            _ => 1,
+        let (step, stride) = match self.types[operand.ty].kind {
+            Kind::Pointer(element) => match self.types[element].kind {
+                Kind::Vla(_, slot) => (1, Some(slot)),
+                _ => (self.types[element].stride(op.start)? as i32, None),
+            },
+            _ => (1, None),
         };
         let delta = if op.kind == TokenKind::PlusPlus {
             step
@@ -713,6 +799,7 @@ impl Parser<'_, '_> {
             Expr::Increment {
                 target: operand.id,
                 delta,
+                stride,
                 postfix,
             },
             operand.ty,
@@ -823,6 +910,10 @@ impl Parser<'_, '_> {
                     let expr = match local.data {
                         Some(DataRef::Function(id)) => Expr::Function(id),
                         Some(data) => Expr::Global(data, width),
+                        None if matches!(self.types[local.ty].kind, Kind::Vla(..)) => {
+                            let ptr = ast.add_expr(Expr::Local(local.slot, Width::Pointer));
+                            Expr::Deref(ptr, width)
+                        }
                         None => Expr::Local(local.slot, width),
                     };
                     Some((local.ty, expr))
@@ -837,11 +928,10 @@ impl Parser<'_, '_> {
                 };
                 let value = if let Some((ty, expr)) = object {
                     if let Expr::Function(id) = expr {
-                        if !self.unevaluated {
-                            self.funcs[id.0 as usize].called = true;
-                            if let Some(effects) = &mut self.effects {
-                                effects.called.push(id);
-                            }
+                        if self.unevaluated {
+                            self.deferred_calls.push(id);
+                        } else {
+                            self.mark_called(id);
                         }
                     }
                     self.node(ast, expr, ty, 0)?

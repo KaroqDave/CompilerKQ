@@ -123,8 +123,12 @@ syscall
   start at zero. Compound literals can create unnamed objects.
 - **Pointers:** `&`, `*`, scaled addition and subtraction, comparisons and
   null pointer constants. Pointer differences have type `long`.
-- **Arrays** with positive constant bounds, including multidimensional arrays,
-  arrays of pointers and pointers to arrays. Indexing uses `a[i]`.
+- **Arrays** with fixed bounds or positive runtime bounds, including
+  multidimensional arrays, arrays of pointers and pointers to arrays.
+  [Variable-length arrays](tests/run/vla_matrix.c) use automatic storage
+  and cannot have initialisers. Each declaration evaluates its bounds
+  once. Indexing, pointer arithmetic and `sizeof` use the saved sizes.
+  Function parameters can use bounds from earlier parameters.
   An array declaration can end in `__attribute__((aligned(N)))` with
   `N` equal to 1, 2, 4, 8 or 16. Raising the storage alignment above
   the usual value requires an initialiser. Element layout stays the same.
@@ -143,8 +147,10 @@ syscall
   [`struct epoll_event`](tests/run/epoll_wait.c) a 12-byte stride with
   `data` at offset 4.
 - **Strings and character constants** with simple, octal and hexadecimal
-  escapes. Adjacent strings concatenate. `char s[] = "abc";` includes the
-  terminating zero; a larger array permits up to 64 MiB of zero padding.
+  escapes. Ordinary and `u8` strings accept UTF-8 text and `\u` and `\U`
+  escapes. Adjacent strings concatenate. Character constants must fit
+  in one byte. `char s[] = "abc";` includes the terminating zero.
+  A larger array permits up to 64 MiB of zero padding.
 - **Operators:** `+ - * / %`, `<< >>`, `& | ^ ~`, `< <= > >= == !=`,
   `! && ||`, `?:`, the comma operator, `=` and the compound assignments
   such as `+=`, `++`/`--`, casts, `sizeof`, `_Alignof` and `_Generic`.
@@ -234,7 +240,7 @@ syscall
 Other differences from C11:
 
 - This is not a conforming C11 implementation. In particular, complex
-  numbers, variable-length arrays, `_Atomic` and thread-local storage
+  numbers, `_Atomic` and thread-local storage
   are unsupported. Type qualifiers are accepted but not enforced.
 - Layout pragmas such as `#pragma pack` are rejected.
 

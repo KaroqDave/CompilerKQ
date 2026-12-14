@@ -618,6 +618,38 @@ int main(void) {
 }
 
 #[test]
+fn vla_parameters_interoperate_with_gcc() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("vla_abi");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("library.c"),
+        r#"
+struct result { long values[3]; };
+struct result inspect(int a, int b, int c, int d, int e, int n, int v[][n]) {
+    return (struct result){{sizeof *v, v[1][n-1], a+b+c+d+e}};
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("caller.c"),
+        r#"
+struct result { long values[3]; };
+struct result inspect(int, int, int, int, int, int, int [*][*]);
+int main(void) {
+    int n = 5;
+    int a[2][n];
+    a[1][4] = 7;
+    struct result r = inspect(1, 2, 3, 4, 5, n, a);
+    return r.values[0] + r.values[1] + r.values[2];
+}
+"#,
+    )
+    .unwrap();
+    check_objects(&dir, 42, b"");
+}
+
+#[test]
 fn packed_records_interoperate_with_gcc() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("packed_abi");
     fs::create_dir_all(&dir).unwrap();
@@ -947,6 +979,16 @@ fn option_values_can_look_like_help_or_version() {
     }
     let invalid = driver(&dir, &["-j", "--help", "input.c"]);
     assert_eq!(invalid.status.code(), Some(2));
+}
+
+#[test]
+fn invalid_utf8_in_literals_is_rejected() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("literal-encoding");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("bad.c"), b"char text[] = u8\"\xff\";\n").unwrap();
+    let result = driver(&dir, &["-c", "bad.c"]);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(text(&result.stderr).contains("bad.c:1:18: error: invalid UTF-8 in literal"));
 }
 
 #[test]

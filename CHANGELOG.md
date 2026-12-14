@@ -123,6 +123,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Support automatic variable-length arrays, runtime strides and `sizeof`,
+  including multidimensional array parameters. Accept UTF-8 in ordinary
+  and `u8` strings and encode `\u` and `\U` escapes.
+
 - Support packed records without bit-fields, `__builtin_clzl` and
   integer results in GNU statement expressions. Compile Redis's dictionary,
   event loop and CPU affinity code. Check event delivery with `epoll_wait`

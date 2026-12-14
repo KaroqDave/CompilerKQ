@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Index;
 
-use crate::ast::{Abi, AbiClass, BitField, Width};
+use crate::ast::{Abi, AbiClass, BitField, Slot, Width};
 use crate::diag::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -74,6 +74,8 @@ pub enum Kind {
     Pointer(Ty),
     // An omitted bound is incomplete. A trailing [0] member has known size zero.
     Array(Ty, Option<u32>),
+    // The slot holds the byte size captured at the declaration.
+    Vla(Ty, Slot),
     Struct(usize),
     Function(usize),
 }
@@ -100,7 +102,7 @@ impl Layout {
         match self.kind {
             Kind::Scalar(width) => width,
             Kind::Function(_) | Kind::Pointer(_) => Width::Pointer,
-            Kind::Array(..) | Kind::Struct(_) => Width::Block(self.size),
+            Kind::Array(..) | Kind::Vla(..) | Kind::Struct(_) => Width::Block(self.size),
         }
     }
 
@@ -231,7 +233,10 @@ impl<'a> Types<'a> {
         // Remove interned keys too: their indices may be reused by the next
         // declaration, including arrays sized from a rejected definition.
         for layout in self.layouts.drain(checkpoint.layouts..) {
-            if matches!(layout.kind, Kind::Pointer(_) | Kind::Array(..)) {
+            if matches!(
+                layout.kind,
+                Kind::Pointer(_) | Kind::Array(..) | Kind::Vla(..)
+            ) {
                 self.derived.remove(&layout.kind);
             }
         }
@@ -280,6 +285,11 @@ impl<'a> Types<'a> {
                 let element = self.composite(x, y)?;
                 self.array(element, n.or(m), 0).ok()
             }
+            (Kind::Vla(x, slot), Kind::Vla(y, _) | Kind::Array(y, _))
+            | (Kind::Array(y, _), Kind::Vla(x, slot)) => {
+                let element = self.composite(x, y)?;
+                Some(self.vla(element, slot))
+            }
             (Kind::Function(i), Kind::Function(j)) => {
                 let (x, y) = (&self.signatures[i], &self.signatures[j]);
                 if x.variadic != y.variadic || x.params.len() != y.params.len() {
@@ -299,6 +309,17 @@ impl<'a> Types<'a> {
 
     pub fn pointer(&mut self, target: Ty) -> Ty {
         self.intern(Kind::Pointer(target), 8, 8)
+    }
+
+    pub fn variably_modified(&self, mut ty: Ty) -> bool {
+        while let Kind::Pointer(element) | Kind::Array(element, _) = self[ty].kind {
+            ty = element;
+        }
+        matches!(self[ty].kind, Kind::Vla(..))
+    }
+
+    pub fn vla(&mut self, element: Ty, size: Slot) -> Ty {
+        self.intern(Kind::Vla(element, size), 0, self[element].align)
     }
 
     pub fn array(&mut self, element: Ty, count: Option<u32>, pos: u32) -> Result<Ty, Error> {
@@ -350,7 +371,7 @@ impl<'a> Types<'a> {
 
     pub fn decay(&mut self, ty: Ty) -> Ty {
         match self[ty].kind {
-            Kind::Array(element, _) => self.pointer(element),
+            Kind::Array(element, _) | Kind::Vla(element, _) => self.pointer(element),
             Kind::Function(_) => self.pointer(ty),
             _ => ty,
         }

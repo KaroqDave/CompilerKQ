@@ -260,7 +260,7 @@ impl<'a, 'input> Lexer<'a, 'input> {
             }
             TokenKind::StringLiteral | TokenKind::CharLiteral => {
                 let bytes = self.bytes(token);
-                let end = literal_end(bytes, 0).map_err(|mut e| {
+                let end = literal_end(bytes, utf8_prefix(bytes)).map_err(|mut e| {
                     e.pos = e.pos.map(|p| p + token.start);
                     e
                 })?;
@@ -284,6 +284,10 @@ impl<'a, 'input> Lexer<'a, 'input> {
             b'"' | b'\'' => {
                 self.pos = literal_end(self.src, start)?;
                 literal_kind(c)
+            }
+            b'u' if utf8_prefix(&self.src[start..]) != 0 => {
+                self.pos = literal_end(self.src, start + 2)?;
+                TokenKind::StringLiteral
             }
             b'0'..=b'9' => self.number(),
             b'.' if self.src.get(start + 1).is_some_and(u8::is_ascii_digit) => self.number(),
@@ -421,14 +425,26 @@ impl<'a, 'input> Lexer<'a, 'input> {
     }
 }
 
+fn utf8_prefix(bytes: &[u8]) -> usize {
+    if bytes.starts_with(b"u8\"") { 2 } else { 0 }
+}
+
 fn literal_end(src: &[u8], start: usize) -> Result<usize, Error> {
     let quote = src[start];
     let mut escaped = false;
     for (i, &c) in src.iter().enumerate().skip(start + 1) {
         match c {
             b'\n' | b'\r' => break,
-            0 | 0x80..=0xff => return Err(unexpected(i as u32, c)),
-            _ if c == quote && !escaped => return Ok(i + 1),
+            0 => return Err(unexpected(i as u32, c)),
+            _ if c == quote && !escaped => {
+                if let Err(e) = std::str::from_utf8(&src[start..i]) {
+                    return Err(Error::at(
+                        (start + e.valid_up_to()) as u32,
+                        "invalid UTF-8 in literal",
+                    ));
+                }
+                return Ok(i + 1);
+            }
             _ => escaped = c == b'\\' && !escaped,
         }
     }
@@ -454,8 +470,9 @@ pub fn decode_literal(
     token: Token,
     mut emit: impl FnMut(u8),
 ) -> Result<(), Error> {
-    let start = token.start as usize;
-    let body = &spelling[1..spelling.len() - 1];
+    let prefix = utf8_prefix(spelling);
+    let start = token.start as usize + prefix;
+    let body = &spelling[prefix + 1..spelling.len() - 1];
     let mut count = 0;
     let mut i = 0;
     while i < body.len() {
@@ -479,6 +496,31 @@ pub fn decode_literal(
             b'r' => b'\r',
             b't' => b'\t',
             b'v' => 11,
+            b'u' | b'U' => {
+                let digits = if code == b'u' { 4 } else { 8 };
+                let mut value = 0;
+                for _ in 0..digits {
+                    let Some(digit) = body.get(i).and_then(|&b| (b as char).to_digit(16)) else {
+                        return Err(Error::at(
+                            pos,
+                            format!(
+                                "expected {digits} hexadecimal digits in universal character name"
+                            ),
+                        ));
+                    };
+                    value = value * 16 + digit;
+                    i += 1;
+                }
+                let ch = char::from_u32(value)
+                    .ok_or_else(|| Error::at(pos, "invalid Unicode scalar value"))?;
+                let mut buf = [0; 4];
+                let bytes = ch.encode_utf8(&mut buf).as_bytes();
+                count += bytes.len() - 1;
+                for &byte in bytes {
+                    emit(byte);
+                }
+                continue;
+            }
             b'x' | b'0'..=b'7' => {
                 // Hex escapes consume all following digits; octal stops at three.
                 let (base, limit) = if code == b'x' {

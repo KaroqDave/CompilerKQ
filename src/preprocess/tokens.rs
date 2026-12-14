@@ -175,7 +175,7 @@ fn tokenize_into(line: &str, loc: Loc, out: &mut Vec<Token>) -> Result<(), Failu
             }
             TokenKind::Number
         } else if matches!(c, b'\'' | b'"') {
-            let prefixed = start != i;
+            let unsupported_prefix = i == start + 1;
             i += 1;
             loop {
                 if i >= b.len() {
@@ -197,7 +197,7 @@ fn tokenize_into(line: &str, loc: Loc, out: &mut Vec<Token>) -> Result<(), Failu
                     i += 1;
                 }
             }
-            if prefixed {
+            if unsupported_prefix {
                 TokenKind::Invalid
             } else {
                 lexer::literal_kind(c)

@@ -9,6 +9,7 @@ mod expressions;
 mod initializers;
 mod numbers;
 mod specifiers;
+mod vla;
 
 pub use declarations::{Definition, HeaderTypes};
 
@@ -52,6 +53,7 @@ pub struct Parser<'a, 'input> {
     return_ty: Ty,
     hosted_main: bool,
     unevaluated: bool,
+    deferred_calls: Vec<FuncId>,
     enum_specifier: bool,
     variadic: bool,
     last_param: Option<&'a str>,
@@ -68,6 +70,7 @@ pub struct Parser<'a, 'input> {
     frame_max: u32,
     /// Number of loops around the current statement.
     loop_depth: u32,
+    vlas: vla::Vlas<'a>,
     switch: Option<Switch>,
     /// Each switch is identified by the source position of its keyword.
     case_values: std::collections::HashSet<(u32, u64)>,
@@ -84,6 +87,7 @@ pub struct Parser<'a, 'input> {
 }
 
 struct Switch {
+    vla: usize,
     pos: u32,
     width: Width,
     cases: Option<u32>,
@@ -91,6 +95,7 @@ struct Switch {
 }
 
 struct NamedLabel {
+    vla: usize,
     id: u32,
     pos: u32,
     defined: bool,
@@ -130,6 +135,7 @@ struct Local<'a> {
 
 /// What to restore when a scope ends.
 struct Scope {
+    vla: usize,
     locals_len: usize,
     tags_len: usize,
     names_len: usize,
@@ -171,6 +177,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             return_ty: Ty::INT,
             hosted_main: false,
             unevaluated: false,
+            deferred_calls: Vec::new(),
             enum_specifier: false,
             variadic: false,
             last_param: None,
@@ -181,6 +188,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             frame_used: 0,
             frame_max: 0,
             loop_depth: 0,
+            vlas: vla::Vlas::default(),
             switch: None,
             case_values: Default::default(),
             labels: HashMap::new(),
@@ -274,6 +282,7 @@ impl<'a, 'input> Parser<'a, 'input> {
 
     fn push_scope(&mut self) {
         self.scopes.push(Scope {
+            vla: self.vlas.active,
             locals_len: self.locals.len(),
             tags_len: self.tags.len(),
             names_len: self.names.len(),
@@ -289,6 +298,7 @@ impl<'a, 'input> Parser<'a, 'input> {
         self.tags.truncate(scope.tags_len);
         self.names.truncate(scope.names_len);
         self.frame_used = scope.frame_used;
+        self.vlas.active = scope.vla;
     }
 
     fn new_slot(&mut self, ty: Ty, pos: u32) -> Result<Slot, Error> {
@@ -352,11 +362,12 @@ impl<'a, 'input> Parser<'a, 'input> {
 
     fn begin_labels(&mut self) {
         self.labels.clear();
+        self.vlas.clear();
         self.label_definitions = 0;
         self.case_values.clear();
     }
 
-    fn finish_labels(&self) -> Result<(), Error> {
+    fn finish_labels(&self, ast: &mut Ast) -> Result<(), Error> {
         if let Some((name, label)) = self
             .labels
             .iter()
@@ -365,13 +376,14 @@ impl<'a, 'input> Parser<'a, 'input> {
         {
             return Err(Error::at(label.pos, format!("undefined label '{name}'")));
         }
-        Ok(())
+        self.resolve_vla_jumps(ast)
     }
 
     fn named_label(&mut self, ast: &mut Ast, tok: Token, define: bool) -> Result<u32, Error> {
         let name = self.text(tok);
         let label = self.labels.entry(name).or_insert_with(|| NamedLabel {
             id: ast.new_label(),
+            vla: 0,
             pos: tok.start,
             defined: false,
         });
@@ -380,6 +392,7 @@ impl<'a, 'input> Parser<'a, 'input> {
                 return Err(Error::at(tok.start, format!("duplicate label '{name}'")));
             }
             label.defined = true;
+            label.vla = self.vlas.active;
             self.label_definitions += 1;
         }
         Ok(label.id)
@@ -402,12 +415,16 @@ impl<'a, 'input> Parser<'a, 'input> {
             .map_or(self.types[ty].width(), Width::Bits);
         let value = self.convert(ast, ty, value, start)?;
         let outer = self.switch.replace(Switch {
+            vla: self.vlas.active,
             pos,
             width,
             cases: None,
             default: None,
         });
+        let outer_break = self.vlas.break_to;
+        self.vlas.break_to = self.vlas.active;
         let body = self.substatement(ast)?;
+        self.vlas.break_to = outer_break;
         let switch = std::mem::replace(&mut self.switch, outer).expect("inside a switch");
         Ok(Stmt::Switch {
             value: value.id,
@@ -425,6 +442,12 @@ impl<'a, 'input> Parser<'a, 'input> {
                 format!("'{}' outside of a switch", self.text(tok)),
             ));
         };
+        if switch.vla != self.vlas.active {
+            return Err(Error::at(
+                tok.start,
+                "switch jumps into the scope of a variable length array",
+            ));
+        }
         let label = ast.new_label();
         self.label_definitions += 1;
         if tok.kind == TokenKind::KwDefault {
@@ -604,7 +627,8 @@ impl<'a, 'input> Parser<'a, 'input> {
                 self.bump()?;
                 let name = self.expect(TokenKind::Ident, "a label name")?;
                 self.expect(TokenKind::Semi, "';'")?;
-                Stmt::Goto(self.named_label(ast, name, false)?)
+                let id = self.named_label(ast, name, false)?;
+                self.vla_goto(ast, name, id)
             }
             TokenKind::Ident if self.peek_kind()? == TokenKind::Colon => {
                 self.bump()?;
@@ -631,10 +655,12 @@ impl<'a, 'input> Parser<'a, 'input> {
                 }
                 self.bump()?;
                 self.expect(TokenKind::Semi, "';'")?;
-                match tok.kind {
-                    TokenKind::KwBreak => Stmt::Break,
-                    _ => Stmt::Continue,
-                }
+                let (jump, target) = if tok.kind == TokenKind::KwBreak {
+                    (Stmt::Break, self.vlas.break_to)
+                } else {
+                    (Stmt::Continue, self.vlas.continue_to)
+                };
+                self.exit_vla_scope(ast, jump, target, true)
             }
             _ if self.starts_type() => {
                 return Err(Error::at(
@@ -648,9 +674,14 @@ impl<'a, 'input> Parser<'a, 'input> {
                 Stmt::Expr(value.id)
             }
         };
-        if block {
+        let stmt = if block {
+            let outer = self.scopes.last().unwrap().vla;
+            let stmt = self.exit_vla_scope(ast, stmt, outer, false);
             self.pop_scope();
-        }
+            stmt
+        } else {
+            stmt
+        };
         self.depth -= 1;
         Ok(ast.add_stmt(stmt))
     }
@@ -711,7 +742,11 @@ impl<'a, 'input> Parser<'a, 'input> {
 
     fn loop_body(&mut self, ast: &mut Ast) -> Result<StmtId, Error> {
         self.loop_depth += 1;
+        let outer = (self.vlas.break_to, self.vlas.continue_to);
+        self.vlas.break_to = self.vlas.active;
+        self.vlas.continue_to = self.vlas.active;
         let body = self.substatement(ast)?;
+        (self.vlas.break_to, self.vlas.continue_to) = outer;
         self.loop_depth -= 1;
         Ok(body)
     }
@@ -790,8 +825,7 @@ impl<'a, 'input> Parser<'a, 'input> {
 
     fn text(&self, tok: Token) -> &'a str {
         let bytes = self.lexer.bytes(tok);
-        // The lexer only builds tokens out of ASCII bytes.
-        std::str::from_utf8(bytes).expect("token text is ASCII")
+        std::str::from_utf8(bytes).expect("token text is UTF-8")
     }
 }
 
