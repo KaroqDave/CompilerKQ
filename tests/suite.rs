@@ -618,6 +618,81 @@ int main(void) {
 }
 
 #[test]
+fn packed_records_interoperate_with_gcc() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("packed_abi");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("packed.h"),
+        r#"
+#include <sys/epoll.h>
+struct __attribute__((packed)) small { char tag; int value; };
+struct aligned { char pad[3]; struct small item; };
+struct array { struct small items[2]; };
+struct __attribute__((packed)) tail { int value; char tag; };
+struct pair { struct tail items[2]; };
+struct pair reverse(struct pair p);
+struct real { long double value; } __attribute__((packed));
+struct real shift(int a, int b, int c, int d, int e, int f, int g, struct real x);
+struct epoll_event combine(struct epoll_event first, int n, ...);
+struct aligned adjust(struct aligned x, struct array y);
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("library.c"),
+        r#"
+#include "packed.h"
+#include <stdarg.h>
+struct epoll_event combine(struct epoll_event first, int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    struct epoll_event other = va_arg(ap, struct epoll_event);
+    first.events |= other.events;
+    first.data.u64 += n + other.data.u64 + va_arg(ap, int);
+    va_end(ap);
+    return first;
+}
+struct real shift(int a, int b, int c, int d, int e, int f, int g, struct real x) {
+    x.value += g;
+    return x;
+}
+struct pair reverse(struct pair p) {
+    return (struct pair){{p.items[1], p.items[0]}};
+}
+struct aligned adjust(struct aligned x, struct array y) {
+    x.item.value += y.items[0].value + y.items[1].value;
+    return x;
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("caller.c"),
+        r#"
+#include "packed.h"
+int main(void) {
+    struct epoll_event a = {EPOLLIN, {.u64 = 1UL << 60}};
+    struct epoll_event b = {EPOLLOUT, {.u64 = 19}};
+    struct epoll_event result = combine(a, 20, b, 3);
+    if (result.events != (EPOLLIN | EPOLLOUT)) return 1;
+    if (result.data.u64 != (1UL << 60) + 42) return 2;
+    struct pair p = {{{123, 4}, {567, 8}}};
+    p = reverse(p);
+    if (p.items[0].value != 567 || p.items[1].tag != 4) return 3;
+    struct real r = {0x1p-60L};
+    if (shift(1, 2, 3, 4, 5, 6, 7, r).value - 7 != r.value) return 4;
+    // The int at offset 1 in small lands at offset 4 in aligned.
+    struct aligned x = {{0}, {1, 7}};
+    struct array y = {{{2, 15}, {3, 20}}};
+    return adjust(x, y).item.value;
+}
+"#,
+    )
+    .unwrap();
+    check_objects(&dir, 42, b"");
+}
+
+#[test]
 fn mixed_calls_and_va_lists_interoperate_with_gcc() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mixed_abi");
     fs::create_dir_all(&dir).unwrap();

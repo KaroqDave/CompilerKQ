@@ -423,9 +423,8 @@ impl Parser<'_, '_> {
         result
     }
 
-    // BusyBox's character predicates evaluate their argument once in a
-    // local integer, then yield an int predicate. Keep control flow
-    // and jumps out of the expression tree.
+    // BusyBox predicates and glibc CPU masks evaluate an argument once
+    // in a local integer. Keep jumps out of the expression tree.
     fn statement_expression(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         use TokenKind::*;
         let pos = self.bump()?.start;
@@ -446,10 +445,10 @@ impl Parser<'_, '_> {
         self.expect(Semi, "';'")?;
         let result_pos = self.tok.start;
         let value = self.expr(ast)?;
-        if value.ty != Ty::INT || value.bitfield.is_some() {
+        if !value.ty.integer() || value.bitfield.is_some() {
             return Err(Error::at(
                 result_pos,
-                "only int results are supported in statement expressions",
+                "expected a non-bit-field integer result in statement expression",
             ));
         }
         self.expect(Semi, "';'")?;
@@ -461,7 +460,7 @@ impl Parser<'_, '_> {
         self.node(
             ast,
             Expr::Sequence(list, value.id),
-            Ty::INT,
+            value.ty,
             height.max(value.height) + 2,
         )
     }
@@ -771,6 +770,19 @@ impl Parser<'_, '_> {
                     }
                 }
                 let is_call = self.tok.kind == TokenKind::LParen;
+                if is_call && name == "__builtin_clzl" {
+                    self.bump()?;
+                    let pos = self.tok.start;
+                    let arg = self.assignment(ast)?;
+                    self.expect(TokenKind::RParen, "')'")?;
+                    let arg = self.convert(ast, Ty::ULONG, arg, pos)?;
+                    return self.node(
+                        ast,
+                        Expr::Unary(UnaryOp::ClzLong, arg.id, Width::ULong),
+                        Ty::INT,
+                        arg.height + 1,
+                    );
+                }
                 if is_call && name == "__builtin_offsetof" {
                     return self.offsetof(ast, tok.start);
                 }

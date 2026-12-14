@@ -75,6 +75,7 @@ class Generator:
 _Noreturn void exit(int);
 typedef unsigned long long Word;
 union Choice {{ Word wide; double real; }};
+struct PackedEntry {{ unsigned char tag; Word value; }} __attribute__((packed));
 struct Parts {{ unsigned low : {bits}; signed long high : 7; Word part : {wide}; }};
 enum Mode {{ OFF, ON }};
 enum Flags {{ TOP = {flag}, NEXT }};
@@ -114,6 +115,10 @@ done:
     n += 64 * (flags > 2147483648L);
     n += 128 * ((flags & 1) != 0);
     n += ({{ unsigned char byte = word >> {shift}; byte & 31; }});
+    struct PackedEntry entries[2] = {{{{1, word}}, {{2, scramble(word)}}}};
+    unsigned long mask = ({{ unsigned long bit = {shift}; 1UL << bit; }});
+    n += __builtin_clzl((entries[{index % 2}].value >> {shift}) | mask);
+    n += sizeof(entries) + entries[1].tag;
     long double precise = ((long double)word + extra) * 0.5L;
     n += (Word)precise & 255;
     n += (precise * 2 - extra == (long double)word);
@@ -472,7 +477,7 @@ int JOIN(ad, just)({rng.choice(["", "register "])}int n) {{
         if rng.randrange(8) == 0:
             hint = rng.choice(["unused", "__unused__", "unused, deprecated"])
             source = f"""#define _FILE_OFFSET_BITS 64
-#ifndef __attribute__
+#ifndef __GNUC__
 #define __attribute__(x)
 #endif
 #include <sys/resource.h>

@@ -406,6 +406,7 @@ impl Codegen {
                 self.expr(ast, operand);
                 match op {
                     UnaryOp::Plus => {}
+                    UnaryOp::ClzLong => self.asm.clz_long(),
                     UnaryOp::Negate if width == Width::LongDouble => self.asm.negate_extended(),
                     UnaryOp::Negate if width.floating() => self.asm.flip_sign(width.wide()),
                     UnaryOp::Negate => self.asm.neg(width.wide()),
@@ -1145,6 +1146,13 @@ impl Asm {
         }
         self.rex_w(wide);
         self.code.extend([0xF7, if unsigned { 0xF1 } else { 0xF9 }]);
+    }
+
+    fn clz_long(&mut self) {
+        // Baseline x86-64 lacks LZCNT. BSR, like __builtin_clzl, leaves
+        // the result undefined for zero. Otherwise the index is in 0..64.
+        self.code.extend([0x48, 0x0F, 0xBD, 0xC0]); // bsr rax, rax
+        self.code.extend([0x83, 0xF0, 63]); // xor eax, 63
     }
 
     fn neg(&mut self, wide: bool) {

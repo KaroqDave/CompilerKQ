@@ -291,6 +291,7 @@ pub enum UnaryOp {
     Negate,
     /// `~a`
     BitNot,
+    ClzLong,
     /// `!a`
     LogicalNot,
 }

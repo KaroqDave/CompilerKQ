@@ -137,6 +137,11 @@ syscall
   fixed-size records by value, including records with floating-point
   fields. Variadic functions can read them with `va_arg`. Pass records
   containing flexible array members by pointer.
+  A record definition without bit-fields can use `__attribute__((packed))`
+  before its tag or after its closing brace. Packed records have byte
+  alignment and no padding between struct members. This gives glibc's
+  [`struct epoll_event`](tests/run/epoll_wait.c) a 12-byte stride with
+  `data` at offset 4.
 - **Strings and character constants** with simple, octal and hexadecimal
   escapes. Adjacent strings concatenate. `char s[] = "abc";` includes the
   terminating zero; a larger array permits up to 64 MiB of zero padding.
@@ -145,10 +150,14 @@ syscall
   such as `+=`, `++`/`--`, casts, `sizeof`, `_Alignof` and `_Generic`.
 - **Statements:** `if`/`else`, `while`, `do`/`while`, `for`, `switch` with
   `case` and `default`, `break`, `continue`, `goto`, labels, `return`, blocks.
-  BusyBox's character predicates can use a GNU statement expression
-  with one initialised local integer and a final `int` expression.
+  GNU statement expressions can contain one initialised local integer
+  and a final integer expression. BusyBox's character predicates return
+  `int` and glibc's [`CPU_SET`](tests/run/cpu_set.c) returns `unsigned long`.
   The only inline assembly supported is the empty compiler barrier
   `asm volatile ("" ::: "memory");`.
+- [`__builtin_clzl`](tests/run/builtin_clzl.c) counts leading zeros in a
+  nonzero `unsigned long` and returns an `int`. It also works in constant
+  expressions.
 - **Constants:** decimal, hex and octal integers with `U`, `L` and `LL`
   suffixes, decimal and hex floating constants, and `_Static_assert`.
 - `//` and `/* */` comments.
@@ -172,8 +181,8 @@ syscall
   BusyBox and glibc can use different parameter names for their empty
   single-parameter `__attribute__` macros. With these fallbacks kqcc ignores
   known hints such as `unused` and `format`. It preserves layout attributes
-  in `-E` output, checks array alignment requests and rejects unsupported
-  attributes such as `packed` in user code. It skips affected system declarations.
+  in `-E` output and checks array alignment and record packing. kqcc rejects
+  unsupported attributes in user code and skips affected system declarations.
   Within one translation unit, kqcc skips rereading a header enclosed by a matching
   `#ifndef`, `#define` and `#endif` while the guard macro remains defined.
   When one invocation processes several C files, they share scanned header
@@ -200,8 +209,9 @@ syscall
   executable with its built-in linker and `-lz`. Repository operations
   matched gcc, including packing and reading back a tree and blob.
   Mixed builds of Redis and BusyBox passed smoke tests with the system linker.
-  kqcc builds Redis's allocator, including its memory usage counter,
-  and BusyBox's `test`, `sort` and `od` implementations. BusyBox exit status,
+  kqcc compiles 87 of 93 Redis files, including the allocator, dictionary,
+  event loop and CPU affinity code. It compiles 460 of 571 BusyBox files,
+  including the `test`, `sort` and `od` implementations. BusyBox exit status,
   output and diagnostics matched gcc on successful and failing commands.
   [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
 - [Compilation benchmarks](#compilation-benchmarks) compare kqcc with
@@ -550,10 +560,11 @@ rejected file and which objects the smoke tests exercise.
       conversions and the System V ABI. Check fixed and variadic calls
       with gcc in both directions and retry the files blocked by `util.h`.
       [Build results](CONTRIBUTING.md#git-redis-and-busybox).
-- [ ] **35. Linux interfaces for Redis.** Handle `__builtin_clzl` in
+- [x] **35. Linux interfaces for Redis.** Handle `__builtin_clzl` in
       `dict.c` and the statement expression in `CPU_SET`. Verify the
       packed layout of `struct epoll_event` against gcc and test event
       delivery through `epoll_wait`.
+      [Build results](CONTRIBUTING.md#git-redis-and-busybox).
 - [ ] **36. Redis server tests.** Require kqcc to compile the server,
       dictionary and event loop. Compare commands and database reloads
       with the gcc build over a private Unix socket. Report any remaining

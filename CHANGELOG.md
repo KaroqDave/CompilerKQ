@@ -65,7 +65,7 @@ All notable changes to this project are documented here. The format follows
 
 - Accept BusyBox and glibc's empty `__attribute__` macros with different
   parameter names and predefine `__restrict` as `restrict`. Reject unsupported
-  attributes such as `packed` and `aligned` instead of losing layout information.
+  uses of layout attributes such as `packed` and `aligned`.
 
 - Preserve the declared pointer types of glibc's `readdir` and `getrlimit`
   with `_FILE_OFFSET_BITS=64`. Calls and function pointers now reference
@@ -122,6 +122,11 @@ All notable changes to this project are documented here. The format follows
 - Join backslash-continued lines before recognizing comments and literals.
 
 ### Added
+
+- Support packed records without bit-fields, `__builtin_clzl` and
+  integer results in GNU statement expressions. Compile Redis's dictionary,
+  event loop and CPU affinity code. Check event delivery with `epoll_wait`
+  and compare Redis's dictionary test with gcc.
 
 - Support x86-64 `long double` literals, arithmetic, conversions and
   fixed and variadic calls with gcc. Compile BusyBox's `od` applet and

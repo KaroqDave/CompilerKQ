@@ -9,6 +9,7 @@ known failures. All builds, including configuration, run in temporary copies.
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -21,7 +22,8 @@ from real_programs import REPO, require_sources
 # A run with gcc providing the objects under test would tell us nothing.
 REQUIRED = {
     "git": {"git.o", "builtin/add.o", "builtin/diff.o", "dir.o", "packfile.o", "builtin/gc.o"},
-    "redis-server": {"sha1.o", "crc64.o", "endianconv.o", "zipmap.o", "zmalloc.o"},
+    "redis-server": {"sha1.o", "crc64.o", "endianconv.o", "zipmap.o", "zmalloc.o",
+                     "dict.o", "ae.o", "setcpuaffinity.o"},
     "busybox": {"coreutils/od.o", "coreutils/test.o", "coreutils/sort.o", "coreutils/test_ptr_hack.o",
                 "libbb/makedev.o", "libbb/ptr_to_globals.o",
                 "libbb/lineedit_ptr_hack.o", "shell/ash_ptr_hack.o"},
@@ -172,8 +174,14 @@ def smoke(exe):
                 raise SystemExit("packed blob differs from loose blob")
             return [*results, tree, pack, run("ls-tree", tree), packed]
         if exe.name == "redis-server":
-            return [run("test", name) for name in
-                    ("sha1test", "crc64", "endianconv", "zipmap", "zmalloc")]
+            results = [run("test", name) for name in
+                       ("sha1test", "crc64", "endianconv", "zipmap", "zmalloc")]
+            # Compare the seven dictionary operations and item counts.
+            # Elapsed milliseconds vary even between runs of the same binary.
+            report, count = re.subn(rb" in [0-9]+ ms$", b"", run("test", "dict"), flags=re.M)
+            if count != 7:
+                raise SystemExit(f"unexpected Redis dictionary report: {report!r}")
+            return [*results, report]
         (Path(work) / "input").write_bytes(b"c\na\nb\n")
         (Path(work) / "keys").write_bytes(b"pear  12\nplum 3\napple  5\n")
         # Little-endian x87 values 1 + 2^-60 and 2^12000, each padded to 16 bytes.

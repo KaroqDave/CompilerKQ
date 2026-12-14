@@ -145,14 +145,14 @@ tools/large_programs.py -j16 git-2.49.0 redis-7.2.7 busybox-1.37.0
 ```
 
 On x86-64 Linux with gcc 16.2.1, glibc 2.44 and Linux 7.1 headers,
-all three step 34 runs matched the gcc reference. Counts cover C files for the
+all three step 35 runs matched the gcc reference. Counts cover C files for the
 named target, excluding host tools, assembly and Redis's bundled libraries.
 
 | Target | Compiled by kqcc | Kept from gcc | Smoke tests |
 |---|---:|---:|---|
 | Git | 406/406 | 0 | Initialise a repository, stage a file, write a tree, diff, status, pack and read back a tree and blob |
-| Redis server | 24/93 | 69 | Upstream SHA-1, CRC64, byte order, zipmap and zmalloc tests |
-| BusyBox | 434/571 | 137 | `ash` arithmetic, successful and failing `test` and `sort` commands, `od -t fL` |
+| Redis server | 87/93 | 6 | Upstream SHA-1, CRC64, byte order, zipmap, zmalloc and dictionary tests |
+| BusyBox | 460/571 | 111 | `ash` arithmetic, successful and failing `test` and `sort` commands, `od -t fL` |
 
 [`large_programs.py`](tools/large_programs.py) builds with gcc first,
 recording the arguments for each object. It runs `kqcc -c` with the
@@ -238,18 +238,46 @@ exercise only a subset of each project.
 
   Step 34 retried the seven sources that stopped at `util.h:73:43` in
   step 27. All seven (`anet.c`, `listpack.c`, `quicklist.c`, `rio.c`,
-  `sds.c`, `util.c` and `ziplist.c`) now stop at the packed record in
+  `sds.c`, `util.c` and `ziplist.c`) stopped at the packed record in
   `sds.h`, which `util.h` includes before declaring `string2ld`.
   The five smoke tests exercised the same six kqcc objects as in step 33.
   The [mixed-object tests](tests/suite.rs) separately check `long double`
   parameters, results, record layouts and sharing a `va_list` between
   gcc and kqcc in both directions through both linkers.
 
-  Of the 69 sources still built by gcc, 66 first fail on the packed
-  record at `sds.h:47:8`. The other three are `ae.c` (incomplete
-  `struct epoll_event` at `ae_epoll.c:43:29`), `dict.c` (undeclared
-  `__builtin_clzl` at 1435:29) and `setcpuaffinity.c` (unsigned long
-  statement expression at 129:13).
+  Step 35 accepts the packed records in `sds.h` and `<sys/epoll.h>`.
+  Both compilers give `struct epoll_event` size 12, alignment 1 and
+  offsets 0 and 4 for `events` and `data`. The [kernel test](tests/run/epoll_wait.c)
+  registers two pipes and checks both 64-bit tags in one `epoll_wait`
+  result. The [mixed-object tests](tests/suite.rs) pass events by value
+  as fixed arguments, variadic arguments and return values.
+
+  The build now requires `ae.o`, `dict.o` and `setcpuaffinity.o` from
+  kqcc. The first five smoke tests hit the same six kqcc objects as in
+  step 34. GDB breakpoints on external functions showed that the new
+  `redis-server test dict` run called into `dict.o`, `zmalloc.o`,
+  `siphash.o` and `mt19937-64.o`. The script compares all seven lines
+  for 5,000 items, ignoring only elapsed milliseconds.
+
+  None of these commands entered `ae.o` or `setcpuaffinity.o`. A separate
+  local check linked those objects with `anet.o`, `monotonic.o` and
+  `zmalloc.o` from kqcc. Two readable pipes triggered both callbacks in
+  one call to `aeProcessEvents`. Wrapping `sched_setaffinity` at link time
+  confirmed that `0,63-67:2` selected exactly CPUs 0, 63, 65 and 67.
+  The [CPU mask test](tests/run/cpu_set.c) also checks the high bit,
+  out-of-range indices and single evaluation of the argument.
+
+  Five files still need variable-length arrays. The sixth stops at the
+  UTF-8 em dash in the expansion of the `TEST` macro.
+
+  | First error | Source |
+  |---|---|
+  | `cluster.c:301:14` | `char buf[length + 1]` |
+  | `evict.c:148:24` | `dictEntry *samples[server.maxmemory_samples]` |
+  | `listpack.c:1822:11` | Unexpected byte `0xE2` |
+  | `networking.c:1811:22` | `struct iovec iov[iovmax]` |
+  | `quicklist.c:2021:23` | `long long runtime[option_count]` |
+  | `server.c:3165:18` | `robj objects[argc]` |
 - **BusyBox** uses `defconfig` with signed `char` and the `tc` applet
   disabled. Even gcc failed to build `tc` because these Linux headers
   lack its CBQ definitions. A temporary C file includes the generated
@@ -310,22 +338,24 @@ exercise only a subset of each project.
   xrealloc_vector
   ```
 
-  The 137 sources still built by gcc break down by first diagnostic as follows.
+  Step 35 added 26 kqcc objects. The same ten commands reached the
+  same functions and data listed above. The 111 sources still built by
+  gcc break down by first diagnostic as follows.
 
   | Files | First error |
   |---:|---|
-  | 34 | Packed records |
-  | 25 | Alignment specified with `sizeof` or `__alignof__` |
+  | 7 | Packed attributes on individual fields |
+  | 26 | Alignment specified with `sizeof` or `__alignof__` |
   | 13 | Increased alignment on the external array at `networking/udhcp/common.h:18:40` |
   | 3 | Alignment attributes on other declarations |
-  | 14 | Incomplete object types |
+  | 12 | Incomplete object types |
   | 13 | Expected an expression at `if` |
   | 7 | Nonconstant or invalid array bounds |
-  | 6 | Undeclared byte swap functions |
+  | 9 | Undeclared byte swap functions |
   | 5 | Macro redefinitions or argument counts |
   | 4 | Calls to `alloca`, which glibc declares but cannot supply at link time |
   | 3 | Expected an expression at `:` |
-  | 2 | Unsupported statement expression declarations or results |
+  | 1 | Unsupported declaration in a statement expression |
   | 2 | Incompatible conversions |
   | 6 | One each for `typeof`, `prioritynames`, a flexible member initialiser, a return value in a void function, a prefixed literal and a non-ASCII byte |
 

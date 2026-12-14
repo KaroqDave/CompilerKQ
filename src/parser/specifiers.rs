@@ -400,10 +400,28 @@ impl<'a> Parser<'a, '_> {
         Ok(())
     }
 
+    fn packed_attribute(&mut self) -> Result<bool, Error> {
+        use TokenKind::*;
+        if self.tok.kind != Ident || self.text(self.tok) != "__attribute__" {
+            return Ok(false);
+        }
+        self.bump()?;
+        self.expect(LParen, "'('")?;
+        self.expect(LParen, "'('")?;
+        if !matches!(self.text(self.tok), "packed" | "__packed__") {
+            return Err(self.unexpected("a packed record attribute"));
+        }
+        self.bump()?;
+        self.expect(RParen, "')'")?;
+        self.expect(RParen, "')'")?;
+        Ok(true)
+    }
+
     fn record(&mut self, ast: &mut Ast) -> Result<Ty, Error> {
         use TokenKind::*;
         let token = self.bump()?;
         let union = token.kind == KwUnion;
+        let packed = self.packed_attribute()?;
         let pos = token.start;
         let ty = if self.tok.kind == Ident {
             let tag = self.bump()?;
@@ -432,6 +450,9 @@ impl<'a> Parser<'a, '_> {
             self.types.new_struct(union)
         };
         if !self.eat(LBrace)? {
+            if packed {
+                return Err(self.unexpected("a packed record definition"));
+            }
             return Ok(ty);
         }
         if self.types[ty].size != 0 || self.defining.contains(&ty) {
@@ -440,6 +461,7 @@ impl<'a> Parser<'a, '_> {
         self.defining.push(ty);
         let mut names = HashSet::new();
         let mut fields: Vec<Field<'a>> = Vec::new();
+        let mut bit_field = None;
         let mut end = 0u64;
         let mut integer_bytes = 0;
         let mut align = 1;
@@ -488,6 +510,7 @@ impl<'a> Parser<'a, '_> {
                 let mut bits = None;
                 let offset;
                 if self.eat(Colon)? {
+                    bit_field.get_or_insert(start);
                     let value = self.assignment(ast)?;
                     let n = constants::integer(ast, value.id)
                         .and_then(|n| u8::try_from(n).ok())
@@ -564,6 +587,18 @@ impl<'a> Parser<'a, '_> {
         // The definition can complete a tag introduced by a parameter.
         if let Some(effects) = &mut self.effects {
             effects.declares = true;
+        }
+        // glibc places the attribute after the closing brace, Redis
+        // before the tag. Only now do we know the final offsets.
+        if self.packed_attribute()? || packed {
+            if let Some(start) = bit_field {
+                return Err(Error::at(
+                    start,
+                    "bit-fields in packed records are not supported",
+                ));
+            }
+            self.types.define_packed(ty, fields);
+            return Ok(ty);
         }
         self.types.define_struct(
             ty,

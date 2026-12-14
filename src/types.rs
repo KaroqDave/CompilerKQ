@@ -141,6 +141,7 @@ struct Record<'a> {
     union: bool,
     flexible: bool,
     integer_bytes: u16,
+    aligned_offsets: u16,
     classes: [AbiClass; 2],
     fields: Vec<Field<'a>>,
 }
@@ -250,6 +251,7 @@ impl<'a> Types<'a> {
             record.fields.clear();
             record.flexible = false;
             record.integer_bytes = 0;
+            record.aligned_offsets = 0;
             record.classes = [AbiClass::Empty; 2];
         }
     }
@@ -365,10 +367,24 @@ impl<'a> Types<'a> {
             union,
             flexible: false,
             integer_bytes: 0,
+            aligned_offsets: 0,
             classes: [AbiClass::Empty; 2],
             fields: Vec::new(),
         });
         id
+    }
+
+    pub fn define_packed(&mut self, ty: Ty, mut fields: Vec<Field<'a>>) {
+        let mut size = 0;
+        let mut integer_bytes = 0;
+        for field in &mut fields {
+            field.offset = if self.is_union(ty) { 0 } else { size };
+            if field.offset < 16 {
+                integer_bytes |= self.integer_bytes(field.ty) << field.offset;
+            }
+            size = size.max(field.offset + self[field.ty].size);
+        }
+        self.define_struct(ty, fields, size, 1, integer_bytes);
     }
 
     pub fn define_struct(
@@ -385,7 +401,20 @@ impl<'a> Types<'a> {
         self.records[index].flexible = fields
             .iter()
             .any(|f| matches!(self[f.ty].kind, Kind::Array(_, None)) || self.flexible(f.ty));
-        self.records[index].classes = if size == 16 && align == 16 {
+        let offsets = if size <= 16 {
+            fields
+                .iter()
+                .filter(|f| f.bits.is_none())
+                .fold(u16::MAX, |mask, f| {
+                    mask & self.aligned_offsets(f.ty).rotate_right(f.offset)
+                })
+        } else {
+            0
+        };
+        self.records[index].aligned_offsets = offsets;
+        self.records[index].classes = if offsets & 1 == 0 {
+            [AbiClass::Memory; 2]
+        } else if size == 16 && (align == 16 || offsets == 1) {
             self.extended_record(&fields, integer_bytes)
         } else {
             classify(size, integer_bytes)
@@ -394,6 +423,31 @@ impl<'a> Types<'a> {
         self.records[index].fields = fields;
         self.layouts[ty.0].size = size;
         self.layouts[ty.0].align = align;
+    }
+
+    // SysV passes a record in memory if a scalar member is unaligned.
+    // Bit i means all members are aligned at byte offset i modulo 16.
+    // An enclosing record can restore alignment or break it again.
+    fn aligned_offsets(&self, mut ty: Ty) -> u16 {
+        if self[ty].size == 0 {
+            return u16::MAX;
+        }
+        // gcc classifies an array at the offset of its first element,
+        // even when a packed element's stride changes the alignment.
+        while let Kind::Array(element, _) = self[ty].kind {
+            ty = element;
+        }
+        if let Kind::Struct(i) = self[ty].kind {
+            return self.records[i].aligned_offsets;
+        }
+        match self[ty].align {
+            1 => u16::MAX,
+            2 => 0x5555,
+            4 => 0x1111,
+            8 => 0x0101,
+            16 => 1,
+            _ => unreachable!(),
+        }
     }
 
     pub fn flexible(&self, ty: Ty) -> bool {

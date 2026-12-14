@@ -593,9 +593,12 @@ impl Expansion<'_> {
                     && outer.kind == TokenKind::LParen && open.kind == TokenKind::LParen
                     && n.kind == TokenKind::Number
                     && close.kind == TokenKind::RParen && end.kind == TokenKind::RParen)
+                || matches!(attributes.as_slice(), [open, name, close]
+                    if matches!(name.text.as_ref(), "packed" | "__packed__")
+                        && open.kind == TokenKind::LParen && close.kind == TokenKind::RParen)
             {
-                // Leave a single alignment request for the declarator
-                // parser, which knows which object it applies to.
+                // Leave supported layout attributes for the parser, which
+                // knows which declaration each one applies to.
                 out.push(call.clone());
                 let open = Token::new(TokenKind::LParen, "(", false, loc);
                 let close = Token::new(TokenKind::RParen, ")", false, loc);

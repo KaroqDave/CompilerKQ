@@ -1,5 +1,4 @@
-// expect-error: 4:8: error: '__attribute__((__packed__))' is not supported yet
+// expect-error: 4:33: error: bit-fields in packed records are not supported
 #include <stdio.h>
 #define PACKED __attribute__((__packed__))
-struct PACKED Header { char tag; int length; };
-int main(void) { return sizeof(struct Header); }
+struct PACKED Header { unsigned tag : 3; int length; };

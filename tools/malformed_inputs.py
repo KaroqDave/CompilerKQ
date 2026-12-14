@@ -58,6 +58,8 @@ TOKENS = [
     b"#define F(x) x", b"#define", b"#undef", b"#include", b'"absent.h"', b"<stdio.h>",
     b"#define F(x, args...) args", b"args...", b"int f(register int x)",
     b"#define __attribute__(x)\n", b"#define __attribute__(xyz)\n", b"__restrict",
+    b"__builtin_clzl(", b"CPU_SET(", b"({ unsigned long n = 1; n; })",
+    b"__attribute__((packed))", b"struct __attribute__((__packed__)) X {",
     b"__attribute__((", b"__attribute__((unused, packed))", b"__aligned__(8)", b"__packed__",
     b"__attribute__((aligned(2)))", b"asm volatile", b'("" ::: "memory")', b"asm",
     b"({ unsigned char tmp = 9; tmp < 32; })", b"({", b"; })", b"#include <alloca.h>\n",
