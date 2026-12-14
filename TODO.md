@@ -105,9 +105,10 @@ rejected file and which objects the smoke tests exercise.
       `__attribute__` definitions without losing diagnostics for incompatible
       macros or silently discarding attributes that change layout.
       [Build results](CONTRIBUTING.md#git-redis-and-busybox).
-- [ ] **31. High-bit enumerators.** Match gcc's integer types and values
+- [x] **31. High-bit enumerators.** Match gcc's integer types and values
       for the flags in BusyBox and `<sys/epoll.h>`. Test promotions,
       comparisons and calls across object files.
+      [Build results](CONTRIBUTING.md#git-redis-and-busybox).
 - [ ] **32. BusyBox applets.** Compile the implementations of `test` and
       `sort` with kqcc. Require those objects in the mixed build and
       compare exit status and output on successful and failing commands.
@@ -131,14 +132,16 @@ Not planned: optimisation, other operating systems or processors, and C++.
 This is a copy of the [roadmap in the README](README.md#roadmap). Tick a step
 in both places when it is finished.
 
-## Next up — step 31
+## Next up — step 32
 
-In the [step 30 BusyBox build](CONTRIBUTING.md#git-redis-and-busybox),
-all 566 rejected sources stopped at `FILEUTILS_IGNORE_CHMOD_ERR = 1 << 31`.
+In the [step 31 BusyBox build](CONTRIBUTING.md#git-redis-and-busybox),
+all 566 rejected sources stopped at `ALIGN1` on `bb_uuenc_tbl_base64`
+in `include/libbb.h`. gcc still supplies both applet implementations.
 
-- [ ] Match gcc's types and values for high-bit flags in BusyBox and
-      `<sys/epoll.h>`. Check promotions, comparisons and mixed-object calls.
-- [ ] Rebuild BusyBox and Redis, group the first error per rejected source
+- [ ] Compile `coreutils/test.o` and `coreutils/sort.o` with kqcc and
+      require both objects in the mixed build.
+- [ ] Compare exit status and output with gcc for successful and failing commands.
+- [ ] Rebuild BusyBox, group the first error per rejected source
       and record which objects the smoke tests exercise.
 
 ## Review findings

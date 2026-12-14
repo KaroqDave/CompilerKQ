@@ -62,6 +62,7 @@ class Generator:
         wide = rng.randrange(33, 64)
         index = rng.randrange(4)
         scale = rng.choice([".5f", "1.25", "0x1.8p+0"])
+        flag = rng.choice(["1u << 31", "(-2147483647 - 1)", f"1ULL << {wide}"])
         return f"""
 #include <stdarg.h>
 _Noreturn void exit(int);
@@ -69,6 +70,7 @@ typedef unsigned long long Word;
 union Choice {{ Word wide; double real; }};
 struct Parts {{ unsigned low : {bits}; signed long high : 7; Word part : {wide}; }};
 enum Mode {{ OFF, ON }};
+enum Flags {{ TOP = {flag}, NEXT }};
 static enum Mode mode;
 static enum Mode mode = {rng.choice(["OFF", "ON"])};
 static Word inline scramble(Word x) {{ return (x << {shift}) ^ (x >> {64 - shift}); }}
@@ -97,6 +99,10 @@ done:
     n += 8 * (mode - 1 < 0);
     b.part = word;
     n += 16 * ((b.part << 1) != ((word << 1) & ((1ULL << {wide}) - 1)));
+    enum Flags flags = mode ? TOP : NEXT;
+    n += 32 * (flags < 0);
+    n += 64 * (flags > 2147483648L);
+    n += 128 * ((flags & 1) != 0);
     return ((int)b.low + b.high + v[{index}] + n) & 1023;
 }}
 """

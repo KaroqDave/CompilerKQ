@@ -55,6 +55,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Match gcc 16's types and values for high-bit enum flags, including
+  BusyBox's signed `1 << 31` and glibc's unsigned `EPOLLET`. Check shift
+  counts without truncating them to the left operand's width.
+
 - Accept BusyBox and glibc's empty `__attribute__` macros with different
   parameter names and predefine `__restrict` as `restrict`. Reject unsupported
   attributes such as `packed` and `aligned` instead of losing layout information.

@@ -380,6 +380,57 @@ int main(void) {
 }
 
 #[test]
+fn high_bit_enums_interoperate_with_gcc() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("enum_abi");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("flags.h"),
+        "#include <sys/epoll.h>
+enum FileFlags { IGNORE = 1 << 31 };
+enum Mixed { NONE = -1, HIGH = 1u << 31 };
+enum Mixed check(enum FileFlags file, enum EPOLL_EVENTS events, long a, long b, ...);
+enum EPOLL_EVENTS combine(enum Mixed value);
+enum FileFlags extract(enum EPOLL_EVENTS events);
+",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("library.c"),
+        r#"#include "flags.h"
+#include <stdarg.h>
+enum Mixed check(enum FileFlags file, enum EPOLL_EVENTS events, long a, long b, ...) {
+    va_list ap;
+    va_start(ap, b);
+    int s = va_arg(ap, int);
+    unsigned u = va_arg(ap, unsigned);
+    long wide = va_arg(ap, long);
+    va_end(ap);
+    if (file != -2147483648L || events != 2147483648L) return NONE;
+    if (a != file || b != events || s != file || u != events) return NONE;
+    return wide == 2147483648L ? HIGH : NONE;
+}
+enum EPOLL_EVENTS combine(enum Mixed value) { return value | EPOLLIN; }
+enum FileFlags extract(enum EPOLL_EVENTS events) { return events & EPOLLET; }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("caller.c"),
+        r#"#include "flags.h"
+int main(void) {
+    enum Mixed m = check(IGNORE, EPOLLET, IGNORE, EPOLLET, IGNORE, EPOLLET, HIGH);
+    if (m != 2147483648L) return 1;
+    enum EPOLL_EVENTS e = combine(m);
+    if (e != 2147483649L) return 2;
+    return extract(e) == -2147483648L ? 42 : 3;
+}
+"#,
+    )
+    .unwrap();
+    check_objects(&dir, 42, b"");
+}
+
+#[test]
 fn zero_length_members_interoperate_with_gcc() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("zero_length_abi");
     fs::create_dir_all(&dir).unwrap();

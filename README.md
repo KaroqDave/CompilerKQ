@@ -87,10 +87,15 @@ syscall
 - **Types:** `_Bool`, signed and unsigned integers from `char` to `long long`,
   `float`, `double`, `void`, enums, typedefs and 64-bit pointers. Plain `char`
   is signed; `short` is 16 bits, `int` 32, and `long` and `long long` 64.
-  Enum objects use `unsigned int` unless an enumerator is negative. The
-  enumerator constants themselves have type `int`. Typedefs and enumerators
-  share a [scoped name index](CONTRIBUTING.md#identifier-lookup) that
-  restores shadowed declarations when a block ends.
+  Enum objects use `unsigned int` or `unsigned long` for nonnegative ranges
+  and `int` or `long` for ranges that include negative values. As in gcc 16,
+  the constants have type `int` if all values fit. Otherwise they take the
+  enum's type at the closing brace. kqcc rejects ranges and implicit
+  increments that require integers wider than 64 bits. BusyBox's
+  `1 << 31` evaluates to `-2147483648` and glibc's `EPOLLET` to `2147483648u`.
+  Typedefs and enumerators share a
+  [scoped name index](CONTRIBUTING.md#identifier-lookup) that restores
+  shadowed declarations when a block ends.
 - **Functions** with scalar or record parameters, scalar, record or `void`
   results, recursion, prototypes, array parameters, function pointers and
   variadic definitions using `<stdarg.h>`. A parameter declaration can
@@ -501,9 +506,10 @@ rejected file and which objects the smoke tests exercise.
       `__attribute__` definitions without losing diagnostics for incompatible
       macros or silently discarding attributes that change layout.
       [Build results](CONTRIBUTING.md#git-redis-and-busybox).
-- [ ] **31. High-bit enumerators.** Match gcc's integer types and values
+- [x] **31. High-bit enumerators.** Match gcc's integer types and values
       for the flags in BusyBox and `<sys/epoll.h>`. Test promotions,
       comparisons and calls across object files.
+      [Build results](CONTRIBUTING.md#git-redis-and-busybox).
 - [ ] **32. BusyBox applets.** Compile the implementations of `test` and
       `sort` with kqcc. Require those objects in the mixed build and
       compare exit status and output on successful and failing commands.

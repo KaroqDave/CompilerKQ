@@ -154,7 +154,15 @@ fn integer_op(op: BinaryOp, a: i128, b: i128, width: Width) -> Option<Value> {
         Div => a.checked_div(b)?,
         Rem if b == -1 && a == -(1i128 << (bits - 1)) => return None,
         Rem => a.checked_rem(b)?,
-        Shl if a >= 0 && (0..bits).contains(&b) => a << b,
+        Shl if a >= 0 && (0..bits).contains(&b) => {
+            // gcc accepts flags such as 1 << 31. Allow the sign bit to
+            // be set, but still reject signed shifts that lose bits.
+            let shifted = a << b;
+            if shifted < 1i128 << bits {
+                return Some(Value::Integer(narrow(shifted, width)?));
+            }
+            shifted
+        }
         Shr if (0..bits).contains(&b) => a >> b,
         BitAnd => a & b,
         BitOr => a | b,

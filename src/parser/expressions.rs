@@ -307,7 +307,13 @@ impl Parser<'_, '_> {
             } else {
                 let (ty, field) = self.arithmetic_type(op, left, right, pos)?;
                 left = self.arithmetic_operand(ast, ty, field, left)?;
-                right = self.arithmetic_operand(ast, ty, field, right)?;
+                // Shift counts promote independently. Narrowing a 64-bit
+                // count to int here could hide an out-of-range shift.
+                right = if matches!(op, Shl | Shr) {
+                    self.cast(ast, right.promoted(), right)?
+                } else {
+                    self.arithmetic_operand(ast, ty, field, right)?
+                };
                 (ty, field)
             };
             let comparison = matches!(op, Eq | Ne | Lt | Le | Gt | Ge);
@@ -724,8 +730,13 @@ impl Parser<'_, '_> {
                     return self.va_builtin(ast, tok);
                 }
                 match self.visible_name(name) {
-                    Some(specifiers::Meaning::Enumerator(n)) => {
-                        return self.node(ast, Expr::Int(n), Ty::INT, 0);
+                    Some(specifiers::Meaning::Enumerator(n, ty)) => {
+                        let expr = if ty == Ty::INT {
+                            Expr::Int(n as i32)
+                        } else {
+                            Expr::Number(n, self.types[ty].width())
+                        };
+                        return self.node(ast, expr, ty, 0);
                     }
                     Some(specifiers::Meaning::Alias(_)) => {
                         return Err(Error::at(

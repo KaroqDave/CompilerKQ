@@ -34,7 +34,7 @@ impl Storage {
 #[derive(Clone, Copy)]
 pub(super) enum Meaning {
     Alias(Ty),
-    Enumerator(i32),
+    Enumerator(u64, Ty),
 }
 
 struct Binding<'a> {
@@ -302,33 +302,81 @@ impl<'a> Parser<'a, '_> {
         } else if !definition {
             return Err(self.unexpected("an enum name or '{'"));
         }
-        let mut next = Some(0i32);
-        let mut ty = Ty::UINT;
+        let mut next = (0i128, Ty::INT);
+        let (mut min, mut max) = (0, 0);
+        let mut members = Vec::new();
         loop {
             let token = self.expect(Ident, "an enumerator")?;
             self.check_name(token)?;
-            let n = if self.eat(Assign)? {
-                let value = self.assignment(ast)?;
-                constants::integer(ast, value.id).and_then(|n| i32::try_from(n).ok())
-            } else {
-                next
+            let (n, ty) = self.enumerator_value(ast, token.start, next)?;
+            min = min.min(n);
+            max = max.max(n);
+            if min < 0 && max > i64::MAX.into() {
+                return Err(Error::at(token.start, "enum range exceeds 64 bits"));
             }
-            .ok_or_else(|| Error::at(token.start, "enumerator must be an int constant"))?;
-            self.names
-                .insert(self.text(token), Meaning::Enumerator(n), self.scopes.len());
-            if n < 0 {
-                ty = Ty::INT;
-            }
-            next = n.checked_add(1);
+            members.push(self.names.len());
+            self.names.insert(
+                self.text(token),
+                Meaning::Enumerator(n as u64, ty),
+                self.scopes.len(),
+            );
+            next = (n + 1, ty);
             if !self.eat(Comma)? || self.tok.kind == RBrace {
                 break;
             }
         }
         self.expect(RBrace, "'}'")?;
+        let fits_int = min >= i32::MIN.into() && max <= i32::MAX.into();
+        let ty = match (min < 0, fits_int) {
+            (true, true) => Ty::INT,
+            (true, false) => Ty::LONG,
+            (false, _) if max <= u32::MAX.into() => Ty::UINT,
+            (false, _) => Ty::ULONG,
+        };
+        // As in gcc, when any value needs more than int, all constants
+        // acquire the completed enum type. An initializer may have declared
+        // a nested enum, so only update this list's bindings.
+        if !fits_int {
+            for index in members {
+                if let Meaning::Enumerator(_, member_ty) = &mut self.names.bindings[index].meaning {
+                    *member_ty = ty;
+                }
+            }
+        }
         if let Some(t) = tag {
             self.tags.push((self.text(t), ty));
         }
         Ok(ty)
+    }
+
+    // Before the closing brace, each enumerator that fits in int has
+    // type int. Larger values keep the type of the initializer, or the
+    // previous enumerator's type widened as needed for an increment.
+    fn enumerator_value(
+        &mut self,
+        ast: &mut Ast,
+        pos: u32,
+        next: (i128, Ty),
+    ) -> Result<(i128, Ty), Error> {
+        let (n, ty) = if self.eat(TokenKind::Assign)? {
+            let value = self.assignment(ast)?;
+            let n = constants::integer(ast, value.id)
+                .filter(|_| value.ty.integer())
+                .ok_or_else(|| Error::at(pos, "enumerator must be an integer constant"))?;
+            (n, value.ty)
+        } else {
+            next
+        };
+        let ty = match ty {
+            _ if i32::try_from(n).is_ok() => Ty::INT,
+            Ty::INT => Ty::LONG,
+            Ty::UINT if n > u32::MAX.into() => Ty::ULONG,
+            _ if n > u64::MAX.into() || (!ty.unsigned() && n > i64::MAX.into()) => {
+                return Err(Error::at(pos, "enumerator increment exceeds 64 bits"));
+            }
+            _ => ty,
+        };
+        Ok((n, ty))
     }
 
     pub(super) fn static_assert(&mut self, ast: &mut Ast) -> Result<(), Error> {

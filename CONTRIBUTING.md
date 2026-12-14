@@ -144,7 +144,7 @@ tools/large_programs.py -j16 git-2.49.0 redis-7.2.7 busybox-1.37.0
 ```
 
 On x86-64 Linux with gcc 16.2.1, glibc 2.44 and Linux 7.1 headers,
-all three step 30 runs matched the gcc reference. Counts cover C files for the
+all three step 31 runs matched the gcc reference. Counts cover C files for the
 named target, excluding host tools, assembly and Redis's bundled libraries.
 
 | Target | Compiled by kqcc | Kept from gcc | Smoke tests |
@@ -203,13 +203,19 @@ exercise only a subset of each project.
   The other three needed the `EPOLLIN` enum from `<sys/epoll.h>`,
   `__builtin_clzl` and a GNU statement expression in `CPU_SET`.
 
-  In step 30 the first error in 66 files is the packed record at
+  In steps 30 and 31 the first error in 66 files is the packed record at
   `sds.h:47:8`. The old fallback macro erased the attribute. This accounts
   for one fewer kqcc object, `syscheck.o`. The other four first errors
   are missing atomics at `atomicvar.h:155:1`, incomplete `struct epoll_event`
   at `ae_epoll.c:43:29`, undeclared `__builtin_clzl` at `dict.c:1435:29`
-  and the statement expression at `setcpuaffinity.c:129:13`. The tests
-  still exercise kqcc's `sha1.o`, `crc64.o`, `endianconv.o` and `zipmap.o`.
+  and the statement expression at `setcpuaffinity.c:129:13`.
+
+  Step 31 imports [the event flags](tests/run/enum_epoll.c) from
+  `<sys/epoll.h>`, including `EPOLLET = 1u << 31`. The packed event
+  record still blocks `ae_epoll.c`. GDB breakpoints on the kqcc objects'
+  external functions confirmed that the four tests called code in
+  `sha1.o`, `crc64.o`, `endianconv.o` and `zipmap.o`. The CRC64 test
+  also called the table initialisation and checksum functions in `crcspeed.o`.
 - **BusyBox** uses `defconfig` with signed `char` and the `tc` applet
   disabled. Even gcc failed to build `tc` because these Linux headers
   lack its CBQ definitions. A temporary C file includes the generated
@@ -221,10 +227,14 @@ exercise only a subset of each project.
   can differ in that way. Predefining `__restrict` as `restrict` matches
   glibc and keeps BusyBox from installing an empty fallback.
 
-  Step 30 adds `libbb/makedev.o` to the four required pointer objects.
-  All 566 rejected sources now stop at `include/libbb.h:507:2`.
-  kqcc reports `enumerator must be an int constant` for
-  `FILEUTILS_IGNORE_CHMOD_ERR = 1 << 31`. gcc still compiles the applets.
+  Step 30 added `libbb/makedev.o` to the four required pointer objects.
+  All 566 rejected sources stopped at `include/libbb.h:507:2` on
+  `FILEUTILS_IGNORE_CHMOD_ERR = 1 << 31`.
+
+  Step 31 accepts [the signed flag](tests/run/enum_signed_flag.c) as
+  `-2147483648`. All 566 files now reach `include/libbb.h:2157:41`,
+  where `ALIGN1` on `bb_uuenc_tbl_base64` expands to the unsupported
+  `__attribute__((aligned(1)))`. gcc still compiles the applets.
 
   GDB access watchpoints on the mixed `busybox_unstripped` showed that
   all three commands use `bb_errno` from `libbb/ptr_to_globals.o`.

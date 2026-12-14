@@ -31,6 +31,8 @@ TOKENS = [
     b"int", b"return", b"void", b"main", b"if", b"else", b"while", b"do", b"for", b"break",
     b"continue", b"char", b"struct", b"switch", b"x", b"a", b"_a1", b"helper(",
     b"case", b"default", b"goto", b"label:", b"typedef", b"enum", b"union", b"unsigned",
+    b"enum E { LOW, HIGH = 1u << 31 };", b"1 << 31", b"0xffffffffu", b"~0ULL, NEXT",
+    b"#include <sys/epoll.h>\n", b"EPOLLET",
     b"long", b"short", b"signed", b"float", b"double", b"0x1.fp-2", b".5f", b"1e+", b"1ULL",
     b"sizeof", b"_Alignof", b"_Static_assert", b"_Generic", b"_Bool", b"static", b"const",
     b"_Noreturn", b"noreturn void done(void);", b"#include <stdnoreturn.h>",
