@@ -50,6 +50,8 @@ TOKENS = [
     b"int x;", b"int x = 1;", b"x = ",
     b"#define F(x) x", b"#define", b"#undef", b"#include", b'"absent.h"', b"<stdio.h>",
     b"#define F(x, args...) args", b"args...", b"int f(register int x)",
+    b"#define _FILE_OFFSET_BITS 64\n", b"#include <dirent.h>\n", b"#include <sys/resource.h>\n",
+    b"__REDIRECT(", b"__REDIRECT_NTH(", b'__asm__("readdir64")', b"struct rlimit",
     b"#if", b"#ifdef", b"#ifndef", b"#elif", b"#else", b"#endif", b"defined", b"#error",
     b"#warning Don't", b"#pragma pack(1)", b'_Pragma("pack")', b"(void *)0", b"extern inline",
     b"#line", b"#pragma once", b"_Pragma", b"##", b"__VA_ARGS__", b"__LINE__", b"__FILE__",

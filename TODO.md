@@ -74,7 +74,7 @@ The first target is to compile all 406 C files for the unmodified Git
 and smoke tests](CONTRIBUTING.md#git-redis-and-busybox) throughout.
 Keep gcc as the reference and report any objects it still supplies.
 
-- [ ] **24. Large-file redirects.** Preserve the declared types of
+- [x] **24. Large-file redirects.** Preserve the declared types of
       `readdir` and `getrlimit` with `_FILE_OFFSET_BITS=64`. Check the
       calls against glibc and retry the 15 rejected Git files.
 - [ ] **25. Trailing zero-length arrays.** Match gcc's size, alignment
@@ -128,21 +128,16 @@ Not planned: optimisation, other operating systems or processors, and C++.
 This is a copy of the [roadmap in the README](README.md#roadmap). Tick a step
 in both places when it is finished.
 
-## Next up — step 24
+## Next up — step 25
 
-With the step 23 headers, 14 Git files assign the result of `readdir`
-to a `struct dirent *`. In `packfile.c`, `getrlimit` takes a pointer to
-`struct rlimit`. glibc's macro redirects expose the `dirent64` and
-`rlimit64` tags instead.
+After the [step 24 rebuild](CONTRIBUTING.md#git-redis-and-busybox), only
+`builtin/gc.c` needs gcc. At line 374 it declares a `struct sysinfo`
+whose final member is a zero-length array on x86-64 Linux.
 
-- [ ] Reduce both failures to C tests with and without
-      `_FILE_OFFSET_BITS=64`. Compare directory reads and resource
-      limits with gcc. Keep unrelated struct pointers incompatible.
-- [ ] Check the referenced libc symbols and run the calls through both
-      the built-in linker and `gcc -no-pie`.
-- [ ] Run [the larger builds](CONTRIBUTING.md#git-redis-and-busybox)
-      and report the new Git count. Expect `builtin/gc.c` to reach the
-      `struct sysinfo` declaration left for step 25.
+- [ ] Compare size, alignment and member offsets with gcc for a reduced
+      trailing zero-length array and the installed `struct sysinfo`.
+- [ ] Run the Git smoke tests with `HAVE_SYSINFO` enabled and require
+      kqcc to supply all 406 target objects.
 
 ## Review findings
 

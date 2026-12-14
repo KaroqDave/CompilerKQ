@@ -108,6 +108,8 @@ pub enum TokenKind {
 
     Invalid,
     Eof,
+    /// External function symbol from a system header.
+    Redirect,
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -180,6 +180,49 @@ fn expanded_text_and_direct_tokens_produce_the_same_object() {
 }
 
 #[test]
+fn large_file_redirects_use_the_declared_types_and_libc_symbols() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("file-offsets");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("calls.c"), include_str!("run/file_offsets.c")).unwrap();
+    for (flag, large) in [
+        ("-U_FILE_OFFSET_BITS", false),
+        ("-D_FILE_OFFSET_BITS=64", true),
+    ] {
+        let result = driver(&dir, &["--incremental", "cache", flag, "-c", "calls.c"]);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+
+        // glibc can give both symbols the same address. Check the names
+        // in kqcc's object string table as well as running the calls.
+        let object = fs::read(dir.join("calls.o")).unwrap();
+        let has = |name: &str| object.split(|&b| b == 0).any(|s| s == name.as_bytes());
+        for name in ["readdir", "getrlimit"] {
+            assert_eq!(has(name), !large, "{flag} {name}");
+            assert_eq!(has(&format!("{name}64")), large, "{flag} {name}64");
+        }
+
+        let gcc = |input: &str| {
+            let result = run(Command::new("gcc").current_dir(&dir).args([
+                "-no-pie",
+                flag,
+                input,
+                "-o",
+                "reference",
+            ]));
+            assert!(result.status.success(), "{}", text(&result.stderr));
+            run_program(&dir.join("reference"))
+        };
+        let expected = gcc("calls.c");
+        assert!(expected.status.success());
+        let result = driver(&dir, &["calls.o", "-o", "linked"]);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        for output in [run_program(&dir.join("linked")), gcc("calls.o")] {
+            assert!(output.status.success());
+            assert_eq!(output.stdout, expected.stdout);
+        }
+    }
+}
+
+#[test]
 fn objects_interoperate_with_the_system_toolchain() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("objects");
     fs::create_dir_all(&dir).unwrap();

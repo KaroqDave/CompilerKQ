@@ -2,7 +2,7 @@
 //! headers also contain inline implementations and compiler extensions.
 //! Neither those nor this filtering affect the raw output of -E.
 
-use super::{Failure, Output, Token, TokenKind};
+use super::{Failure, Output, Token, TokenKind, is_ident, quoted_string};
 use crate::lexer;
 use crate::parser::HeaderTypes;
 use crate::stats::Metric;
@@ -36,6 +36,7 @@ impl Declarations {
                 }
             }
             TokenKind::Semi if self.braces == 0 => {
+                self.redirect();
                 self.current.push(token);
                 let _timer = Metric::Filter.start();
                 if self.candidate() {
@@ -60,6 +61,26 @@ impl Declarations {
         }
         self.current.push(token);
         Ok(())
+    }
+
+    // Only import the simple __asm__ ("symbol") suffix from __REDIRECT.
+    // Leave other assembly extensions for the declaration probe to reject.
+    fn redirect(&mut self) {
+        let [.., asm, open, label, close] = self.current.as_slice() else {
+            return;
+        };
+        if asm.text.as_bytes() != b"__asm__"
+            || open.kind != TokenKind::LParen
+            || close.kind != TokenKind::RParen
+        {
+            return;
+        }
+        let Some(symbol) = quoted_string(&label.text).filter(|s| is_ident(s)) else {
+            return;
+        };
+        let redirect = Token::new(TokenKind::Redirect, symbol, label.space, label.loc);
+        self.current.truncate(self.current.len() - 4);
+        self.current.push(redirect);
     }
 
     fn candidate(&self) -> bool {

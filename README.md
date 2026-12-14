@@ -155,17 +155,20 @@ syscall
 - **System headers:** kqcc reads the installed headers and imports external
   declarations, typedefs, records and enums it can represent. This includes
   glibc's `FILE` pointers, `jmp_buf`, `struct tm`, character classification
-  macros and signal handlers. Declarations needing unsupported types are
-  unavailable. This is not general libc support.
+  macros and signal handlers. With `_FILE_OFFSET_BITS=64`, calls to
+  `readdir` and `getrlimit` use `struct dirent` and `struct rlimit` while
+  linking to `readdir64` and `getrlimit64`. Declarations needing unsupported
+  types are unavailable. This is not general libc support.
   [Release tuning and header measurements](CONTRIBUTING.md#release-tuning)
   cover the cost of importing these declarations.
 - **Real programs** tested against gcc include the Lua 5.4.8 interpreter and
   bytecode compiler and the SQLite 3.50.4 engine and shell.
   [Build and compare them locally](CONTRIBUTING.md#real-programs).
-  kqcc also compiled all 406 C files for the Git 2.49.0 executable after
-  a change to one header. With unmodified sources, Git, Redis and BusyBox
-  passed smoke tests using a mix of kqcc and gcc objects and the system
-  linker. [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
+  kqcc compiled 405 of 406 C files for Git 2.49.0, with gcc supplying
+  `builtin/gc.o`. Disabling `HAVE_SYSINFO` let kqcc compile all 406.
+  Both builds and mixed builds of Redis and BusyBox passed smoke tests
+  with the system linker.
+  [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
 - [Compilation benchmarks](#compilation-benchmarks) compare kqcc with
   gcc, clang and tcc on small files, generated C, Lua and SQLite.
   [Compiler profiles](CONTRIBUTING.md#step-17-profiles) show how much
@@ -447,7 +450,7 @@ The first target is to compile all 406 C files for the unmodified Git
 and smoke tests](CONTRIBUTING.md#git-redis-and-busybox) throughout.
 Keep gcc as the reference and report any objects it still supplies.
 
-- [ ] **24. Large-file redirects.** Preserve the declared types of
+- [x] **24. Large-file redirects.** Preserve the declared types of
       `readdir` and `getrlimit` with `_FILE_OFFSET_BITS=64`. Check the
       calls against glibc and retry the 15 rejected Git files.
 - [ ] **25. Trailing zero-length arrays.** Match gcc's size, alignment

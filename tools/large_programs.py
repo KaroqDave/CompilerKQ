@@ -20,7 +20,7 @@ from real_programs import REPO, require_sources
 
 # A run with gcc providing the objects under test would tell us nothing.
 REQUIRED = {
-    "git": {"git.o", "builtin/add.o", "builtin/diff.o"},
+    "git": {"git.o", "builtin/add.o", "builtin/diff.o", "dir.o", "packfile.o"},
     "redis-server": {"sha1.o", "crc64.o", "endianconv.o", "zipmap.o"},
     "busybox": {"coreutils/test_ptr_hack.o", "libbb/ptr_to_globals.o",
                 "libbb/lineedit_ptr_hack.o", "shell/ash_ptr_hack.o"},
@@ -162,7 +162,7 @@ def check(name, src, jobs, kqcc):
             raise SystemExit(f"{name}: empty gcc output")
         inputs = list(commands(root))
 
-        def compare(require_all=False):
+        def compare(inputs, require_all=False):
             built = compile_objects(root, jobs, kqcc, inputs)
             missing = REQUIRED[name].difference(map(str, built))
             if missing:
@@ -179,13 +179,10 @@ def check(name, src, jobs, kqcc):
                 raise SystemExit(f"{name}: expected {expected!r}, got {actual!r}")
             print(f"  smoke tests matched gcc ({len(inputs) - len(built)} C files used gcc)")
 
-        compare()
+        compare(inputs)
         if name == "git":
-            print("  Git with native file offsets and without sysinfo")
-            header = root / "git-compat-util.h"
-            header.write_text(header.read_text().replace("#define _FILE_OFFSET_BITS 64",
-                                                         "#undef HAVE_SYSINFO"))
-            compare(require_all=True)
+            print("  Git without sysinfo")
+            compare([(obj, [*flags, "-UHAVE_SYSINFO"]) for obj, flags in inputs], require_all=True)
 
 
 def main():

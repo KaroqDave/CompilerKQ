@@ -444,6 +444,11 @@ int JOIN(ad, just)({rng.choice(["", "register "])}int n) {{
         main += "    h = (h * 31 + mix(h % 1024) + adjust(h % 1024) + 66545) % 65521;\n"
         main += f"    h ^= fold(h, (Word)h + {rng.getrandbits(64)}ULL, (float)(h & 255));\n"
         main += "    h ^= records(h);\n"
+        if rng.randrange(8) == 0:
+            source = "#define _FILE_OFFSET_BITS 64\n#include <sys/resource.h>\n" + source
+            limit = rng.choice(["RLIMIT_NOFILE", "RLIMIT_STACK", "RLIMIT_CORE"])
+            main += "    struct rlimit limits;\n"
+            main += f"    if (getrlimit({limit}, &limits) == 0) h ^= limits.rlim_cur <= limits.rlim_max;\n"
     return source + main + "    return h % 256 ^ h / 256;\n}\n"
 
 

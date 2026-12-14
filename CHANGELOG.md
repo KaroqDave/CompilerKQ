@@ -48,6 +48,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Preserve the declared pointer types of glibc's `readdir` and `getrlimit`
+  with `_FILE_OFFSET_BITS=64`. Calls and function pointers now reference
+  the redirected ELF symbols.
+
 - Translate C11 trigraphs before splicing lines and scanning comments.
 
 - Recognise help and version flags only in option position.
@@ -102,7 +106,7 @@ All notable changes to this project are documented here. The format follows
 
 - Test Git, Redis and BusyBox against gcc with `tools/large_programs.py`.
   [Build results](CONTRIBUTING.md#git-redis-and-busybox) cover the remaining
-  blockers and the header change used to compile the `git` executable.
+  blockers and the flags used to compile the `git` executable.
 - Accept named variadic macros such as `#define F(args...) f(args)` and
   `register` at the start of a parameter declaration. Define `__linux`
   alongside `__linux__`.

@@ -37,6 +37,7 @@ pub struct Parser<'a, 'input> {
 
     funcs: Vec<FuncInfo>,
     func_ids: HashMap<&'a str, FuncId>,
+    redirects: Vec<(FuncId, &'a str)>,
     globals: HashMap<&'a str, (Ty, DataRef)>,
     // Retain linkage across scopes even when a name has no file-scope binding.
     block_only: HashSet<&'a str>,
@@ -154,6 +155,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             tok,
             funcs: Vec::new(),
             func_ids: HashMap::new(),
+            redirects: Vec::new(),
             globals: HashMap::new(),
             block_only: HashSet::new(),
             symbols: Vec::new(),
@@ -253,6 +255,10 @@ impl<'a, 'input> Parser<'a, 'input> {
                     self.data.internal.insert(i);
                 }
             }
+        }
+        // Resolve linkage by C name before applying system header redirects.
+        for (id, symbol) in self.redirects {
+            names[id.0 as usize] = symbol;
         }
         Ok(TranslationUnit::Object {
             names,

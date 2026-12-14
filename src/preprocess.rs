@@ -413,6 +413,11 @@ impl<'a> Preprocessor<'a> {
             "__LP64__ 1",
             "_LP64 1",
             "__KQCC__ 1",
+            // Let glibc declare the C prototype and the ELF name separately.
+            // Its fallback macros substitute a different prototype as well.
+            "__REDIRECT(name, proto, alias) name proto __asm__ (#alias)",
+            "__REDIRECT_NTH __REDIRECT",
+            "__REDIRECT_NTHNL __REDIRECT",
             "__SIZEOF_POINTER__ 8",
             "__SIZEOF_INT__ 4",
             "__SIZEOF_LONG__ 8",

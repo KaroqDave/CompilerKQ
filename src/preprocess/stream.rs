@@ -77,7 +77,7 @@ fn variable_spelling(kind: TokenKind) -> bool {
     use TokenKind::*;
     matches!(
         kind,
-        Ident | Number | StringLiteral | CharLiteral | KwOther | Invalid
+        Ident | Number | StringLiteral | CharLiteral | KwOther | Invalid | Redirect
     )
 }
 

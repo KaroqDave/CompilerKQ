@@ -156,6 +156,11 @@ impl<'a> Parser<'a, '_> {
                     self.add_typedef(token, ty)?;
                 } else if is_function {
                     let id = self.declare_function(token, ty)?;
+                    if self.tok.kind == TokenKind::Redirect && storage == Some(TokenKind::KwExtern)
+                    {
+                        self.redirects.push((id, self.text(self.tok)));
+                        self.bump()?;
+                    }
                     let inline_only = spec.inline
                         && storage != Some(TokenKind::KwExtern)
                         && !self.internal.contains(self.text(token));

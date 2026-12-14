@@ -75,8 +75,7 @@ def lua_sources(src):
 
 def sqlite_sources(src):
     require_sources(src, "sqlite3.c", "shell.c")
-    # Use native 64-bit off_t. glibc's macro redirect to readdir64 uses
-    # a different struct tag from the one used by the shell.
+    # Keep the native 64-bit off_t flags used for the published benchmarks.
     return [(src / "sqlite3.c", []),
             (src / "shell.c", ["-D_DEFAULT_SOURCE", "-DSQLITE_DISABLE_LFS"])]
 
