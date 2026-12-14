@@ -204,25 +204,27 @@ enum Guard {
 }
 
 impl Guard {
-    fn observe(&mut self, line: &[Token], depth: usize) {
+    fn observe(&mut self, line: &[Token], depth: usize, is_directive: bool) {
         use Guard::*;
         let directive = match line {
-            [hash, name, ..] if matches!(hash.text.as_ref(), "#" | "%:") => name.text.as_ref(),
-            _ => "",
+            [_, name, ..] if is_directive => name.text.as_bytes(),
+            _ => b"",
         };
         match self {
-            Start if directive == "ifndef" && line.len() == 3 => {
+            Start if directive == b"ifndef" && line.len() == 3 => {
                 *self = Ifndef(line[2].text.to_string());
             }
             Ifndef(name)
-                if directive == "define"
-                    && line.get(2).is_some_and(|t| t.text.as_ref() == name) =>
+                if directive == b"define"
+                    && line
+                        .get(2)
+                        .is_some_and(|t| t.text.as_bytes() == name.as_bytes()) =>
             {
                 *self = Defined(std::mem::take(name));
             }
             Defined(_) if depth > 1 => {}
-            Defined(name) if directive == "endif" => *self = Closed(std::mem::take(name)),
-            Defined(_) if !matches!(directive, "else" | "elif") => {}
+            Defined(name) if directive == b"endif" => *self = Closed(std::mem::take(name)),
+            Defined(_) if !matches!(directive, b"else" | b"elif") => {}
             _ => *self = None,
         }
     }
@@ -271,10 +273,11 @@ impl FileInput {
             if self.line.is_empty() {
                 continue;
             }
+            let directive = matches!(self.line[0].text.as_bytes(), b"#" | b"%:");
             if !matches!(self.guard, Guard::None) {
-                self.guard.observe(&self.line, self.groups.len());
+                self.guard.observe(&self.line, self.groups.len(), directive);
             }
-            if matches!(self.line[0].text.as_bytes(), b"#" | b"%:") {
+            if directive {
                 self.boundary = true;
                 return Ok(());
             }
@@ -532,9 +535,9 @@ impl<'a> Preprocessor<'a> {
         while let Some(frame) = self.stack.last_mut() {
             let input = &mut frame.input;
             let source = &self.files[input.file as usize];
-            // Most ordinary C tokens pass through unchanged. Copy that
-            // prefix straight to parser input without constructing hide sets.
-            if !raw && !frame.system && self.rescan.idle() && !input.boundary {
+            // Plain tokens need no macro hide sets. System tokens still
+            // go through the declaration filter, even in this fast path.
+            if !raw && self.rescan.idle() && !input.boundary {
                 if input.line.is_empty() {
                     input.scan(source)?;
                 }
@@ -543,15 +546,20 @@ impl<'a> Preprocessor<'a> {
                         if t.kind == TokenKind::Ident
                             && (t.text.as_bytes() == b"_Pragma" || self.macros.expandable(t))
                         {
-                            // Wait for the parser to reach this invocation.
-                            if !self.output.tokens.is_empty() {
+                            // Defer user macros until the parser reaches them.
+                            // System declarations must stay together.
+                            if !frame.system && !self.output.tokens.is_empty() {
                                 self.rescan.defer(input.line.pop().unwrap(), &self.macros);
                                 return Ok(());
                             }
                             break;
                         }
-                        self.output.emit(t, false)?;
-                        input.line.pop();
+                        let token = input.line.pop().unwrap();
+                        if frame.system {
+                            self.headers.feed(token, &mut self.output)?;
+                        } else {
+                            self.output.emit(&token, false)?;
+                        }
                         if self.output.tokens.len() >= BATCH {
                             return Ok(());
                         }
@@ -657,7 +665,7 @@ impl<'a> Preprocessor<'a> {
         let directive = line[1].text.as_ref();
         let args = &line[2..];
         let identifier = || match args {
-            [name] if is_ident(&name.text) => Ok(name.text.as_ref()),
+            [name] if name.kind == TokenKind::Ident => Ok(name.text.as_ref()),
             _ => Err(Failure::at(
                 loc,
                 format!("expected one identifier after #{directive}"),
@@ -800,12 +808,12 @@ impl<'a> Preprocessor<'a> {
         let mut i = 0;
         while i < args.len() {
             let t = &args[i];
-            if t.text.as_ref() == "__has_include"
-                && args.get(i + 1).is_some_and(|t| t.text.as_ref() == "(")
+            if t.text.as_bytes() == b"__has_include"
+                && args.get(i + 1).is_some_and(|t| t.kind == TokenKind::LParen)
             {
                 let end = args[i + 2..]
                     .iter()
-                    .position(|t| t.text.as_ref() == ")")
+                    .position(|t| t.kind == TokenKind::RParen)
                     .ok_or_else(|| Failure::at(t.loc, "unterminated __has_include"))?
                     + i
                     + 2;

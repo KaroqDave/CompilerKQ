@@ -65,14 +65,16 @@ impl Macros {
                 format!("expected a macro name, found '{}'", name.text),
             ));
         }
-        if matches!(name.text.as_ref(), "defined" | "__VA_ARGS__") {
+        if matches!(name.text.as_bytes(), b"defined" | b"__VA_ARGS__") {
             return Err(Failure::at(
                 name.loc,
                 format!("'{}' cannot be used as a macro name", name.text),
             ));
         }
         let parameters = match rest.first() {
-            Some(t) if !t.space && t.text.as_ref() == "(" => Some(parse_parameters(&mut rest)?),
+            Some(t) if !t.space && t.kind == TokenKind::LParen => {
+                Some(parse_parameters(&mut rest)?)
+            }
             Some(t) if !t.space => {
                 return Err(Failure::at(t.loc, "expected whitespace after macro name"));
             }

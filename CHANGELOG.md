@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Speed up clean builds by scanning identifiers faster, skipping empty
+  lines in the preprocessor and passing ordinary system header tokens
+  straight to the declaration filter.
+
 - Refresh the five serial compilation benchmarks after linking Git with
   kqcc. Profile preprocessing on stdio, the closest loss to tcc.
 

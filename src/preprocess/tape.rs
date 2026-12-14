@@ -223,11 +223,13 @@ impl Reader {
         out.clear();
         let cursor = &mut self.lines;
         let Contents::Shared(header) = contents else {
-            if cursor.pos < contents.text().len() {
+            while cursor.pos < contents.text().len() {
                 let line = cursor.read(contents.text());
                 line.scan(line.kind.select(group), out)?;
-                Metric::Tokens.add(out.len());
-                return Ok(true);
+                if !out.is_empty() {
+                    Metric::Tokens.add(out.len());
+                    return Ok(true);
+                }
             }
             return self.end();
         };

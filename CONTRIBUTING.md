@@ -469,8 +469,8 @@ lexing. Allocation counts exclude reallocations.
 | Lua | 23.368 | 21.771 | 712,883 | 644,784 |
 | SQLite | 41.010 | 36.554 | 238,195 | 200,712 |
 
-The [README results](README.md#compilation-benchmarks) come from a
-separate eight-round comparison with all four compilers on CPU 4.
+The step 18 results below come from a separate eight-round comparison
+with all four compilers on CPU 4.
 Each cell gives the median and range in milliseconds.
 
 | Input | kqcc | gcc -O0 | clang -O0 | tcc |
@@ -914,6 +914,57 @@ taskset -c 4 perf record -o target/stdio.perf -e cycles:u -c 100003 -- sh -ec '
 perf report -i target/stdio.perf --stdio --no-children --comms=kqcc \
     --percentage relative --sort dso,symbol
 ```
+
+#### Faster clean builds
+
+Step 29 reduced clean build time by 7.9% on stdio, 7.2% on Lua and
+3.9% on SQLite. The other two medians changed by less than 0.3%.
+The [step 28 profile](#step-28-profiles) pointed to line scanning and
+tokenisation. On stdio their combined time fell from 0.387 to 0.299 ms.
+
+The scanner uses a byte table for identifiers and skips the directive
+name check on ordinary lines. It stops filling trailing block comments
+with spaces once there are no more columns to preserve. When reading
+an unshared file, it skips empty and inactive lines in one request.
+The preprocessor checks token kinds and spelling bytes directly in
+common directive tests. It can pass ordinary system header tokens to
+the declaration filter without setting up a macro expansion for each.
+
+| Input | Step 28 build | Step 29 build | Step 28 preprocessing | Step 29 preprocessing | Step 28 scanning | Step 29 scanning |
+|---|---:|---:|---:|---:|---:|---:|
+| Return 42 | 0.373 | 0.374 | 0.001 | <0.001 | — | — |
+| stdio | 1.530 | 1.409 | 1.176 | 0.976 | 0.387 | 0.299 |
+| Generated 3,000 | 99.534 | 99.402 | 2.813 | 2.754 | — | — |
+| Lua | 181.964 | 168.835 | 157.847 | 137.345 | 48.465 | 37.718 |
+| SQLite | 109.066 | 104.837 | 72.822 | 64.261 | 30.093 | 24.784 |
+
+All times are medians in milliseconds. Compare the release build of
+`be67b79` with step 29 on CPU 4 using the [serial inputs and flags](#compilation-benchmarks).
+Use `benchmark.py`'s `sample` and `measure` with one warm-up and 12 timed
+rounds, alternating which compiler runs first. The final objects matched
+byte for byte on all five inputs.
+
+Repeat separately with `--stats`, summing each stage across the files
+before taking the median. Scanning includes tokenisation and counts
+towards preprocessing. The two inputs with dashes use the lexer directly.
+The token counts matched on every input. Skipping empty lines in one
+request also reduces timer overhead, so the build columns use runs
+without `--stats`.
+
+The [README results](README.md#compilation-benchmarks) come from a
+separate eight-round run with all four compilers. Each cell gives the
+median and range in milliseconds. All five program checks passed,
+including the Lua bytecode and SQLite database comparisons. kqcc still
+beat tcc on two inputs. The closest loss was stdio at 1.387 ms against
+0.919 ms.
+
+| Input | kqcc | gcc -O0 | clang -O0 | tcc |
+|---|---:|---:|---:|---:|
+| Return 42 | 0.383 (0.372–0.416) | 4.838 (4.806–5.053) | 6.117 (6.023–6.568) | 0.480 (0.464–0.509) |
+| stdio | 1.387 (1.378–1.396) | 6.118 (6.089–6.161) | 7.124 (7.118–7.180) | 0.919 (0.914–0.923) |
+| Generated 3,000 | 100.967 (100.320–101.311) | 6009.186 (5987.393–6027.430) | 1298.183 (1291.134–1305.753) | 104.824 (104.462–105.527) |
+| Lua | 167.720 (167.441–168.021) | 765.109 (764.618–765.678) | 455.436 (453.246–456.426) | 71.993 (71.830–72.304) |
+| SQLite | 105.514 (104.936–105.727) | 1883.031 (1878.560–1885.730) | 495.839 (493.686–497.389) | 51.995 (51.705–52.504) |
 
 ## Code style
 

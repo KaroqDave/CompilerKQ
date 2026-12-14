@@ -85,8 +85,8 @@ impl Declarations {
 
     fn candidate(&self) -> bool {
         matches!(
-            self.current[0].text.as_ref(),
-            "typedef" | "struct" | "union" | "enum" | "extern"
+            self.current[0].text.as_bytes(),
+            b"typedef" | b"struct" | b"union" | b"enum" | b"extern"
         )
     }
 

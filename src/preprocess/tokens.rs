@@ -84,19 +84,33 @@ impl std::fmt::Display for Spelling {
     }
 }
 
+// Header identifiers are often long. Classify each byte once, including
+// the digits and underscores that can follow the first letter.
+fn word_len(bytes: &[u8]) -> usize {
+    const WORD: [bool; 256] = {
+        let mut table = [false; 256];
+        let mut i = 0;
+        while i < table.len() {
+            table[i] = (i as u8).is_ascii_alphanumeric() || i == b'_' as usize;
+            i += 1;
+        }
+        table
+    };
+    bytes
+        .iter()
+        .position(|&b| !WORD[b as usize])
+        .unwrap_or(bytes.len())
+}
+
 pub(super) fn first_word(text: &str) -> &str {
-    let end = text
-        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .unwrap_or(text.len());
-    &text[..end]
+    &text[..word_len(text.as_bytes())]
 }
 
 pub(super) fn is_ident(s: &str) -> bool {
-    let mut bytes = s.bytes();
-    bytes
-        .next()
-        .is_some_and(|c| c == b'_' || c.is_ascii_alphabetic())
-        && bytes.all(|c| c == b'_' || c.is_ascii_alphanumeric())
+    let Some((&first, rest)) = s.as_bytes().split_first() else {
+        return false;
+    };
+    (first == b'_' || first.is_ascii_alphabetic()) && word_len(rest) == rest.len()
 }
 
 pub(super) fn punct(s: &str) -> (TokenKind, usize) {
@@ -137,17 +151,16 @@ fn tokenize_into(line: &str, loc: Loc, out: &mut Vec<Token>) -> Result<(), Failu
         };
         // Prefixes are part of the preprocessing token, including when
         // created by token pasting. The C lexer rejects unsupported widths.
-        if matches!(b[i], b'L' | b'U' | b'u') && matches!(b.get(i + 1), Some(b'\'' | b'"')) {
-            i += 1;
-        } else if b[i..].starts_with(b"u8\"") {
-            i += 2;
+        if matches!(b[i], b'L' | b'U' | b'u') {
+            if matches!(b.get(i + 1), Some(b'\'' | b'"')) {
+                i += 1;
+            } else if b[i..].starts_with(b"u8\"") {
+                i += 2;
+            }
         }
         let c = b[i];
         let kind = if c.is_ascii_alphabetic() || c == b'_' {
-            i += 1;
-            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
-                i += 1;
-            }
+            i += 1 + word_len(&b[i + 1..]);
             TokenKind::Ident
         } else if c.is_ascii_digit() || (c == b'.' && b.get(i + 1).is_some_and(u8::is_ascii_digit))
         {
@@ -316,6 +329,12 @@ impl Lines {
                         break;
                     };
                     self.block = None;
+                    // A trailing comment has no following token whose
+                    // column or leading whitespace we need to preserve.
+                    if i + end == self.buffer.len() {
+                        self.buffer.truncate(i);
+                        break;
+                    }
                     self.buffer[i..i + end].fill(b' ');
                     i += end;
                     continue;
@@ -346,10 +365,18 @@ impl Lines {
 
     fn logical<'a>(&'a self, text: &'a str) -> LogicalLine<'a> {
         let trimmed = text.trim_start();
-        let directive = trimmed
+        let Some(directive) = trimmed
             .strip_prefix('#')
-            .or_else(|| trimmed.strip_prefix("%:"));
-        let rest = directive.unwrap_or_default().trim_start();
+            .or_else(|| trimmed.strip_prefix("%:"))
+        else {
+            return LogicalLine {
+                lines: self,
+                text,
+                kind: LineKind::Other,
+                end: 0,
+            };
+        };
+        let rest = directive.trim_start();
         let name = first_word(rest);
         let kind = match name {
             "if" | "ifdef" | "ifndef" => LineKind::If,

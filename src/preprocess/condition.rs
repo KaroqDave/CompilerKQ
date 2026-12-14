@@ -2,7 +2,7 @@
 //! must be parsed: its type participates in the conversions for `?:`.
 
 use super::macros::Macros;
-use super::{Builtins, Failure, Loc, Token, is_ident};
+use super::{Builtins, Failure, Loc, Token, TokenKind, is_ident};
 use crate::{lexer, parser};
 
 pub(super) fn evaluate(
@@ -36,23 +36,26 @@ fn replace_defined(tokens: &mut Vec<Token>, macros: &Macros, end: Loc) -> Result
     while read < tokens.len() {
         let start = read;
         read += 1;
-        if tokens[start].text.as_ref() == "defined" {
+        if tokens[start].text.as_bytes() == b"defined" {
             let mut input = Input {
                 rest: &tokens[read..],
                 end,
             };
-            let paren = input.eat("(");
-            let Some((name, rest)) = input.rest.split_first().filter(|(t, _)| is_ident(&t.text))
+            let paren = input.eat(TokenKind::LParen);
+            let Some((name, rest)) = input
+                .rest
+                .split_first()
+                .filter(|(t, _)| t.kind == TokenKind::Ident)
             else {
                 return Err(input.expected("a macro name after 'defined'"));
             };
             input.rest = rest;
-            if paren && !input.eat(")") {
+            if paren && !input.eat(TokenKind::RParen) {
                 return Err(input.expected("')' after the macro name"));
             }
             read = tokens.len() - input.rest.len();
             let value = if macros.defined(&name.text) { "1" } else { "0" };
-            tokens[start].kind = lexer::TokenKind::Number;
+            tokens[start].kind = TokenKind::Number;
             tokens[start].text = value.into();
         }
         if write != start {
@@ -77,12 +80,8 @@ impl Input<'_> {
         }
     }
 
-    fn eat(&mut self, text: &str) -> bool {
-        if self
-            .rest
-            .first()
-            .is_some_and(|tok| tok.text.as_ref() == text)
-        {
+    fn eat(&mut self, kind: TokenKind) -> bool {
+        if self.rest.first().is_some_and(|tok| tok.kind == kind) {
             self.rest = &self.rest[1..];
             true
         } else {
@@ -104,7 +103,7 @@ impl Input<'_> {
         let mut left = match first.text.as_ref() {
             "(" => {
                 let inner = self.expr(0, active, depth + 1)?;
-                if !self.eat(")") {
+                if !self.eat(TokenKind::RParen) {
                     return Err(self.expected("')' in #if expression"));
                 }
                 inner
@@ -165,7 +164,7 @@ impl Input<'_> {
             self.rest = rest;
             if text == "?" {
                 let yes = self.expr(0, active && left.bits != 0, depth + 1)?;
-                if !self.eat(":") {
+                if !self.eat(TokenKind::Colon) {
                     return Err(self.expected("':' in #if expression"));
                 }
                 let no = self.expr(1, active && left.bits == 0, depth + 1)?;
@@ -185,7 +184,7 @@ impl Input<'_> {
 
 fn character(tok: &Token) -> Result<Int, Failure> {
     let literal = lexer::Token {
-        kind: lexer::TokenKind::CharLiteral,
+        kind: TokenKind::CharLiteral,
         start: 0,
         len: tok.text.len() as u32,
     };

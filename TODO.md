@@ -90,9 +90,10 @@ Keep gcc as the reference and report any objects it still supplies.
       benchmarks](README.md#compilation-benchmarks) against gcc, clang and tcc.
       Profile the closest remaining loss and publish the
       [breakdown](CONTRIBUTING.md#step-28-profiles).
-- [ ] **29. Faster clean builds.** Reduce the largest measured cost from
+- [x] **29. Faster clean builds.** Reduce the largest measured cost from
       step 28. Compare all five medians before and after the change,
       verify the programs and report progress towards three wins over tcc.
+      [Measurements](CONTRIBUTING.md#faster-clean-builds).
 
 ### More of BusyBox and Redis
 

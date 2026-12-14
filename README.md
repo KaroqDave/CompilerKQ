@@ -179,8 +179,8 @@ syscall
   [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
 - [Compilation benchmarks](#compilation-benchmarks) compare kqcc with
   gcc, clang and tcc on small files, generated C, Lua and SQLite.
-  [Compiler profiles](CONTRIBUTING.md#step-17-profiles) show how much
-  time kqcc spends preprocessing, parsing and generating machine code.
+  [Faster preprocessing](CONTRIBUTING.md#faster-clean-builds) cuts clean
+  build times for stdio, Lua and SQLite.
 - [Compilation statistics](CONTRIBUTING.md#profiling-kqcc) with `--stats`:
   stage timings, token and macro counts, allocations and peak resident memory.
 - **Parallel compilation** of independent source files with a shared job
@@ -374,28 +374,27 @@ programs happen afterwards.
 
 | Input | kqcc | gcc -O0 | clang -O0 | tcc |
 |-------|-----:|--------:|----------:|----:|
-| [Return 42](tests/run/return_42.c) | 0.382 | 4.829 | 6.081 | 0.477 |
-| [stdio.h and output](tests/run/stdio.c) | 1.489 | 6.121 | 7.133 | 0.921 |
-| 3,000 generated functions, one file | 102.776 | 5988.383 | 1295.879 | 105.360 |
-| Lua 5.4.8, 34 files | 180.016 | 765.602 | 455.540 | 72.048 |
-| SQLite 3.50.4, engine and shell | 108.335 | 1878.964 | 495.318 | 52.008 |
+| [Return 42](tests/run/return_42.c) | 0.383 | 4.838 | 6.117 | 0.480 |
+| [stdio.h and output](tests/run/stdio.c) | 1.387 | 6.118 | 7.124 | 0.919 |
+| 3,000 generated functions, one file | 100.967 | 6009.186 | 1298.183 | 104.824 |
+| Lua 5.4.8, 34 files | 167.720 | 765.109 | 455.436 | 71.993 |
+| SQLite 3.50.4, engine and shell | 105.514 | 1883.031 | 495.839 | 51.995 |
 
 On this machine kqcc beat gcc and clang on all five inputs. It beat
 tcc on Return 42 and the generated program, one short of the
 [three-input goal](#compilation-speed-and-c-compatibility).
-On the generated program, kqcc went from taking 15.9% longer than tcc
-in step 17 to taking 2.5% less time after the
-[parser changes](CONTRIBUTING.md#faster-parsing).
+The gap on [stdio](tests/run/stdio.c) narrowed from
+[0.593 ms](CONTRIBUTING.md#step-28-benchmarks) to 0.468 ms. Matching
+tcc there would require cutting kqcc's build time by another 33.7%.
 
 This run used logical CPU 4 on an AMD Ryzen 9 9950X3D running Linux
-7.3.8-1-cachyos, Python 3.14.10, the step 18 build of kqcc 0.1.0 compiled with
+7.3.8-1-cachyos, Python 3.14.10, the step 29 build of kqcc 0.1.0 compiled with
 `cargo build --release` (rustc 1.100.1), gcc 16.2.1, clang 23.1.7 and
 tcc 0.9.28rc (2026-01-17).
 gcc and clang used `-std=c11 -O0`. The three reference compilers used
 `-w` to suppress warnings on the generated expressions and other inputs.
-[Reproduce the measurements](CONTRIBUTING.md#compilation-benchmarks) or
-[see the ranges](CONTRIBUTING.md#faster-parsing) and
-[step 17 results](CONTRIBUTING.md#step-17-benchmarks).
+[Reproduce the measurements](CONTRIBUTING.md#compilation-benchmarks) or see
+the [ranges and comparison with step 28](CONTRIBUTING.md#faster-clean-builds).
 
 Use `tools/benchmark.py --extended` to measure startup, repeated system
 headers, macro expansion and native multi-file builds separately.
@@ -487,9 +486,10 @@ Keep gcc as the reference and report any objects it still supplies.
       benchmarks](#compilation-benchmarks) against gcc, clang and tcc.
       Profile the closest remaining loss and publish the
       [breakdown](CONTRIBUTING.md#step-28-profiles).
-- [ ] **29. Faster clean builds.** Reduce the largest measured cost from
+- [x] **29. Faster clean builds.** Reduce the largest measured cost from
       step 28. Compare all five medians before and after the change,
       verify the programs and report progress towards three wins over tcc.
+      [Measurements](CONTRIBUTING.md#faster-clean-builds).
 
 ### More of BusyBox and Redis
 
