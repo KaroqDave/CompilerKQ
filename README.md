@@ -452,6 +452,9 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
+Next up is [compiling all of Redis and BusyBox](#compiling-all-of-redis-and-busybox),
+starting with the last Redis server object in step 37.
+
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
 - [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
       loops, function calls.
@@ -578,6 +581,85 @@ rejected file and which objects the smoke tests exercise.
       with the gcc build over a private Unix socket. Report any remaining
       gcc objects and why they are needed.
       [Build results](CONTRIBUTING.md#git-redis-and-busybox).
+
+### Compiling all of Redis and BusyBox
+
+Keep the [step 36 sources, build options and tests](CONTRIBUTING.md#git-redis-and-busybox).
+Use unmodified sources and keep every currently enabled applet. BusyBox
+uses `defconfig` with signed `char` and `tc` disabled because the installed
+Linux headers lack the CBQ definitions needed by both compilers.
+
+| Target | Step 36 | Goal | C files still built by gcc |
+|---|---:|---:|---:|
+| Redis 7.2.7 `redis-server` | 92/93 | 93/93 | 1 |
+| BusyBox 1.37.0 `busybox` | 468/571 | 571/571 | 103 |
+
+These counts cover target C files. Track Redis's bundled libraries
+separately. Host tools and assembly stay outside the counts. The system
+linker can still be used while bringing up each target.
+
+After each step, rerun [the affected build](tools/large_programs.py).
+Record newly compiled files, the first error in each remaining file and
+which new objects the tests exercise. Require the new objects on subsequent
+runs. A file can expose another error once its first one is fixed.
+
+- [ ] **37. All 93 Redis server files.** Support the 64-byte alignment of
+      `threads_pending` in `networking.c`. Compare size, alignment, array
+      stride and the address of `io_threads_pending` with gcc. Require all
+      93 objects from kqcc. Run the six upstream tests, socket commands
+      and all four database reloads. Exercise threaded I/O with multiple
+      clients.
+- [ ] **38. BusyBox array alignment.** Evaluate `sizeof` and `__alignof__`
+      in alignment attributes, including on arrays whose initialisers
+      determine their length. Match declarations such as `MAC_BCAST_ADDR`
+      in `udhcp` to their definitions. Check addresses across object files.
+- [ ] **39. Packed and aligned fields.** Handle attributes on individual
+      members and the other aligned objects in BusyBox. Compare offsets,
+      sizes and unaligned reads and writes with gcc. Test `unzip` on
+      valid and truncated archives.
+- [ ] **40. BusyBox macros.** Handle omitted variadic arguments in
+      `find`'s `ACTS` macro and the system header conflicts over
+      `KERNEL_VERSION` and `GRND_NONBLOCK`. Compare expansions with gcc
+      and retain diagnostics for conflicting user macros.
+- [ ] **41. GNU expressions.** Support the local declarations, assignments
+      and `if` statements in `get_unaligned_be32` and `xvfork`. Add
+      `typeof` and the omitted middle operand in `a ?: b`. Test side
+      effects and check that `a` runs once.
+- [ ] **42. Byte swaps and system headers.** Support the 16-, 32- and
+      64-bit byte swaps and resolve remaining incomplete Linux types
+      and missing declarations such as `prioritynames`. Compare
+      `dd conv=swab` and checksums on binary input with gcc.
+- [ ] **43. Function-lifetime stack allocation.** Implement `alloca` for
+      `shell/math.c` and the other callers. Check that allocations survive
+      block exits alongside variable-length arrays and that calls stay
+      aligned. Compare `ash` arithmetic and error handling with gcc.
+- [ ] **44. Remaining BusyBox C extensions.** Cover wide character
+      constants, flexible member initialisers, function pointer conversions
+      and returning a void expression. Reduce any newly exposed failures
+      to tests and check each fix against gcc.
+- [ ] **45. All 571 BusyBox files.** Require every target C object from
+      kqcc and verify that the final link keeps them. Compare the applet
+      list and run the existing tests plus shell pipelines, file searches,
+      archive round trips and failure cases. Check exit status, stdout,
+      stderr and resulting files.
+
+### Building and linking without gcc target objects
+
+- [ ] **46. Redis's bundled libraries.** Record the C inputs for hiredis,
+      Lua, hdr_histogram and fpconv used by `redis-server`. Rebuild their
+      archives with kqcc and require every C member from kqcc. Add Lua
+      scripts to the socket tests and repeat the database reloads.
+- [ ] **47. Link Redis with kqcc.** Replay the server link with the
+      built-in linker, including the bundled archives and required system
+      libraries. Run the Redis tests with the resulting executable.
+- [ ] **48. Link BusyBox with kqcc.** Resolve dependencies across archive
+      groups in the upstream link order and support the required system
+      libraries. Repeat the applet and file comparisons. For both targets,
+      run the final link with an empty `PATH` as for Git.
+- [ ] **49. Clean and incremental builds.** Measure clean builds, unchanged
+      rebuilds and rebuilds after editing one source or a shared header
+      for Git, Redis and BusyBox. Compare results with clean builds, report
+      time and peak memory, and refresh the [five serial benchmarks](#compilation-benchmarks).
 
 ### Not planned
 
