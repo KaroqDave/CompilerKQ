@@ -145,14 +145,15 @@ tools/large_programs.py -j16 git-2.49.0 redis-7.2.7 busybox-1.37.0
 ```
 
 On x86-64 Linux with gcc 16.2.1, glibc 2.44 and Linux 7.1 headers,
-all three step 36 runs matched the gcc reference. Counts cover C files for the
-named target, excluding host tools, assembly and Redis's bundled libraries.
+all three executables matched the gcc reference. Counts exclude host
+tools and assembly. The four Redis archives are counted separately.
 
 | Target | Compiled by kqcc | Kept from gcc | Smoke tests |
 |---|---:|---:|---|
 | Git | 406/406 | 0 | Initialise a repository, stage a file, write a tree, diff, status, pack and read back a tree and blob |
-| Redis server | 92/93 | 1 | Six upstream tests, commands over a Unix socket and four database reloads |
-| BusyBox | 468/571 | 103 | `ash` arithmetic, successful and failing `test` and `sort` commands, `od -t fL` |
+| Redis server | 93/93 | 0 | Six upstream tests, threaded clients, Lua scripts and four database reloads |
+| Redis libraries | 44/44 | 0 | Archive contents, commands and scripting |
+| BusyBox | 571/571 | 0 | 402 applet names, shell pipelines, binary checksums, archives, searches and failure cases |
 
 [`large_programs.py`](tools/large_programs.py) builds with gcc first,
 recording the arguments for each object. It runs `kqcc -c` with the
@@ -405,7 +406,8 @@ both initialized and zero-filled arrays. The real `io_threads_pending`
 symbol occupies 8,192 bytes at a multiple of 64. Both builds passed the
 six upstream tests, socket commands and four RDB reloads. Sixteen clients
 queued three batches of PINGs with two I/O threads enabled. Both threaded
-read and write counters increased. Bundled libraries still use gcc.
+read and write counters increased. At this step gcc still built the
+bundled libraries.
 
 #### Steps 38–45
 
@@ -452,6 +454,59 @@ link and skips empty placeholders. The final libraries were `-lm` and
 `-lresolv`. The 402 names and command and file comparisons matched.
 The [linker tests](tests/suite.rs) also compare cyclic archive references
 with gcc and verify that searches stop at the group boundary.
+
+#### Step 49 measurements
+
+Run the [large program checks](#git-redis-and-busybox) with `--measure`
+on fresh copies of the same releases.
+
+```sh
+cargo build --release
+tools/large_programs.py -j16 --measure git-2.49.0 redis-7.2.7 busybox-1.37.0
+```
+
+Each cell gives wall time in seconds and peak resident memory in MiB
+for one pass on the [benchmark machine](README.md#compilation-benchmarks).
+The initial build uses up to 16 jobs. Each measured pass runs one
+`kqcc --stats -c` process at a time for every target C file, including
+the 44 Redis library files. Time sums the invocations, including startup,
+cache access and object writes. Memory is the largest peak reported by a
+single compiler process. Configuration, archive creation, linking and
+verification are outside the timer.
+
+| Target | Clean | Populate cache | Unchanged | One source | Shared header |
+|---|---:|---:|---:|---:|---:|
+| Git (406) | 6.437 / 11.09 | 6.633 / 13.71 | 6.503 / 14.42 | 6.402 / 14.46 | 6.547 / 14.36 |
+| Redis (137) | 1.506 / 11.60 | 1.574 / 13.86 | 1.522 / 14.34 | 1.526 / 14.11 | 1.534 / 14.27 |
+| BusyBox (571) | 9.091 / 26.80 | 9.329 / 29.46 | 9.244 / 30.59 | 9.201 / 29.92 | 9.228 / 30.84 |
+
+The clean pass disables the cache. The second pass starts with an empty
+`--incremental` directory. The unchanged pass reused 67,001 functions in
+Git, 7,957 in Redis and 18,439 in BusyBox. It took slightly longer and
+used more memory than the clean pass in each case.
+
+[The edits](tools/rebuilds.py) run in temporary copies. Each source edit
+changed one object. The tool restores the source and refreshes its cache
+before the header edit. Every incremental object matched a separate
+clean compilation of the same inputs byte for byte.
+
+| Target | Source | Shared header | Objects changed by header |
+|---|---|---|---:|
+| Git | `git.c` | `git-compat-util.h` | 406 |
+| Redis | `server.c` | `server.h` | 4 |
+| BusyBox | `shell/ash.c` | `include/libbb.h` | 566 |
+
+The five [serial benchmarks](README.md#compilation-benchmarks) used
+the CPU 4 command below. Each cell gives the median and range of eight
+runs in milliseconds. All output and cross-build checks passed.
+
+| Input | kqcc | gcc -O0 | clang -O0 | tcc |
+|---|---:|---:|---:|---:|
+| Return 42 | 0.380 (0.375–0.402) | 4.845 (4.819–4.998) | 6.079 (6.056–6.498) | 0.481 (0.461–0.490) |
+| stdio | 1.412 (1.397–1.417) | 6.122 (6.094–6.159) | 7.154 (7.116–7.275) | 0.923 (0.917–0.944) |
+| Generated 3,000 | 102.885 (102.299–103.705) | 5994.817 (5983.644–6030.872) | 1301.087 (1297.625–1308.050) | 105.701 (105.206–106.477) |
+| Lua | 170.249 (170.087–171.298) | 765.826 (764.867–767.079) | 456.284 (454.176–457.796) | 72.082 (71.974–72.174) |
+| SQLite | 107.737 (107.299–107.923) | 1883.303 (1878.957–1890.072) | 496.144 (494.183–497.197) | 52.080 (51.708–52.349) |
 
 ### Compilation benchmarks
 
@@ -1170,12 +1225,11 @@ The token counts matched on every input. Skipping empty lines in one
 request also reduces timer overhead, so the build columns use runs
 without `--stats`.
 
-The [README results](README.md#compilation-benchmarks) come from a
-separate eight-round run with all four compilers. Each cell gives the
-median and range in milliseconds. All five program checks passed,
-including the Lua bytecode and SQLite database comparisons. kqcc still
-beat tcc on two inputs. The closest loss was stdio at 1.387 ms against
-0.919 ms.
+The step 29 results come from a separate eight-round run with all four
+compilers. Each cell gives the median and range in milliseconds.
+All five program checks passed, including the Lua bytecode and SQLite
+database comparisons. kqcc still beat tcc on two inputs. The closest
+loss was stdio at 1.387 ms against 0.919 ms.
 
 | Input | kqcc | gcc -O0 | clang -O0 | tcc |
 |---|---:|---:|---:|---:|

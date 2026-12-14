@@ -233,10 +233,10 @@ syscall
   kqcc compiles all 93 Redis server files and 44 bundled library files.
   kqcc links the server with its own linker. Threaded I/O, Lua scripts,
   commands and four database reloads matched gcc over a private Unix socket.
-  kqcc compiles all 571 BusyBox C files and links the executable. All 402 applet names, files
-  extracted from compressed archives, exit status,
-  output and diagnostics matched gcc on successful and failing commands.
-  [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
+  kqcc compiles all 571 BusyBox C files and links the executable.
+  All 402 applet names matched gcc. Tests compared exit status, output,
+  diagnostics and files extracted from compressed archives.
+  [Build results](CONTRIBUTING.md#git-redis-and-busybox).
 - [Compilation benchmarks](#compilation-benchmarks) compare kqcc with
   gcc, clang and tcc on small files, generated C, Lua and SQLite.
   [Faster preprocessing](CONTRIBUTING.md#faster-clean-builds) cuts clean
@@ -249,11 +249,13 @@ syscall
   system headers across builds and skip parsing unchanged function bodies
   when their dependencies match. For bodies parsed again, reuse machine
   code when the resolved trees match. `--stats` reports all three counts.
+  In [tests on Git, Redis and BusyBox](CONTRIBUTING.md#step-49-measurements),
+  each object matched a clean build byte for byte, including after edits.
+  Unchanged rebuilds took slightly longer than clean builds on this machine.
 - **Built-in linker** for x86-64 ELF objects and static archives. Combine
   C sources, object files and `.a` archives into a static executable or
   import functions and data from glibc, libm (`-lm`), libresolv (`-lresolv`)
-  and zlib (`-lz`). Use `-c` to
-  keep the relocatable objects.
+  and zlib (`-lz`). Use `-c` to keep the relocatable objects.
 
 Other differences from C11:
 
@@ -445,35 +447,34 @@ programs happen afterwards.
 
 | Input | kqcc | gcc -O0 | clang -O0 | tcc |
 |-------|-----:|--------:|----------:|----:|
-| [Return 42](tests/run/return_42.c) | 0.383 | 4.838 | 6.117 | 0.480 |
-| [stdio.h and output](tests/run/stdio.c) | 1.387 | 6.118 | 7.124 | 0.919 |
-| 3,000 generated functions, one file | 100.967 | 6009.186 | 1298.183 | 104.824 |
-| Lua 5.4.8, 34 files | 167.720 | 765.109 | 455.436 | 71.993 |
-| SQLite 3.50.4, engine and shell | 105.514 | 1883.031 | 495.839 | 51.995 |
+| [Return 42](tests/run/return_42.c) | 0.380 | 4.845 | 6.079 | 0.481 |
+| [stdio.h and output](tests/run/stdio.c) | 1.412 | 6.122 | 7.154 | 0.923 |
+| 3,000 generated functions, one file | 102.885 | 5994.817 | 1301.087 | 105.701 |
+| Lua 5.4.8, 34 files | 170.249 | 765.826 | 456.284 | 72.082 |
+| SQLite 3.50.4, engine and shell | 107.737 | 1883.303 | 496.144 | 52.080 |
 
 On this machine kqcc beat gcc and clang on all five inputs. It beat
 tcc on Return 42 and the generated program, one short of the
 [three-input goal](#compilation-speed-and-c-compatibility).
-The gap on [stdio](tests/run/stdio.c) narrowed from
-[0.593 ms](CONTRIBUTING.md#step-28-benchmarks) to 0.468 ms. Matching
-tcc there would require cutting kqcc's build time by another 33.7%.
+The closest loss was [stdio](tests/run/stdio.c) at 1.412 ms versus
+0.923 ms. Matching tcc would require cutting that time by 34.6%.
 
 This run used logical CPU 4 on an AMD Ryzen 9 9950X3D running Linux
-7.3.8-1-cachyos, Python 3.14.10, the step 29 build of kqcc 0.1.0 compiled with
+7.3.8-1-cachyos, Python 3.14.10, the step 49 build of kqcc 0.1.0 compiled with
 `cargo build --release` (rustc 1.100.1), gcc 16.2.1, clang 23.1.7 and
 tcc 0.9.28rc (2026-01-17).
 gcc and clang used `-std=c11 -O0`. The three reference compilers used
 `-w` to suppress warnings on the generated expressions and other inputs.
 [Reproduce the measurements](CONTRIBUTING.md#compilation-benchmarks) or see
-the [ranges and comparison with step 28](CONTRIBUTING.md#faster-clean-builds).
+the [step 49 ranges and rebuilds](CONTRIBUTING.md#step-49-measurements).
 
 Use `tools/benchmark.py --extended` to measure startup, repeated system
 headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Next up is [building and linking without gcc target objects](#building-and-linking-without-gcc-target-objects),
-starting with step 49.
+All 49 steps are complete. See the [build results](CONTRIBUTING.md#git-redis-and-busybox)
+and [rebuild measurements](CONTRIBUTING.md#step-49-measurements).
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
 - [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
@@ -609,10 +610,10 @@ Use unmodified sources and keep every currently enabled applet. BusyBox
 uses `defconfig` with signed `char` and `tc` disabled because the installed
 Linux headers lack the CBQ definitions needed by both compilers.
 
-| Target | Step 36 | Goal | C files still built by gcc |
+| Target | Step 36 | Step 49 | C files still built by gcc |
 |---|---:|---:|---:|
-| Redis 7.2.7 `redis-server` | 92/93 | 93/93 | 1 |
-| BusyBox 1.37.0 `busybox` | 468/571 | 571/571 | 103 |
+| Redis 7.2.7 `redis-server` | 92/93 | 93/93 | 0 |
+| BusyBox 1.37.0 `busybox` | 468/571 | 571/571 | 0 |
 
 These counts cover target C files. Track Redis's bundled libraries
 separately. Host tools and assembly stay outside the counts. The system
@@ -676,7 +677,7 @@ runs. A file can expose another error once its first one is fixed.
       groups in the upstream link order and support the required system
       libraries. Repeat the applet and file comparisons. For both targets,
       run the final link with an empty `PATH` as for Git.
-- [ ] **49. Clean and incremental builds.** Measure clean builds, unchanged
+- [x] **49. Clean and incremental builds.** Measure clean builds, unchanged
       rebuilds and rebuilds after editing one source or a shared header
       for Git, Redis and BusyBox. Compare results with clean builds, report
       time and peak memory, and refresh the [five serial benchmarks](#compilation-benchmarks).

@@ -22,6 +22,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import rebuilds
 from real_programs import REPO, require_sources
 
 TARGET_COUNTS = {"git": 406, "redis-server": 93, "busybox": 571}
@@ -159,6 +160,7 @@ REDIS_ARCHIVES = {
 
 
 def redis_libraries(root, jobs, kqcc):
+    sources = []
     for path, count in REDIS_ARCHIVES.items():
         archive = root.parent / "deps" / path
         directory = archive.parent
@@ -174,10 +176,12 @@ def redis_libraries(root, jobs, kqcc):
         built = compile_objects(directory, jobs, kqcc, inputs)
         if built != set(members):
             raise SystemExit(f"missing kqcc members of {path}: {set(members) - built}")
+        sources.extend((directory, obj, flags) for obj, flags in inputs)
         archive.unlink()
         subprocess.run(["ar", "rcs", archive.name, *members], cwd=directory, check=True)
         if verify_archive(directory, Path(archive.name)) != members:
             raise SystemExit(f"changed member order in {path}")
+    return sources
 
 
 def verify_archive(root, archive):
@@ -480,7 +484,7 @@ def smoke(exe):
         return results
 
 
-def check(name, src, jobs, kqcc):
+def check(name, src, jobs, kqcc, measure=False):
     print(name, flush=True)
     if any(src.rglob("*.o")):
         raise SystemExit(f"use a fresh source tree without object files: {src}")
@@ -515,9 +519,11 @@ def check(name, src, jobs, kqcc):
             raise SystemExit(f"{name}: empty gcc output")
         inputs = list(commands(root))
 
-        if name == "redis-server":
-            redis_libraries(root, jobs, kqcc)
+        libraries = redis_libraries(root, jobs, kqcc) if name == "redis-server" else []
         built = compile_objects(root, jobs, kqcc, inputs)
+        if measure and len(built) == len(inputs):
+            sources = [(root, obj, flags) for obj, flags in inputs]
+            rebuilds.measure(name, root, kqcc, sources + libraries)
         if name == "busybox":
             # Kbuild scans *.c when deciding whether to regenerate autoconf.h.
             # Leaving our wrappers there would rebuild applet tables and
@@ -571,6 +577,8 @@ def main():
     parser.add_argument("redis", type=Path)
     parser.add_argument("busybox", type=Path)
     parser.add_argument("--kqcc", type=Path, default=REPO / "target/release/kqcc")
+    parser.add_argument("--measure", action="store_true",
+                        help="compare serial incremental builds with fresh objects")
     parser.add_argument("-j", type=int, default=8)
     args = parser.parse_args()
     if args.j < 1:
@@ -579,7 +587,7 @@ def main():
     require_sources(args.redis, "src/server.c")
     require_sources(args.busybox, "applets/applets.c")
     for name, src in [("git", args.git), ("redis-server", args.redis), ("busybox", args.busybox)]:
-        check(name, src, args.j, args.kqcc.resolve())
+        check(name, src, args.j, args.kqcc.resolve(), args.measure)
 
 
 if __name__ == "__main__":

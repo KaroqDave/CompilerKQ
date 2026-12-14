@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import benchmark
 import real_programs
+import rebuilds
 
 
 class BenchmarkTests(unittest.TestCase):
@@ -17,6 +18,25 @@ class BenchmarkTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+
+    def test_edits_restore_source_and_timestamp_on_error(self):
+        path = self.root / "shared.h"
+        path.write_bytes(b"#define VALUE 42\n")
+        stamp = path.stat().st_mtime_ns
+        with self.assertRaises(RuntimeError):
+            with rebuilds.edited(path, b"42", b"1"):
+                self.assertEqual(path.read_bytes(), b"#define VALUE 1\n")
+                raise RuntimeError("interrupted build")
+        self.assertEqual(path.read_bytes(), b"#define VALUE 42\n")
+        self.assertEqual(path.stat().st_mtime_ns, stamp)
+
+    def test_stale_rebuild(self):
+        obj = self.root / "git.o"
+        obj.write_bytes(b"clean")
+        results = [({obj: data}, 1, 2, 0) for data in (b"clean", b"clean", b"stale")]
+        with patch.object(rebuilds, "build", side_effect=results), redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(SystemExit, "unchanged.*differs from clean"):
+                rebuilds.measure("git", self.root, "kqcc", [])
 
     def test_rounds(self):
         source = benchmark.REPO / "tests/run/return_42.c"

@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Refresh the five serial compilation benchmarks. Add `--measure` to
+  `tools/large_programs.py` to time clean and incremental builds of Git,
+  Redis and BusyBox, report peak memory and compare every object with
+  a clean build after source and shared header edits.
+
 - Speed up clean builds by scanning identifiers faster, skipping empty
   lines in the preprocessor and passing ordinary system header tokens
   straight to the declaration filter.
