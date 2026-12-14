@@ -406,6 +406,7 @@ impl<'a> Preprocessor<'a> {
             "__STDC_HOSTED__ 1",
             "__STRICT_ANSI__ 1",
             "__linux__ 1",
+            "__linux 1",
             "__unix__ 1",
             "__x86_64__ 1",
             "__amd64__ 1",

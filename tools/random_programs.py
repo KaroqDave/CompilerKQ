@@ -423,11 +423,12 @@ def program(seed, function_count=None):
         source += generator.scalar_function()
         source += generator.record_function()
         seed_value = rng.randrange(1024)
+        pack, expansion = rng.choice([("...", "__VA_ARGS__"), ("args...", "args")])
         source += f"""
 {rng.choice(["#", "??="])}define VALUE {seed_value}
 #define JOIN(a, b) a ## b
 #define STRING(x) #x
-#define APPLY(x, ...) (((x) + (__VA_ARGS__)) % 1024)
+#define APPLY(x, {pack}) (((x) + ({expansion})) % 1024)
 #if defined(VALUE) && (VALUE & 1)
 # define STEP(x) APPLY(x, VALUE)
 #elif VALUE > 500
@@ -435,7 +436,7 @@ def program(seed, function_count=None):
 #else
 # define STEP(x) ((x) - VALUE)
 #endif
-int JOIN(ad, just)(int n) {{
+int JOIN(ad, just)({rng.choice(["", "register "])}int n) {{
     return STEP(n) + STRING({seed_value})[0];
 }}
 #undef VALUE

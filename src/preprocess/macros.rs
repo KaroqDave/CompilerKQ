@@ -81,21 +81,22 @@ impl Macros {
             {
                 return Err(Failure::at(t.loc, "expected a macro parameter after '#'"));
             }
-            if t.text.as_bytes() == b"__VA_ARGS__"
-                && !parameters.as_ref().is_some_and(|p| p.variadic)
-            {
-                return Err(Failure::at(
-                    t.loc,
-                    "'__VA_ARGS__' requires a variadic macro",
-                ));
+            let parameter = parameters
+                .as_ref()
+                .and_then(|p| p.indices.get(&t.text).copied());
+            if t.text.as_bytes() == b"__VA_ARGS__" && parameter.is_none() {
+                let message = if parameters.as_ref().is_some_and(|p| p.variadic) {
+                    "use the named variadic parameter instead of '__VA_ARGS__'"
+                } else {
+                    "'__VA_ARGS__' requires a variadic macro"
+                };
+                return Err(Failure::at(t.loc, message));
             }
             body.push(Part {
                 kind: t.kind,
                 text: t.text.clone(),
                 space: i != 0 && t.space,
-                parameter: parameters
-                    .as_ref()
-                    .and_then(|p| p.indices.get(&t.text).copied()),
+                parameter,
             });
         }
         let definition = Definition { parameters, body };
@@ -184,6 +185,15 @@ fn parse_parameters(tokens: &mut &[Token]) -> Result<Parameters, Failure> {
                         t.loc,
                         format!("duplicate macro parameter '{name}'"),
                     ));
+                }
+                // Linux headers use the GNU spelling `name...` in place
+                // of `...` and refer to the arguments by that name.
+                if tokens
+                    .first()
+                    .is_some_and(|t| t.kind == TokenKind::Ellipsis)
+                {
+                    params.variadic = true;
+                    *tokens = &tokens[1..];
                 }
             }
             other => {

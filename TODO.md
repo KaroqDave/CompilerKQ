@@ -63,18 +63,13 @@ and retain the built-in linker.
       [Measurements](CONTRIBUTING.md#code-generation-fast-paths).
 - [x] **22. C11 compatibility.** Address remaining language and ABI gaps.
       Test calls between kqcc and gcc in both directions.
-- [ ] **23. More real programs.** Try building and testing larger projects
-      such as Git, Redis and BusyBox. Record the remaining blockers.
+- [x] **23. More real programs.** Try building and testing Git, Redis and
+      BusyBox. [Results and remaining blockers](CONTRIBUTING.md#git-redis-and-busybox).
 
 Not planned: optimisation, other operating systems or processors, and C++.
 
 This is a copy of the [roadmap in the README](README.md#roadmap). Tick a step
 in both places when it is finished.
-
-## Next up — step 23
-
-Try building and testing larger projects such as Git, Redis and BusyBox.
-Record the remaining blockers.
 
 ## Review findings
 

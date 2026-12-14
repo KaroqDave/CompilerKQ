@@ -93,7 +93,8 @@ syscall
   restores shadowed declarations when a block ends.
 - **Functions** with scalar or record parameters, scalar, record or `void`
   results, recursion, prototypes, array parameters, function pointers and
-  variadic definitions using `<stdarg.h>`. `__func__` names the current
+  variadic definitions using `<stdarg.h>`. A parameter declaration can
+  start with `register`. `__func__` names the current
   function. `_Noreturn` declares that a function never returns to its caller.
   kqcc accepts this promise without checking the function body.
   `main` takes no arguments or `(int, char **)`.
@@ -136,9 +137,11 @@ syscall
   [Measurements](CONTRIBUTING.md#code-generation-fast-paths) compare emission
   time and total build time.
 - **Preprocessing:** quoted and angle-bracket includes, `#pragma once`,
-  `#define`, `#undef`, object-like, function-like and variadic macros,
+  `#define`, `#undef`, object-like, function-like and variadic macros
+  (including the GNU `args...` spelling used in Linux headers),
   `#` and `##`, conditional groups, `defined`, `#error`, `#warning`, `#line`, line
   continuations, C11 trigraphs, `__FILE__`, `__LINE__`, `__DATE__` and `__TIME__`.
+  Both `__linux` and `__linux__` expand to 1.
   Within one translation unit, kqcc skips rereading a header enclosed by a matching
   `#ifndef`, `#define` and `#endif` while the guard macro remains defined.
   When one invocation processes several C files, they share scanned header
@@ -159,6 +162,10 @@ syscall
 - **Real programs** tested against gcc include the Lua 5.4.8 interpreter and
   bytecode compiler and the SQLite 3.50.4 engine and shell.
   [Build and compare them locally](CONTRIBUTING.md#real-programs).
+  kqcc also compiled all 406 C files for the Git 2.49.0 executable after
+  a change to one header. With unmodified sources, Git, Redis and BusyBox
+  passed smoke tests using a mix of kqcc and gcc objects and the system
+  linker. [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
 - [Compilation benchmarks](#compilation-benchmarks) compare kqcc with
   gcc, clang and tcc on small files, generated C, Lua and SQLite.
   [Compiler profiles](CONTRIBUTING.md#step-17-profiles) show how much
@@ -429,8 +436,8 @@ and retain the built-in linker.
       [Measurements](CONTRIBUTING.md#code-generation-fast-paths).
 - [x] **22. C11 compatibility.** Address remaining language and ABI gaps.
       Test calls between kqcc and gcc in both directions.
-- [ ] **23. More real programs.** Try building and testing larger projects
-      such as Git, Redis and BusyBox. Record the remaining blockers.
+- [x] **23. More real programs.** Try building and testing Git, Redis and
+      BusyBox. [Results and remaining blockers](CONTRIBUTING.md#git-redis-and-busybox).
 
 ### Not planned
 

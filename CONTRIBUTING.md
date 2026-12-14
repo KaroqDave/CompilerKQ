@@ -126,6 +126,71 @@ defaults. The shell uses `-D_DEFAULT_SOURCE` for POSIX declarations and
 Without the latter flag, glibc can redirect `readdir` to `readdir64` and
 change the result type to a pointer to a different struct tag.
 
+#### Git, Redis and BusyBox
+
+Step 23 tested the main executables from three larger projects. Use
+freshly unpacked [Git 2.49.0](https://www.kernel.org/pub/software/scm/git/git-2.49.0.tar.xz),
+[Redis 7.2.7](https://download.redis.io/releases/redis-7.2.7.tar.gz) and
+[BusyBox 1.37.0](https://busybox.net/downloads/busybox-1.37.0.tar.bz2).
+The builds need the usual GNU build tools, Perl, Python 3, Linux headers
+and zlib development files. The script runs the upstream makefiles in
+temporary copies and leaves the supplied trees untouched.
+
+```sh
+cargo build --release
+tools/large_programs.py -j16 git-2.49.0 redis-7.2.7 busybox-1.37.0
+```
+
+On x86-64 Linux with gcc 16.2.1, glibc 2.44 and Linux 7.1 headers,
+all four runs matched the gcc reference. Counts cover C files for the
+named target, excluding host tools, assembly and Redis's bundled libraries.
+
+| Target | Compiled by kqcc | Kept from gcc | Smoke tests |
+|---|---:|---:|---|
+| Git | 391/406 | 15 | Initialise a repository, stage a file, write and read a tree, diff and status |
+| Git with one header change | 406/406 | 0 | Same checks against the original gcc build |
+| Redis server | 24/93 | 69 | Upstream SHA-1, CRC64, byte order and zipmap tests |
+| BusyBox | 4/571 | 567 | `ash` arithmetic, `test` and `sort` |
+
+[`large_programs.py`](tools/large_programs.py) builds with gcc first,
+recording the arguments for each object. It runs `kqcc -c` with the
+project's include paths and macro definitions, then replaces each object
+that compiled successfully. The upstream build tools recreate archives
+and link with `gcc -no-pie`. Git needs zlib and the builds use archives,
+both outside the built-in linker's scope.
+
+The script reports the first error per rejected source, grouping identical
+diagnostics. A normal rejection leaves the gcc object in place. A crash,
+timeout, missing required kqcc object, unexpected recompilation by gcc,
+failed command or difference in output fails the check. The smoke tests
+exercise only a subset of each project.
+
+- **Git** builds the `git` target without curl, expat, OpenSSL, gettext
+  or `alloca`. Linux's `__struct_group` macro uses a named variadic
+  parameter and `kwset.c` uses `register` parameters. Step 23 added both
+  forms. With `_FILE_OFFSET_BITS=64`, glibc redirects `readdir` in 14
+  files and `getrlimit` in `packfile.c` to functions using different
+  struct tags. The second run replaces `#define _FILE_OFFSET_BITS 64`
+  with `#undef HAVE_SYSINFO` in the temporary `git-compat-util.h`.
+  This uses native 64-bit offsets and Git's fallback for estimating RAM.
+  The Linux `struct sysinfo` ends with a zero-length array on this
+  target, so kqcc cannot import it for `builtin/gc.c`.
+- **Redis** uses libc allocation, disables systemd and enables
+  `REDIS_TEST`. The tests run inside `redis-server` without starting a
+  network service. Defining `__linux` makes `setproctitle.c` emit its
+  Linux implementation. In 59 files, `atomicvar.h` finds no supported
+  atomic operations. Seven more stop at `long double` in `util.h`.
+  The other three need the `EPOLLIN` enum from `<sys/epoll.h>`,
+  `__builtin_clzl` and a GNU statement expression in `CPU_SET`.
+- **BusyBox** uses `defconfig` with signed `char` and the `tc` applet
+  disabled. Even gcc failed to build `tc` because these Linux headers
+  lack its CBQ definitions. A temporary C file includes the generated
+  `autoconf.h` before each source to reproduce gcc's `-include`.
+  In 512 files BusyBox and glibc define `__attribute__` with different
+  parameter names. The other 55 stop at the `1 << 31` enumerator in
+  `include/libbb.h`. The four kqcc objects only provide global pointers
+  for the applets and library. gcc still compiles the applet logic.
+
 ### Compilation benchmarks
 
 Install gcc, clang and tcc, then run the benchmark on an otherwise idle

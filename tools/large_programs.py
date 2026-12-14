@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Try the Git, Redis and BusyBox builds and compare runs with gcc.
+
+    tools/large_programs.py git-2.49.0 redis-7.2.7 busybox-1.37.0
+
+Use fresh unpacked releases. See CONTRIBUTING.md for build options and
+known failures. All builds, including configuration, run in temporary copies.
+"""
+
+import argparse
+import os
+import shutil
+import subprocess
+import tempfile
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from real_programs import REPO, require_sources
+
+# A run with gcc providing the objects under test would tell us nothing.
+REQUIRED = {
+    "git": {"git.o", "builtin/add.o", "builtin/diff.o"},
+    "redis-server": {"sha1.o", "crc64.o", "endianconv.o", "zipmap.o"},
+    "busybox": {"coreutils/test_ptr_hack.o", "libbb/ptr_to_globals.o",
+                "libbb/lineedit_ptr_hack.o", "shell/ash_ptr_hack.o"},
+}
+
+# Record argv beside each object so parallel jobs never share a log. The
+# projects use gcc for probes, host tools, dependency generation and linking
+# too. Only replay single-source C compilations with an explicit output.
+RECORD = r"""#!/bin/sh
+case " $* " in
+    *" -c "*)
+        prev=
+        for arg do
+            if [ "$prev" = -o ]; then
+                case "$arg" in
+                    *.o) printf '%s\0' "$@" > "$arg.argv" || exit 1 ;;
+                esac
+            fi
+            prev=$arg
+        done ;;
+esac
+exec gcc "$@"
+"""
+
+
+def make(root, *args):
+    result = subprocess.run(["make", *args], cwd=root, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
+    if result.returncode:
+        raise SystemExit(result.stdout.decode(errors="replace")[-4000:])
+
+
+def commands(root):
+    for record in sorted(root.rglob("*.o.argv")):
+        obj = record.with_suffix("").relative_to(root)
+        if not (root / obj).is_file():
+            # The Redis Makefile deletes the object from its atomics probe.
+            continue
+        args = record.read_bytes().decode().rstrip("\0").split("\0")
+        record.unlink()
+        if str(obj.with_suffix(".S")) in args:
+            continue
+        source = str(obj.with_suffix(".c"))
+        if source not in args:
+            raise SystemExit(f"unexpected compile command in {record}: {args}")
+        flags = [a for a in args if a.startswith(("-D", "-U", "-I"))]
+        if "-include" in args:
+            # BusyBox forces the generated configuration before every source.
+            header = args[args.index("-include") + 1]
+            wrapper = obj.with_suffix(".kq.c")
+            config = os.path.relpath(header, wrapper.parent)
+            (root / wrapper).write_text(f'#include "{config}"\n#include "{Path(source).name}"\n')
+            source = str(wrapper)
+        yield obj, [*flags, source]
+
+
+def compile_objects(root, jobs, kqcc, inputs):
+    def compile_one(item):
+        obj, args = item
+        output = obj.with_suffix(".kq.o")
+        result = subprocess.run([kqcc, "-c", *args, "-o", output], cwd=root,
+                                capture_output=True, text=True, timeout=60)
+        if result.returncode == 1 and ": error: " in result.stderr:
+            error = next(line for line in result.stderr.splitlines() if ": error: " in line)
+            return obj, error
+        result.check_returncode()
+        if not (root / output).stat().st_size:
+            raise SystemExit(f"empty object: {obj}")
+        (root / output).replace(root / obj)
+        return obj, None
+
+    with ThreadPoolExecutor(jobs) as pool:
+        results = dict(pool.map(compile_one, inputs))
+    errors = Counter(error for error in results.values() if error)
+    built = {obj for obj, error in results.items() if not error}
+    print(f"  kqcc compiled {len(built)}/{len(results)} target files")
+    for error, count in errors.most_common():
+        print(f"  {count:3}  {error}")
+    return built
+
+
+def smoke(exe):
+    with tempfile.TemporaryDirectory() as work:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(HOME=work, XDG_CONFIG_HOME=work, LC_ALL="C", GIT_CONFIG_NOSYSTEM="1")
+
+        def run(*args):
+            return subprocess.check_output([exe, *args], cwd=work, env=env, timeout=30)
+
+        if exe.name == "git":
+            run("init", "-q", "--template=", "-b", "main")
+            path = Path(work) / "data"
+            path.write_bytes(b"one\ntwo\n")
+            run("add", "data")
+            tree = run("write-tree").decode().strip()
+            path.write_bytes(b"one\nthree\n")
+            return [run("show", tree + ":data"), run("diff", "--", "data"),
+                    run("status", "--short")]
+        if exe.name == "redis-server":
+            return [run("test", name) for name in ("sha1test", "crc64", "endianconv", "zipmap")]
+        (Path(work) / "input").write_bytes(b"c\na\nb\n")
+        run("test", "1", "-eq", "1")
+        return [run("ash", "-c", 'x=40; test "$x" -gt 0 && echo $((x+2))'),
+                run("sort", "input")]
+
+
+def check(name, src, jobs, kqcc):
+    print(name, flush=True)
+    if any(src.rglob("*.o")):
+        raise SystemExit(f"use a fresh source tree without object files: {src}")
+    with tempfile.TemporaryDirectory(prefix="kqcc-large-") as work:
+        root = Path(work) / name
+        shutil.copytree(src, root, ignore=shutil.ignore_patterns(".git"))
+        recorder = Path(work) / "record-cc"
+        recorder.write_text(RECORD)
+        recorder.chmod(0o755)
+        args = [f"-j{jobs}", f"CC={recorder}"]
+        if name == "git":
+            args += ["CFLAGS=-O0 -std=gnu11", "LDFLAGS=-no-pie", "NO_GETTEXT=1",
+                     "NO_CURL=1", "NO_EXPAT=1", "NO_OPENSSL=1", "HAVE_ALLOCA_H=", "git"]
+        elif name == "redis-server":
+            root /= "src"
+            args += ["MALLOC=libc", "USE_SYSTEMD=no", "OPTIMIZATION=-O0",
+                     "CFLAGS=-std=gnu11", "REDIS_CFLAGS=-DREDIS_TEST",
+                     "LDFLAGS=-no-pie", "redis-server"]
+        else:
+            make(root, "defconfig")
+            # Recent Linux headers no longer supply the CBQ definitions used by tc.
+            config = root / ".config"
+            config.write_text(config.read_text().replace("CONFIG_TC=y\n", "# CONFIG_TC is not set\n"))
+            make(root, "oldconfig")
+            args += ["CONFIG_EXTRA_CFLAGS=-std=gnu11 -fsigned-char",
+                     "CONFIG_EXTRA_LDFLAGS=-no-pie", "busybox"]
+
+        make(root, *args)
+        exe = root / name
+        expected = smoke(exe)
+        if not all(expected):
+            raise SystemExit(f"{name}: empty gcc output")
+        inputs = list(commands(root))
+
+        def compare(require_all=False):
+            built = compile_objects(root, jobs, kqcc, inputs)
+            missing = REQUIRED[name].difference(map(str, built))
+            if missing:
+                raise SystemExit(f"missing kqcc objects: {', '.join(sorted(missing))}")
+            if require_all and len(built) != len(inputs):
+                raise SystemExit("incomplete Git rebuild")
+            exe.unlink()
+            make(root, *args)
+            for obj in built:
+                if (root / obj).with_suffix(".o.argv").exists():
+                    raise SystemExit(f"gcc recompiled {obj} during linking")
+            actual = smoke(exe)
+            if actual != expected:
+                raise SystemExit(f"{name}: expected {expected!r}, got {actual!r}")
+            print(f"  smoke tests matched gcc ({len(inputs) - len(built)} C files used gcc)")
+
+        compare()
+        if name == "git":
+            print("  Git with native file offsets and without sysinfo")
+            header = root / "git-compat-util.h"
+            header.write_text(header.read_text().replace("#define _FILE_OFFSET_BITS 64",
+                                                         "#undef HAVE_SYSINFO"))
+            compare(require_all=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("git", type=Path)
+    parser.add_argument("redis", type=Path)
+    parser.add_argument("busybox", type=Path)
+    parser.add_argument("--kqcc", type=Path, default=REPO / "target/release/kqcc")
+    parser.add_argument("-j", type=int, default=8)
+    args = parser.parse_args()
+    if args.j < 1:
+        parser.error("-j must be positive")
+    require_sources(args.git, "git.c", "git-compat-util.h")
+    require_sources(args.redis, "src/server.c")
+    require_sources(args.busybox, "applets/applets.c")
+    for name, src in [("git", args.git), ("redis-server", args.redis), ("busybox", args.busybox)]:
+        check(name, src, args.j, args.kqcc.resolve())
+
+
+if __name__ == "__main__":
+    main()

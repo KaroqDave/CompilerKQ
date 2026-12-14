@@ -543,12 +543,16 @@ impl<'a> Parser<'a, '_> {
         if self.tok.kind != TokenKind::RParen {
             loop {
                 let pos = self.tok.start;
+                let register = self.eat(TokenKind::KwRegister)?;
                 if !self.starts_type() {
                     return Err(self.unexpected("a parameter type"));
                 }
                 let base = self.specifier(ast)?;
                 let (param, ty) = self.declarator(ast, base)?;
                 if ty == Ty::VOID {
+                    if register {
+                        return Err(Error::at(pos, "'void' parameter cannot be 'register'"));
+                    }
                     if self.declarators.params.len() == param_start
                         && param.is_none()
                         && self.tok.kind == TokenKind::RParen
@@ -620,7 +624,8 @@ impl<'a> Parser<'a, '_> {
             // In an abstract declarator `(int)` is a parameter list but
             // `(*)` groups a pointer. A typedef name counts as a type here.
             if matches!(context, Declarator::TypeName | Declarator::Parameter)
-                && (self.tok.kind == TokenKind::RParen || self.starts_type())
+                && (matches!(self.tok.kind, TokenKind::RParen | TokenKind::KwRegister)
+                    || self.starts_type())
             {
                 self.parameter_list(ast, base, context, start)?;
                 None
