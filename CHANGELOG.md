@@ -100,6 +100,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Pass and return fixed-size structs and unions by value, including mixed
+  integer and floating-point records and variadic arguments. Read records
+  with `va_arg` and call functions such as `div` and `ldiv` from `<stdlib.h>`.
+- Accept `_Noreturn` on function declarations and definitions.
+
 - Reuse machine code between builds with `--incremental <dir>`. For
   functions parsed again, kqcc checks the resolved tree and rebinds
   calls and addresses. `--stats` reports the number of functions reused.

@@ -4,8 +4,9 @@
 use super::{
     ARG_REGS, Asm, Ast, Codegen, Cond, Expr, ExprId, Function, Mem, Reg, Slot, Width, is_simple,
 };
-use crate::ast::{Argument, Registers, XMM_ARGS};
+use crate::ast::{Abi, Argument, Registers, ResultValue, XMM_ARGS};
 
+const RESULT_REGS: [Reg; 2] = [Reg::Rax, Reg::Rdx];
 const FP_BASE: i32 = ARG_REGS.len() as i32 * 8;
 const SAVE_END: i32 = FP_BASE + XMM_ARGS as i32 * 16;
 
@@ -14,14 +15,15 @@ enum ArgReg {
     Gp(u8),
     Callee,
     Xmm(u8),
+    Record(Registers, Abi),
 }
 
 impl ArgReg {
-    fn at(width: Width, index: u8) -> Self {
-        if width.floating() {
-            Self::Xmm(index)
-        } else {
-            Self::Gp(index)
+    fn at(abi: Abi, start: Registers) -> Self {
+        match abi.width {
+            Width::Block(_) => Self::Record(start, abi),
+            width if width.floating() => Self::Xmm(start.fp),
+            _ => Self::Gp(start.gp),
         }
     }
 
@@ -30,6 +32,7 @@ impl ArgReg {
             Self::Gp(i) => ARG_REGS[i as usize],
             Self::Callee => Reg::R11,
             Self::Xmm(_) => Reg::Rax,
+            Self::Record(..) => unreachable!("record spans multiple registers"),
         }
     }
 }
@@ -53,15 +56,7 @@ impl Codegen {
         }
         let mut named = Registers::default();
         for &(slot, width) in &func.params {
-            let index = named
-                .allocate(width)
-                .expect("only register parameters need spilling");
-            if width.floating() {
-                self.asm.store_xmm(slot, index, width);
-            } else {
-                self.asm
-                    .store(Mem::Slot(slot), width, ARG_REGS[index as usize]);
-            }
+            self.asm.spill(slot, width, &mut named, &ARG_REGS);
         }
 
         self.va_start = func.va_save.map(|save| {
@@ -70,7 +65,7 @@ impl Codegen {
                     .store(Mem::Slot(save + i as i32 * 8), Width::ULong, reg);
             }
             // al is an upper bound on the number of vector arguments. Only
-            // the low double of each 16-byte slot can hold a scalar vararg.
+            // the low eightbyte of each 16-byte slot can hold our types.
             if named.fp < XMM_ARGS {
                 self.asm.cmp_al(named.fp);
                 let skip = self.asm.jcc(Cond::BelowOrEqual);
@@ -94,13 +89,13 @@ impl Codegen {
         ast: &Ast,
         func: ExprId,
         args: &[Argument],
-        width: Width,
+        result: ResultValue,
         variadic: bool,
     ) {
         let stack_args = args.iter().rev().filter(|a| a.register.is_none());
         let stack = stack_args
             .clone()
-            .map(|a| a.width.words() as usize)
+            .map(|a| a.abi.width.words() as usize)
             .sum::<usize>();
         // The first stack argument must be at the lowest address, with rsp
         // aligned to 16 even inside another expression's temporary pushes.
@@ -111,8 +106,8 @@ impl Codegen {
         }
         for arg in stack_args {
             self.expr(ast, arg.id);
-            if let Width::Block(size) = arg.width {
-                self.push_record(size);
+            if matches!(arg.abi.width, Width::Block(_)) {
+                self.push_record(arg.abi.width);
             } else {
                 self.push_rax();
             }
@@ -120,23 +115,20 @@ impl Codegen {
 
         // Evaluate each record just once and save the value, not its address.
         // No register is filled until all nested calls and copies are done.
-        let indirect = (!matches!(ast.expr(func), Expr::Function(_))).then_some((
-            func,
-            ArgReg::Callee,
-            Width::Pointer,
-        ));
+        let indirect =
+            (!matches!(ast.expr(func), Expr::Function(_))).then_some((func, ArgReg::Callee));
         let registers = args
             .iter()
-            .filter_map(|a| Some((a.id, ArgReg::at(a.width, a.register?), a.width)));
+            .filter_map(|a| Some((a.id, ArgReg::at(a.abi, a.register?))));
         let mut last = None;
-        for (arg, reg, width) in indirect.into_iter().chain(registers.clone().rev()) {
-            if matches!(width, Width::Block(_)) || !is_simple(ast, arg) {
+        for (arg, reg) in indirect.into_iter().chain(registers.clone().rev()) {
+            if matches!(reg, ArgReg::Record(..)) || !is_simple(ast, arg) {
                 if last.take().is_some() {
                     self.push_rax();
                 }
                 self.expr(ast, arg);
-                if let Width::Block(size) = width {
-                    self.push_record(size);
+                if let ArgReg::Record(_, abi) = reg {
+                    self.push_record(abi.width);
                 } else {
                     last = Some(reg);
                 }
@@ -149,18 +141,13 @@ impl Codegen {
             }
         }
         let mut fp = 0;
-        for (arg, reg, width) in registers.chain(indirect) {
-            if width.floating() {
-                fp += 1;
-            }
-            if let Width::Block(_) = width {
-                let ArgReg::Gp(first) = reg else {
-                    unreachable!()
-                };
-                for i in 0..width.words() as usize {
-                    self.pop(ARG_REGS[first as usize + i]);
-                }
+        for (arg, reg) in registers.chain(indirect) {
+            if let ArgReg::Record(start, abi) = reg {
+                fp += self.pop_record(abi, start, &ARG_REGS, Reg::Rax);
                 continue;
+            }
+            if matches!(reg, ArgReg::Xmm(_)) {
+                fp += 1;
             }
             if Some(reg) == last {
                 continue;
@@ -175,12 +162,14 @@ impl Codegen {
                 self.asm.mov_to_xmm(xmm, dst, true);
             }
         }
-
+        if result.abi.memory() {
+            self.asm.address(Reg::Rdi, Mem::Slot(result.slot));
+        }
         if variadic {
             if fp == 0 {
                 self.asm.xor(Reg::Rax, Reg::Rax);
             } else {
-                self.asm.mov_imm(Reg::Rax, fp);
+                self.asm.mov_imm(Reg::Rax, i32::from(fp));
             }
         }
         if let Expr::Function(id) = ast.expr(func) {
@@ -200,7 +189,17 @@ impl Codegen {
             }
             self.pushed -= drop;
         }
-        if width.floating() {
+        let width = result.abi.width;
+        if matches!(width, Width::Block(_)) {
+            if !result.abi.memory() {
+                let mut regs = Registers::default();
+                for (i, part) in result.abi.parts().enumerate() {
+                    let slot = result.slot + i as Slot * 8;
+                    self.asm.spill(slot, part, &mut regs, &RESULT_REGS);
+                }
+            }
+            self.asm.address(Reg::Rax, Mem::Slot(result.slot));
+        } else if width.floating() {
             self.asm.mov_from_xmm(Reg::Rax, 0, width.wide());
         } else if width != Width::Void {
             // The ABI leaves bits above the return type unspecified.
@@ -208,7 +207,45 @@ impl Codegen {
         }
     }
 
-    fn push_record(&mut self, size: u32) {
+    pub(super) fn return_value(&mut self) {
+        let ResultValue { abi, slot } = self.result;
+        if let Width::Block(size) = abi.width {
+            if abi.memory() {
+                self.asm.mov64(Reg::Rsi, Reg::Rax);
+                self.asm.load(Reg::Rdi, Mem::Slot(slot), Width::Pointer);
+                // The caller also receives its original buffer address in rax.
+                self.asm.mov64(Reg::Rax, Reg::Rdi);
+                self.asm.mov_imm(Reg::Rcx, size as i32);
+                self.asm.rep_movsb();
+            } else {
+                self.push_record(abi.width);
+                self.pop_record(abi, Registers::default(), &RESULT_REGS, Reg::Rcx);
+            }
+        } else if abi.width.floating() {
+            self.asm.mov_to_xmm(0, Reg::Rax, abi.width.wide());
+        }
+    }
+
+    // The scratch register must be outside the destination bank. An
+    // earlier part of the same record may already occupy rax or rcx.
+    fn pop_record(&mut self, abi: Abi, mut regs: Registers, gp: &[Reg], scratch: Reg) -> u8 {
+        let first = regs.fp;
+        for part in abi.parts() {
+            let index = regs.next(part);
+            if part.floating() {
+                self.pop(scratch);
+                self.asm.mov_to_xmm(index, scratch, true);
+            } else {
+                self.pop(gp[index as usize]);
+            }
+        }
+        regs.fp - first
+    }
+
+    fn push_record(&mut self, width: Width) {
+        let Width::Block(size) = width else {
+            unreachable!()
+        };
         // Copy only the bytes in the object, even when the last word
         // straddles the end of a readable page.
         let bytes = size.next_multiple_of(8);
@@ -230,8 +267,13 @@ impl Codegen {
                 self.asm.va_init_pointer(OVERFLOW, va.overflow);
                 self.asm.va_init_pointer(SAVE_AREA, va.save);
             }
-            Expr::VaArg(list, width) => {
+            Expr::VaArg(list, result) => {
                 self.expr(ast, list);
+                let width = result.abi.width;
+                if let Width::Block(size) = width {
+                    self.va_record(result, size);
+                    return;
+                }
                 let (offset, end, stride) = if width.floating() {
                     (FP_OFFSET, SAVE_END, 16)
                 } else {
@@ -264,6 +306,52 @@ impl Codegen {
             _ => unreachable!("not a stdarg operation"),
         }
     }
+
+    fn va_record(&mut self, result: ResultValue, size: u32) {
+        let ResultValue { abi, slot } = result;
+        let done = self.new_label();
+        if !abi.memory() {
+            // Test both banks before advancing either. A failed allocation
+            // leaves the registers available to subsequent va_arg calls.
+            let overflow = self.new_label();
+            let used = abi.registers();
+            for (field, end, count, stride) in [
+                (GP_OFFSET, FP_BASE, used.gp, 8),
+                (FP_OFFSET, SAVE_END, used.fp, 16),
+            ] {
+                if count != 0 {
+                    self.asm.va_load_offset(field);
+                    self.asm.cmp_ecx(end - (i32::from(count) - 1) * stride);
+                    self.jump_if(Cond::AboveOrEqual, overflow);
+                }
+            }
+            for (i, part) in abi.parts().enumerate() {
+                let (offset, stride) = if part.floating() {
+                    (FP_OFFSET, 16)
+                } else {
+                    (GP_OFFSET, 8)
+                };
+                self.asm.va_load_offset(offset);
+                self.asm.va_load_pointer(SAVE_AREA);
+                self.asm.add64(Reg::Rdx, Reg::Rcx);
+                self.asm.va_advance(offset, stride);
+                self.asm
+                    .load(Reg::Rcx, Mem::Indirect(Reg::Rdx), Width::ULong);
+                self.asm
+                    .store(Mem::Slot(slot + i as Slot * 8), Width::ULong, Reg::Rcx);
+            }
+            self.jump(done);
+            self.place(overflow);
+        }
+        self.asm.va_load_pointer(OVERFLOW);
+        self.asm.va_advance(OVERFLOW, size.next_multiple_of(8));
+        self.asm.mov64(Reg::Rsi, Reg::Rdx);
+        self.asm.address(Reg::Rdi, Mem::Slot(slot));
+        self.asm.mov_imm(Reg::Rcx, size as i32);
+        self.asm.rep_movsb();
+        self.place(done);
+        self.asm.address(Reg::Rax, Mem::Slot(slot));
+    }
 }
 
 // Offsets in the SysV va_list: two 32-bit cursors followed by two pointers.
@@ -273,6 +361,15 @@ const OVERFLOW: u8 = 8;
 const SAVE_AREA: u8 = 16;
 
 impl Asm {
+    fn spill(&mut self, slot: Slot, part: Width, regs: &mut Registers, gp: &[Reg]) {
+        let index = regs.next(part);
+        if part.floating() {
+            self.store_xmm(slot, index, part);
+        } else {
+            self.store(Mem::Slot(slot), part, gp[index as usize]);
+        }
+    }
+
     /// movss or movsd [rbp + slot], xmmN
     fn store_xmm(&mut self, slot: Slot, xmm: u8, width: Width) {
         let prefix = if width == Width::Double { 0xF2 } else { 0xF3 };
@@ -316,10 +413,15 @@ impl Asm {
     }
 
     /// add dword/qword [rax + field], stride
-    fn va_advance(&mut self, field: u8, stride: u8) {
+    fn va_advance(&mut self, field: u8, stride: u32) {
         if field == OVERFLOW {
             self.code.push(0x48);
         }
-        self.code.extend([0x83, 0x40, field, stride]);
+        if stride <= 127 {
+            self.code.extend([0x83, 0x40, field, stride as u8]);
+        } else {
+            self.code.extend([0x81, 0x40, field]);
+            self.code.extend(stride.to_le_bytes());
+        }
     }
 }

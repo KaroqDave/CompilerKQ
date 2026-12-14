@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Index;
 
-use crate::ast::{BitField, Width};
+use crate::ast::{Abi, BitField, Width};
 use crate::diag::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -130,7 +130,7 @@ impl Field<'_> {
 struct Record<'a> {
     union: bool,
     flexible: bool,
-    has_float: bool,
+    integer_bytes: u16,
     fields: Vec<Field<'a>>,
 }
 
@@ -200,7 +200,7 @@ impl<'a> Types<'a> {
         // SysV va_list is an array of one record; parameter adjustment
         // must pass the original cursor, not a copy of the record.
         let cursor = types.new_struct(false);
-        types.define_struct(cursor, Vec::new(), 24, 8);
+        types.define_struct(cursor, Vec::new(), 24, 8, 0);
         let list = types.intern(Kind::Array(cursor, 1), 24, 8);
         debug_assert_eq!(list, Ty::VA_LIST);
         types
@@ -237,7 +237,7 @@ impl<'a> Types<'a> {
             let record = &mut self.records[index];
             record.fields.clear();
             record.flexible = false;
-            record.has_float = false;
+            record.integer_bytes = 0;
         }
     }
 
@@ -351,26 +351,27 @@ impl<'a> Types<'a> {
         self.records.push(Record {
             union,
             flexible: false,
-            has_float: false,
+            integer_bytes: 0,
             fields: Vec::new(),
         });
         id
     }
 
-    pub fn define_struct(&mut self, ty: Ty, fields: Vec<Field<'a>>, size: u32, align: u32) {
+    pub fn define_struct(
+        &mut self,
+        ty: Ty,
+        fields: Vec<Field<'a>>,
+        size: u32,
+        align: u32,
+        integer_bytes: u16,
+    ) {
         let Kind::Struct(index) = self[ty].kind else {
             unreachable!()
         };
         self.records[index].flexible = fields
             .iter()
             .any(|f| matches!(self[f.ty].kind, Kind::Array(_, 0)) || self.flexible(f.ty));
-        self.records[index].has_float = fields.iter().any(|f| {
-            let mut ty = f.ty;
-            while let Kind::Array(element, _) = self[ty].kind {
-                ty = element;
-            }
-            ty.floating() || matches!(self[ty].kind, Kind::Struct(i) if self.records[i].has_float)
-        });
+        self.records[index].integer_bytes = integer_bytes;
         self.records[index].fields = fields;
         self.layouts[ty.0].size = size;
         self.layouts[ty.0].align = align;
@@ -380,16 +381,47 @@ impl<'a> Types<'a> {
         matches!(self[ty].kind, Kind::Struct(i) if self.records[i].flexible)
     }
 
-    pub fn check_parameter(&self, ty: Ty, pos: u32) -> Result<(), Error> {
-        if let Kind::Struct(i) = self[ty].kind {
-            let size = self[ty].complete_size(pos)?;
-            // Larger records always use MEMORY. Small floating records can
-            // need SSE or mixed register classes, which we don't lower yet.
-            if self.flexible(ty) || (size <= 16 && self.records[i].has_float) {
-                return Err(Error::at(pos, "unsupported record parameter layout"));
-            }
+    // Keep byte positions until the outermost record is laid out. A
+    // nested record can start halfway through its parent's eightbyte.
+    pub fn integer_bytes(&self, mut ty: Ty) -> u16 {
+        let size = self[ty].size;
+        if size == 0 || size > 16 {
+            return 0;
         }
-        Ok(())
+        // Flatten arrays, including any number of length-one dimensions.
+        while let Kind::Array(element, _) = self[ty].kind {
+            ty = element;
+        }
+        match self[ty].kind {
+            Kind::Struct(i) => {
+                let mask = self.records[i].integer_bytes;
+                let stride = self[ty].size as usize;
+                (0..size)
+                    .step_by(stride)
+                    .fold(0, |bits, i| bits | mask << i)
+            }
+            _ if ty.floating() => 0,
+            _ => ((1u32 << size) - 1) as u16,
+        }
+    }
+
+    pub fn abi(&self, ty: Ty, pos: u32) -> Result<Abi, Error> {
+        let mut sse = [false; 2];
+        if let Kind::Struct(i) = self[ty].kind {
+            self[ty].complete_size(pos)?;
+            if self.flexible(ty) {
+                return Err(Error::at(
+                    pos,
+                    "cannot pass a record with a flexible array member by value",
+                ));
+            }
+            // INTEGER wins over SSE, including overlapping union members.
+            sse = self.records[i].integer_bytes.to_le_bytes().map(|b| b == 0);
+        }
+        Ok(Abi {
+            width: self[ty].width(),
+            sse,
+        })
     }
 
     pub fn is_union(&self, ty: Ty) -> bool {

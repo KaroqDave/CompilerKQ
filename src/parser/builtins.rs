@@ -142,11 +142,14 @@ impl Parser<'_, '_> {
                 ty = self.type_name(ast)?;
                 if !(ty.integer() && ty.promote() == ty
                     || ty == Ty::DOUBLE
-                    || matches!(self.types[ty].kind, Kind::Pointer(_)))
+                    || matches!(self.types[ty].kind, Kind::Pointer(_) | Kind::Struct(_)))
                 {
-                    return Err(Error::at(pos, "va_arg requires a promoted scalar type"));
+                    return Err(Error::at(
+                        pos,
+                        "va_arg requires a promoted scalar type or a fixed-size record",
+                    ));
                 }
-                Expr::VaArg(list.id, self.types[ty].width())
+                Expr::VaArg(list.id, self.result_value(ty, pos)?)
             }
             _ => Expr::VaEnd(list.id),
         };

@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
     Argument, Ast, BinaryOp, BitField, Data, DataRef, Expr, ExprId, FuncId, Function, Registers,
-    Slot, Stmt, StmtId, StmtList, UnaryOp, Width,
+    ResultValue, Slot, Stmt, StmtId, StmtList, UnaryOp, Width,
 };
 use crate::diag::Error;
 use crate::lexer::{Lexer, Token, TokenKind, decode_literal};
@@ -286,6 +286,18 @@ impl<'a, 'input> Parser<'a, 'input> {
         let layout = self.types[ty];
         let size = layout.complete_size(pos)?;
         self.reserve(size, layout.object_align(), pos)
+    }
+
+    fn result_value(&mut self, ty: Ty, pos: u32) -> Result<ResultValue, Error> {
+        let abi = self.types.abi(ty, pos)?;
+        let slot = if let Width::Block(size) = abi.width {
+            // Reserve whole words so that the last register can be stored
+            // without overwriting an adjacent local.
+            self.reserve(size.next_multiple_of(8), 8, pos)?
+        } else {
+            0
+        };
+        Ok(ResultValue { abi, slot })
     }
 
     fn reserve(&mut self, size: u32, align: u32, pos: u32) -> Result<Slot, Error> {

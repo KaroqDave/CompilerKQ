@@ -61,7 +61,7 @@ and retain the built-in linker.
 - [x] **21. Code generation fast paths.** Reduce the time it takes to
       emit machine code for common expressions.
       [Measurements](CONTRIBUTING.md#code-generation-fast-paths).
-- [ ] **22. C11 compatibility.** Address remaining language and ABI gaps.
+- [x] **22. C11 compatibility.** Address remaining language and ABI gaps.
       Test calls between kqcc and gcc in both directions.
 - [ ] **23. More real programs.** Try building and testing larger projects
       such as Git, Redis and BusyBox. Record the remaining blockers.
@@ -71,10 +71,10 @@ Not planned: optimisation, other operating systems or processors, and C++.
 This is a copy of the [roadmap in the README](README.md#roadmap). Tick a step
 in both places when it is finished.
 
-## Next up — step 22
+## Next up — step 23
 
-Address remaining C11 language and ABI gaps. Test calls between kqcc and
-gcc in both directions.
+Try building and testing larger projects such as Git, Redis and BusyBox.
+Record the remaining blockers.
 
 ## Review findings
 

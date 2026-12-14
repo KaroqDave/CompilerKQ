@@ -64,6 +64,7 @@ class Generator:
         scale = rng.choice([".5f", "1.25", "0x1.8p+0"])
         return f"""
 #include <stdarg.h>
+_Noreturn void exit(int);
 typedef unsigned long long Word;
 union Choice {{ Word wide; double real; }};
 struct Parts {{ unsigned low : {bits}; signed long high : 7; Word part : {wide}; }};
@@ -74,6 +75,7 @@ static Word inline scramble(Word x) {{ return (x << {shift}) ^ (x >> {64 - shift
 static int fold(int n, ...) {{
     va_list ap;
     va_start(ap, n);
+    if (n < 0) exit(1);
     Word word = va_arg(ap, Word);
     double f = va_arg(ap, double);
     va_end(ap);
@@ -105,7 +107,25 @@ done:
         params = "".join(f"int n{i}, " for i in range(count))
         args = "".join(f"{self.rng.randrange(10)}, " for _ in range(count))
         total = "".join(f"n{i} + " for i in range(count))
+        # Exercise both register banks and the hidden result pointer.
+        fields = self.rng.choice(["double x; int y;", "long y; double x;",
+                                  "float x; float y;", "double x, y;",
+                                  "double x; long y; int extra;"])
+        floats = self.rng.randrange(10)
+        fp_params = "".join(f"double d{i}, " for i in range(floats))
+        fp_args = "".join(f"{i}.5, " for i in range(floats))
         return f"""
+struct Point {{ {fields} }};
+static struct Point adjust_point({params}{fp_params}struct Point p, int tag, ...) {{
+    va_list ap;
+    va_start(ap, tag);
+    struct Point q = va_arg(ap, struct Point);
+    int end = va_arg(ap, int);
+    va_end(ap);
+    p.x += q.x + tag;
+    p.y += q.y + end;
+    return p;
+}}
 struct Packet {{ int n; Word data[]; }};
 struct Entry {{ union {{ Word key; int other; }}; int value; }};
 static int read_entry({params}struct Entry e, int tail) {{
@@ -113,7 +133,9 @@ static int read_entry({params}struct Entry e, int tail) {{
 }}
 static int records(int n) {{
     struct Entry e = {{ .key = n, .value = {self.rng.randrange(100)} }};
-    return read_entry({args}e, sizeof(__func__));
+    struct Point p = {{ .x = n & 255, .y = {self.rng.randrange(100)} }};
+    struct Point q = adjust_point({args}{fp_args}p, 1, p, 2);
+    return read_entry({args}e, sizeof(__func__)) + (int)(q.x + q.y);
 }}
 """
 

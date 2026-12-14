@@ -358,6 +358,111 @@ int main(void) {
 }
 
 #[test]
+fn record_results_and_varargs_interoperate_with_gcc() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("record_results");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("records.h"),
+        r#"struct Sample { float a; struct { float b; int n; } tail; };
+struct Reverse { union { double d; long bits; } u; double x; };
+struct Vector { float x[3]; };
+struct Pair { long x, y; };
+struct Large { long x, y; double z; };
+union Choice { double d; float pair[2]; };
+struct Flags { float x; unsigned : 3; };
+struct Sample transform(struct Reverse r, struct Sample s);
+struct Reverse swap(struct Sample s);
+struct Vector shift(struct Vector v, struct Flags f, union Choice u);
+union Choice select_pair(double, double, double, double, double, double, double,
+                         struct Vector, union Choice, int);
+struct Pair collect(int n, ...);
+struct Large build(int a, int b, int c, int d, struct Sample s, int e, ...);
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("library.c"),
+        r#"#include "records.h"
+#include <stdarg.h>
+struct Sample transform(struct Reverse r, struct Sample s) {
+    s.a += r.x;
+    s.tail.b += r.u.d;
+    s.tail.n += 1;
+    return s;
+}
+struct Reverse swap(struct Sample s) {
+    return (struct Reverse){{s.a + s.tail.b}, s.tail.n};
+}
+struct Vector shift(struct Vector v, struct Flags f, union Choice u) {
+    v.x[0] += f.x;
+    v.x[2] += u.d;
+    return v;
+}
+// One XMM register remains. The vector must go on the stack as a
+// whole, leaving that register available for the union.
+union Choice select_pair(double a, double b, double c, double d, double e,
+                         double f, double g, struct Vector v, union Choice u, int n) {
+    u.pair[0] += a + b + c + v.x[0] + n;
+    u.pair[1] += d + e + f + g + v.x[2];
+    return u;
+}
+struct Pair collect(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    struct Sample s = va_arg(ap, struct Sample);
+    struct Reverse r = va_arg(ap, struct Reverse);
+    struct Vector v = va_arg(ap, struct Vector);
+    struct Pair p = va_arg(ap, struct Pair);
+    struct Large l = va_arg(ap, struct Large);
+    int last = va_arg(ap, int);
+    va_end(ap);
+    p.x += s.a + s.tail.b + s.tail.n + r.u.d + r.x;
+    p.y += v.x[0] + v.x[1] + v.x[2] + l.x + l.y + l.z + last;
+    return p;
+}
+struct Large build(int a, int b, int c, int d, struct Sample s, int e, ...) {
+    va_list ap;
+    va_start(ap, e);
+    // The hidden result pointer and the named arguments use all six
+    // integer registers. The mixed vararg must leave the next XMM free.
+    struct Reverse r = va_arg(ap, struct Reverse);
+    double x = va_arg(ap, double);
+    int y = va_arg(ap, int);
+    va_end(ap);
+    return (struct Large){a + b + c + d + e, s.tail.n + y,
+                          s.a + s.tail.b + r.u.d + r.x + x};
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("caller.c"),
+        r#"#include "records.h"
+int main(void) {
+    struct Sample s = {1, {2, 3}};
+    struct Reverse r = {{4}, 5};
+    struct Vector v = {{6, 7, 8}};
+    struct Sample (*fn)(struct Reverse, struct Sample) = transform;
+    struct Reverse t = swap(fn(r, s));
+    if (t.u.d != 12 || t.x != 4) return 1;
+    struct Vector w = shift(v, (struct Flags){2}, (union Choice){3});
+    if (w.x[0] != 8 || w.x[1] != 7 || w.x[2] != 11) return 2;
+    struct Large l = build(1, 2, 3, 4, s, 5, r, 6., 7);
+    if (l.x != 15 || l.y != 10 || l.z != 18) return 3;
+    struct Pair p = collect(0, s, r, v, (struct Pair){9, 10}, l, 11);
+    if (p.x != 24 || p.y != 85) return 4;
+    union Choice u = {.pair = {2, 3}};
+    u = select_pair(1., 2., 3., 4., 5., 6., 7., v, u, 1);
+    if (u.pair[0] != 15 || u.pair[1] != 33) return 5;
+    return 42;
+}
+"#,
+    )
+    .unwrap();
+    check_objects(&dir, 42, b"");
+}
+
+#[test]
 fn mixed_calls_and_va_lists_interoperate_with_gcc() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mixed_abi");
     fs::create_dir_all(&dir).unwrap();
@@ -724,6 +829,17 @@ fn check_incremental_error(dir: &Path) {
     assert_eq!(clean.status.code(), Some(1));
     assert_eq!(cached.status, clean.status);
     assert_eq!(text(&cached.stderr), text(&clean.stderr));
+}
+
+#[test]
+fn incremental_record_register_classes_follow_same_size_type_changes() {
+    let dir = incremental_dir("incremental-record");
+    let source = include_str!("run/record_incremental.c");
+    for ty in ["double", "long"] {
+        fs::write(dir.join("input.c"), source.replace("double", ty)).unwrap();
+        check_incremental_object(&dir, 0);
+        check_incremental_object(&dir, 2);
+    }
 }
 
 #[test]

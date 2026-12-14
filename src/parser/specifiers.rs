@@ -6,6 +6,29 @@ use super::*;
 pub(super) struct Storage {
     pub class: Option<TokenKind>,
     pub inline: bool,
+    noreturn: bool,
+}
+
+impl Storage {
+    // C11 6.7.4: function specifiers do not change the function type.
+    pub(super) fn function_specifier(&self) -> Option<&'static str> {
+        if self.inline {
+            Some("inline")
+        } else if self.noreturn {
+            Some("_Noreturn")
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn check_function(&self, function: bool, pos: u32) -> Result<(), Error> {
+        if !function || self.class == Some(TokenKind::KwTypedef) {
+            if let Some(name) = self.function_specifier() {
+                return Err(Error::at(pos, format!("'{name}' requires a function")));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -145,6 +168,7 @@ impl<'a> Parser<'a, '_> {
                     | TokenKind::KwStatic
                     | TokenKind::KwExtern
                     | TokenKind::KwInline
+                    | TokenKind::KwNoreturn
             )
     }
 
@@ -174,12 +198,14 @@ impl<'a> Parser<'a, '_> {
         let mut enumeration = false;
         loop {
             match self.tok.kind {
-                KwTypedef | KwExtern | KwStatic | KwInline => {
+                KwTypedef | KwExtern | KwStatic | KwInline | KwNoreturn => {
                     let Some(storage) = storage.as_mut() else {
                         break;
                     };
                     if self.tok.kind == KwInline {
                         storage.inline = true;
+                    } else if self.tok.kind == KwNoreturn {
+                        storage.noreturn = true;
                     } else if storage.class.replace(self.tok.kind).is_some() {
                         return Err(Error::at(self.tok.start, "multiple storage classes"));
                     }
@@ -367,6 +393,7 @@ impl<'a> Parser<'a, '_> {
         let mut names = HashSet::new();
         let mut fields: Vec<Field<'a>> = Vec::new();
         let mut end = 0u64;
+        let mut integer_bytes = 0;
         let mut align = 1;
         while !self.eat(RBrace)? {
             if self.tok.kind == KwStaticAssert {
@@ -434,6 +461,12 @@ impl<'a> Parser<'a, '_> {
                         bits: n,
                         signed: !field_ty.unsigned(),
                     });
+                    // Unnamed nonzero fields affect the ABI even though
+                    // they are omitted from member lookup and initializers.
+                    if n != 0 && at < 128 {
+                        let bytes = (at % 8 + u64::from(n)).div_ceil(8);
+                        integer_bytes |= ((1 << bytes) - 1) << (at / 8);
+                    }
                     at += u64::from(n);
                 } else {
                     if member.is_none() && !anonymous {
@@ -441,6 +474,9 @@ impl<'a> Parser<'a, '_> {
                     }
                     at = at.next_multiple_of(u64::from(layout.align) * 8);
                     offset = at / 8;
+                    if offset < 16 {
+                        integer_bytes |= self.types.integer_bytes(field_ty) << offset;
+                    }
                     at += unit;
                 }
                 end = end.max(at);
@@ -482,6 +518,7 @@ impl<'a> Parser<'a, '_> {
             fields,
             (end.div_ceil(8) as u32).next_multiple_of(align),
             align,
+            integer_bytes,
         );
         Ok(ty)
     }

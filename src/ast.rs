@@ -103,35 +103,93 @@ pub struct Data {
     pub internal: std::collections::HashSet<usize>,
 }
 
+/// SysV classifies each eightbyte of a small record independently.
+/// A pair of floats in one eightbyte travels together in one XMM register.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Abi {
+    pub width: Width,
+    pub sse: [bool; 2],
+}
+
+impl Abi {
+    pub fn memory(self) -> bool {
+        matches!(self.width, Width::Block(n) if n > 16)
+    }
+
+    pub fn registers(self) -> Registers {
+        let mut used = Registers::default();
+        for part in self.parts() {
+            used.next(part);
+        }
+        used
+    }
+
+    /// Spill widths in address order. Only used for register values.
+    pub fn parts(self) -> impl Iterator<Item = Width> {
+        debug_assert!(!self.memory());
+        (0..self.width.words()).map(move |i| match self.width {
+            Width::Block(_) if self.sse[i as usize] => Width::Double,
+            Width::Block(_) => Width::ULong,
+            scalar => scalar,
+        })
+    }
+}
+
+/// A call or va_arg materialises a record in its own frame slot. In a
+/// function definition the slot holds the hidden result pointer, if any.
+#[derive(Clone, Copy, Debug, Hash)]
+pub struct ResultValue {
+    pub abi: Abi,
+    pub slot: Slot,
+}
+
 #[derive(Clone, Copy, Debug, Hash)]
 pub struct Argument {
     pub id: ExprId,
-    pub width: Width,
-    pub register: Option<u8>,
+    pub abi: Abi,
+    pub register: Option<Registers>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Registers {
     pub gp: u8,
     pub fp: u8,
 }
 
 impl Registers {
-    // SysV assigns the entire argument to the stack if any of its
-    // eightbytes would run out of registers. Leave room for later scalars.
-    pub fn allocate(&mut self, width: Width) -> Option<u8> {
-        let (used, limit) = if width.floating() {
-            (&mut self.fp, XMM_ARGS)
+    pub fn arguments(result: ResultValue) -> Self {
+        Self {
+            gp: u8::from(result.abi.memory()),
+            fp: 0,
+        }
+    }
+
+    pub fn next(&mut self, width: Width) -> u8 {
+        let used = if width.floating() {
+            &mut self.fp
         } else {
-            (&mut self.gp, REGISTER_ARGS)
+            &mut self.gp
         };
-        let first = *used;
-        let words = width.words();
-        if words > 2 || words > u32::from(limit - first) {
+        let index = *used;
+        *used += 1;
+        index
+    }
+
+    // SysV assigns the entire argument to the stack if either register
+    // bank runs out. Leave both cursors unchanged for later arguments.
+    pub fn allocate(&mut self, abi: Abi) -> Option<Self> {
+        if abi.memory() {
             return None;
         }
-        *used += words as u8;
-        Some(first)
+        let used = abi.registers();
+        let end = Self {
+            gp: self.gp + used.gp,
+            fp: self.fp + used.fp,
+        };
+        if end.gp > REGISTER_ARGS || end.fp > XMM_ARGS {
+            return None;
+        }
+        Some(std::mem::replace(self, end))
     }
 }
 
@@ -178,10 +236,10 @@ pub enum Expr {
         delta: i32,
         postfix: bool,
     },
-    /// Function designator, arguments, result width and variadic flag.
-    Call(ExprId, ExprList, Width, bool),
+    /// Function designator, arguments, result location and variadic flag.
+    Call(ExprId, ExprList, ResultValue, bool),
     VaStart(ExprId),
-    VaArg(ExprId, Width),
+    VaArg(ExprId, ResultValue),
     VaCopy(ExprId, ExprId),
     VaEnd(ExprId),
     Sequence(StmtList, ExprId),
@@ -399,7 +457,7 @@ pub struct Function<'a> {
     pub id: FuncId,
     pub name: &'a str,
     pub params: Vec<(Slot, Width)>,
-    pub result: Width,
+    pub result: ResultValue,
     /// Base of the SysV register-save area in a variadic function.
     pub va_save: Option<Slot>,
     /// Bytes occupied by named stack arguments.

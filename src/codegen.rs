@@ -9,8 +9,8 @@
 use std::ops::Range;
 
 use crate::ast::{
-    Ast, BinaryOp, Data, DataRef, Expr, ExprId, FuncId, Function, REGISTER_ARGS, Slot, Stmt,
-    StmtId, UnaryOp, Width,
+    Abi, Ast, BinaryOp, Data, DataRef, Expr, ExprId, FuncId, Function, REGISTER_ARGS, ResultValue,
+    Slot, Stmt, StmtId, UnaryOp, Width,
 };
 use crate::diag::Error;
 
@@ -53,7 +53,7 @@ pub struct Codegen {
     /// Jumps to fill in at the end of the function.
     jumps: Vec<(usize, Label)>,
     loops: Vec<Loop>,
-    result: Width,
+    result: ResultValue,
     va_start: Option<abi::VaStart>,
     /// Number of 8-byte values pushed on the stack and not yet popped.
     pushed: usize,
@@ -79,7 +79,13 @@ impl Codegen {
             labels: Vec::new(),
             jumps: Vec::new(),
             loops: Vec::new(),
-            result: Width::Void,
+            result: ResultValue {
+                abi: Abi {
+                    width: Width::Void,
+                    sse: [false; 2],
+                },
+                slot: 0,
+            },
             va_start: None,
             pushed: 0,
         }
@@ -240,9 +246,7 @@ impl Codegen {
             Stmt::Expr(value) => self.expr(ast, value),
             Stmt::Return(value) => {
                 self.expr(ast, value);
-                if self.result.floating() {
-                    self.asm.mov_to_xmm(0, Reg::Rax, self.result.wide());
-                }
+                self.return_value();
                 self.asm.leave();
                 self.asm.ret();
             }
@@ -466,8 +470,8 @@ impl Codegen {
                     self.asm.mov64(Reg::Rax, Reg::Rsi);
                 }
             }
-            Expr::Call(func, args, width, variadic) => {
-                self.call(ast, func, ast.expr_list(args), width, variadic);
+            Expr::Call(func, args, result, variadic) => {
+                self.call(ast, func, ast.expr_list(args), result, variadic);
             }
             Expr::VaStart(_) | Expr::VaArg(..) | Expr::VaCopy(..) | Expr::VaEnd(_) => {
                 self.va_expr(ast, ast.expr(id));

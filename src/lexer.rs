@@ -41,6 +41,7 @@ pub enum TokenKind {
     KwVolatile,
     KwRestrict,
     KwInline,
+    KwNoreturn,
     KwStatic,
     KwSizeof,
     KwAlignof,
@@ -549,6 +550,7 @@ fn keyword(word: &[u8]) -> Option<TokenKind> {
         b"float" => KwFloat,
         b"goto" => KwGoto,
         b"inline" => KwInline,
+        b"_Noreturn" => KwNoreturn,
         b"long" => KwLong,
         b"restrict" => KwRestrict,
         b"short" => KwShort,
@@ -565,8 +567,7 @@ fn keyword(word: &[u8]) -> Option<TokenKind> {
         b"_Generic" => KwGeneric,
         b"_Static_assert" => KwStaticAssert,
         b"__builtin_va_list" => KwVaList,
-        b"_Alignas" | b"_Atomic" | b"_Complex" | b"_Imaginary" | b"_Noreturn"
-        | b"_Thread_local" => KwOther,
+        b"_Alignas" | b"_Atomic" | b"_Complex" | b"_Imaginary" | b"_Thread_local" => KwOther,
         _ => return None,
     })
 }

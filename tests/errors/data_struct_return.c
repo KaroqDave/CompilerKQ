@@ -1,3 +1,3 @@
-// expect-error: 3:10: error: functions must return a scalar type
-struct A { int x; };
-struct A f(void);
+// expect-error: 3:10: error: incomplete object type
+struct A;
+struct A f(void) { return 1; }

@@ -807,10 +807,11 @@ impl Parser<'_, '_> {
         }
         self.bump()?;
         let base = self.pending_exprs.len();
-        let mut regs = Registers::default();
         let mut height = callee.height + 1;
         let sig = self.types.signature(ty);
         let (required, result, variadic) = (sig.params.len(), sig.result, sig.variadic);
+        let value = self.result_value(result, token.start)?;
+        let mut regs = Registers::arguments(value);
         if !self.eat(TokenKind::RParen)? {
             loop {
                 let pos = self.tok.start;
@@ -819,7 +820,9 @@ impl Parser<'_, '_> {
                 if let Some(&param) = self.types.signature(ty).params.get(n) {
                     arg = self.convert(ast, param, arg, pos)?;
                 } else if variadic {
-                    self.scalar(arg.ty, pos)?;
+                    if arg.ty == Ty::VOID {
+                        return Err(Error::at(pos, "expected a value for variadic argument"));
+                    }
                     let promoted = if arg.ty == Ty::FLOAT {
                         Ty::DOUBLE
                     } else if arg.ty.integer() {
@@ -830,11 +833,11 @@ impl Parser<'_, '_> {
                     arg = self.cast(ast, promoted, arg)?;
                 }
                 height = height.max(1 + arg.height);
-                let width = self.types[arg.ty].width();
+                let abi = self.types.abi(arg.ty, pos)?;
                 self.pending_exprs.push(Argument {
                     id: arg.id,
-                    width,
-                    register: regs.allocate(width),
+                    abi,
+                    register: regs.allocate(abi),
                 });
                 if !self.eat(TokenKind::Comma)? {
                     break;
@@ -862,7 +865,7 @@ impl Parser<'_, '_> {
         self.pending_exprs.truncate(base);
         self.node(
             ast,
-            Expr::Call(callee.id, args, self.types[result].width(), variadic),
+            Expr::Call(callee.id, args, value, variadic),
             result,
             height,
         )

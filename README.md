@@ -91,9 +91,11 @@ syscall
   enumerator constants themselves have type `int`. Typedefs and enumerators
   share a [scoped name index](CONTRIBUTING.md#identifier-lookup) that
   restores shadowed declarations when a block ends.
-- **Functions** with scalar or record parameters and scalar or void results,
-  recursion, prototypes, array parameters, function pointers and variadic
-  definitions using `<stdarg.h>`. `__func__` names the current function.
+- **Functions** with scalar or record parameters, scalar, record or `void`
+  results, recursion, prototypes, array parameters, function pointers and
+  variadic definitions using `<stdarg.h>`. `__func__` names the current
+  function. `_Noreturn` declares that a function never returns to its caller.
+  kqcc accepts this promise without checking the function body.
   `main` takes no arguments or `(int, char **)`.
   For a plain `inline` definition in a header, supply an `extern inline`
   declaration in one source file. `static inline` functions stay local.
@@ -107,9 +109,10 @@ syscall
   arrays of pointers and pointers to arrays. Indexing uses `a[i]`.
 - **Structs and unions** with aligned members, bit-fields, anonymous and
   nested records, flexible array members, self-referential pointers,
-  whole-object assignment, `.` and `->`. Fixed-size records can be passed
-  by value as named arguments. Records of 16 bytes or less containing
-  floating-point fields, record results and record varargs need pointers.
+  whole-object assignment, `.` and `->`. Functions can take and return
+  fixed-size records by value, including records with floating-point
+  fields. Variadic functions can read them with `va_arg`. Pass records
+  containing flexible array members by pointer.
 - **Strings and character constants** with simple, octal and hexadecimal
   escapes. Adjacent strings concatenate. `char s[] = "abc";` includes the
   terminating zero; a larger array permits up to 64 MiB of zero padding.
@@ -144,7 +147,8 @@ syscall
   stop when parsing fails, so later directives may go unread. Use `-E`
   to preprocess the entire input without parsing it.
 - **External declarations and calls:** `extern` objects and functions,
-  including mixed integer, pointer and floating-point arguments.
+  including mixed integer, pointer, floating-point and record arguments.
+  The tests call between gcc and kqcc in both directions.
 - **System headers:** kqcc reads the installed headers and imports external
   declarations, typedefs, records and enums it can represent. This includes
   glibc's `FILE` pointers, `jmp_buf`, `struct tm`, character classification
@@ -307,7 +311,10 @@ Plain `inline` bodies wait until the end of the file because a later
 declaration can make the definition external.
 Scalar expressions use `rax` for their bits. Floating-point operations use
 SSE2. Arguments and results cross function boundaries using the System V
-AMD64 calling convention.
+AMD64 calling convention. For records up to 16 bytes, each eight-byte
+part can use an integer or vector register. If any required register
+is unavailable, the entire argument goes on the stack. For larger
+results the caller passes the address of a buffer in `rdi`.
 
 ## Testing
 
@@ -420,7 +427,7 @@ and retain the built-in linker.
 - [x] **21. Code generation fast paths.** Reduce the time it takes to
       emit machine code for common expressions.
       [Measurements](CONTRIBUTING.md#code-generation-fast-paths).
-- [ ] **22. C11 compatibility.** Address remaining language and ABI gaps.
+- [x] **22. C11 compatibility.** Address remaining language and ABI gaps.
       Test calls between kqcc and gcc in both directions.
 - [ ] **23. More real programs.** Try building and testing larger projects
       such as Git, Redis and BusyBox. Record the remaining blockers.

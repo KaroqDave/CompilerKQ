@@ -42,8 +42,7 @@ enum Declarator {
 
 #[derive(Default)]
 struct Parameters {
-    registers: Vec<(Slot, Width)>,
-    stack_args: u32,
+    bindings: Vec<(Ty, u32, Option<usize>)>,
     last: Option<Token>,
 }
 
@@ -133,11 +132,8 @@ impl<'a> Parser<'a, '_> {
             }
             let mut spec = Storage::default();
             let base = self.specifiers(ast, Some(&mut spec))?;
-            let Storage {
-                class: storage,
-                inline,
-            } = spec;
-            if storage.is_none() && !inline && self.tag_only(base)? {
+            let storage = spec.class;
+            if storage.is_none() && spec.function_specifier().is_none() && self.tag_only(base)? {
                 continue;
             }
             self.frame_max = 0;
@@ -152,9 +148,7 @@ impl<'a> Parser<'a, '_> {
                 let (token, ty) = self.derived(ast, base, &mut context)?;
                 let token = token.ok_or_else(|| self.unexpected("a variable name"))?;
                 let is_function = matches!(self.types[ty].kind, Kind::Function(_));
-                if inline && (typedef || !is_function) {
-                    return Err(Error::at(token.start, "'inline' requires a function"));
-                }
+                spec.check_function(is_function, token.start)?;
                 if !typedef {
                     self.file_name(token, storage == Some(TokenKind::KwStatic))?;
                 }
@@ -162,7 +156,7 @@ impl<'a> Parser<'a, '_> {
                     self.add_typedef(token, ty)?;
                 } else if is_function {
                     let id = self.declare_function(token, ty)?;
-                    let inline_only = inline
+                    let inline_only = spec.inline
                         && storage != Some(TokenKind::KwExtern)
                         && !self.internal.contains(self.text(token));
                     self.funcs[id.0 as usize].inline_only &= inline_only;
@@ -374,6 +368,17 @@ impl<'a> Parser<'a, '_> {
                 return Ok(Definition::Cached(id, hit));
             }
         }
+        // The result type is known only after the whole declarator has
+        // been read. A hidden pointer can shift even named stack arguments.
+        let abi = self.types.abi(self.return_ty, token.start)?;
+        let slot = if abi.memory() {
+            self.reserve(8, 8, token.start)?
+        } else {
+            0
+        };
+        let result = ResultValue { abi, slot };
+        let mut registers = Vec::new();
+        let stack_args = self.parameter_slots(params, result, &mut registers)?;
         self.bump()?;
         let va_save = if self.variadic {
             Some(self.reserve(176, 16, token.start)?)
@@ -401,13 +406,52 @@ impl<'a> Parser<'a, '_> {
         Ok(Definition::Parsed(Function {
             id,
             name,
-            params: params.registers,
-            result: self.types[self.return_ty].width(),
+            params: registers,
+            result,
             va_save,
-            stack_args: params.stack_args,
+            stack_args,
             frame_size: self.frame_max.next_multiple_of(16),
             body,
         }))
+    }
+
+    fn parameter_slots(
+        &mut self,
+        params: Parameters,
+        result: ResultValue,
+        registers: &mut Vec<(Slot, Width)>,
+    ) -> Result<u32, Error> {
+        let mut regs = Registers::arguments(result);
+        let mut stack_args = 0u32;
+        if result.abi.memory() {
+            registers.push((result.slot, Width::Pointer));
+        }
+        for (ty, pos, local) in params.bindings {
+            let abi = self.types.abi(ty, pos)?;
+            let bytes = abi.width.words() * 8;
+            let slot = if regs.allocate(abi).is_some() {
+                let slot = if matches!(abi.width, Width::Block(_)) {
+                    self.reserve(bytes, 8, pos)?
+                } else {
+                    self.new_slot(ty, pos)?
+                };
+                for (i, part) in abi.parts().enumerate() {
+                    registers.push((slot + i as Slot * 8, part));
+                }
+                slot
+            } else {
+                let slot = 16 + stack_args;
+                stack_args = stack_args
+                    .checked_add(bytes)
+                    .filter(|&n| n <= i32::MAX as u32 - 16)
+                    .ok_or_else(|| Error::at(pos, "too many parameters"))?;
+                slot as Slot
+            };
+            if let Some(i) = local {
+                self.locals[i].slot = slot;
+            }
+        }
+        Ok(stack_args)
     }
 
     pub(super) fn named(&mut self, ast: &mut Ast, base: Ty) -> Result<(Token, Ty), Error> {
@@ -461,8 +505,11 @@ impl<'a> Parser<'a, '_> {
                         Kind::Function(_) => {
                             return Err(Error::at(pos, "a function cannot return a function"));
                         }
-                        Kind::Struct(_) => {
-                            return Err(Error::at(pos, "functions must return a scalar type"));
+                        Kind::Struct(_) if self.types.flexible(ty) => {
+                            return Err(Error::at(
+                                pos,
+                                "cannot return a record with a flexible array member",
+                            ));
                         }
                         _ => {
                             let list = &mut self.declarators.params;
@@ -491,8 +538,7 @@ impl<'a> Parser<'a, '_> {
         self.push_scope();
         self.frame_used = 0;
         let param_start = self.declarators.params.len();
-        let mut bindings = Parameters::default();
-        let mut regs = Registers::default();
+        let mut params = Parameters::default();
         let mut variadic = false;
         if self.tok.kind != TokenKind::RParen {
             loop {
@@ -515,37 +561,19 @@ impl<'a> Parser<'a, '_> {
                     ));
                 }
                 let ty = self.types.decay(ty);
-                self.types.check_parameter(ty, pos)?;
-                let width = self.types[ty].width();
-                let bytes = width.words() * 8;
-                let slot = if regs.allocate(width).is_some() {
-                    if matches!(width, Width::Block(_)) {
-                        // Spill full registers even for a short final word.
-                        let slot = self.reserve(bytes, 8, pos)?;
-                        for offset in (0..bytes).step_by(8) {
-                            bindings
-                                .registers
-                                .push((slot + offset as Slot, Width::ULong));
-                        }
-                        slot
-                    } else {
-                        let slot = self.new_slot(ty, pos)?;
-                        bindings.registers.push((slot, width));
-                        slot
-                    }
-                } else {
-                    let slot = 16 + bindings.stack_args;
-                    bindings.stack_args = bindings
-                        .stack_args
-                        .checked_add(bytes)
-                        .filter(|&n| n <= i32::MAX as u32 - 16)
-                        .ok_or_else(|| Error::at(pos, "too many parameters"))?;
-                    slot as Slot
-                };
-                if let Some(token) = param {
-                    self.add_local(token, slot, ty)?;
+                if self.types.flexible(ty) {
+                    return Err(Error::at(pos, "unsupported record parameter layout"));
                 }
-                bindings.last = param;
+                let local = if let Some(token) = param {
+                    self.add_local(token, 0, ty)?;
+                    Some(self.locals.len() - 1)
+                } else {
+                    None
+                };
+                if definition {
+                    params.bindings.push((ty, pos, local));
+                }
+                params.last = param;
                 self.declarators.params.push(ty);
                 if !self.eat(TokenKind::Comma)? {
                     break;
@@ -559,7 +587,7 @@ impl<'a> Parser<'a, '_> {
         self.expect(TokenKind::RParen, "')'")?;
         self.depth -= 1;
         if definition {
-            *context = Declarator::External(Some(bindings));
+            *context = Declarator::External(Some(params));
         } else {
             self.pop_scope();
             self.frame_max = frame_max;
@@ -680,15 +708,19 @@ impl<'a> Parser<'a, '_> {
         let typedef = storage.class == Some(TokenKind::KwTypedef);
         let external = storage.class == Some(TokenKind::KwExtern);
         let persistent = storage.class == Some(TokenKind::KwStatic);
-        if storage.class.is_none() && !storage.inline && self.tag_only(base)? {
+        if storage.class.is_none()
+            && storage.function_specifier().is_none()
+            && self.tag_only(base)?
+        {
             return Ok(ast.add_stmt(Stmt::Empty));
         }
         let bottom = self.pending_stmts.len();
         loop {
             let (token, ty) = self.named(ast, base)?;
-            if storage.inline && (typedef || !matches!(self.types[ty].kind, Kind::Function(_))) {
-                return Err(Error::at(token.start, "'inline' requires a function"));
-            }
+            storage.check_function(
+                matches!(self.types[ty].kind, Kind::Function(_)),
+                token.start,
+            )?;
             if typedef {
                 self.add_typedef(token, ty)?;
             } else if matches!(self.types[ty].kind, Kind::Function(_)) {
