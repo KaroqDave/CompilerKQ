@@ -126,3 +126,25 @@ cleared. The remaining users now need a declaration or a complete type.
 |---|---|
 | `miscutils/seedrng.c` | `106:8 call to undeclared function 'getrandom'` |
 | `networking/libiproute/iproute.c` | `310:49 incomplete object type` |
+
+## Step 41 (531/571)
+
+`archival/libarchive/data_extract_to_command.c`,
+`archival/libarchive/open_transformer.c`, `archival/tar.c`, `coreutils/timeout.c`,
+`debianutils/start_stop_daemon.c`, `editors/vi.c`, `init/bootchartd.c`,
+`libbb/appletlib.c`, `libbb/duration.c`, `libbb/xfuncs_printf.c`,
+`loginutils/login.c`, `mailutils/mail.c`, `miscutils/conspy.c`,
+`miscutils/crontab.c`, `miscutils/fbsplash.c`, `miscutils/time.c`,
+`networking/ftpd.c`, `networking/ifupdown.c`, `networking/nc.c`,
+`util-linux/script.c`.
+
+GDB reached `libbb/appletlib.o`, `libbb/xfuncs_printf.o` and
+`archival/libarchive/open_transformer.o`. The unaligned AES read now
+reaches a byte swap. Two sources exposed GNU comma pasting.
+
+| Source | First error |
+|---|---|
+| `networking/tls_aes.c` | `150:17 call to undeclared function '__bswap_32'` |
+| `networking/wget.c` | `1225:4 pasting ',' and 'target' does not form a preprocessing token` |
+| `shell/ash.c` | `2976:2 pasting ',' and 'dest' does not form a preprocessing token` |
+| `shell/hush.c` | `11612:13 call to undeclared function 'alloca'` |

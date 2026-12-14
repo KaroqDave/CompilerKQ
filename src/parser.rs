@@ -54,6 +54,7 @@ pub struct Parser<'a, 'input> {
     return_ty: Ty,
     hosted_main: bool,
     unevaluated: bool,
+    in_stmt_expr: bool,
     deferred_calls: Vec<FuncId>,
     enum_specifier: bool,
     variadic: bool,
@@ -179,6 +180,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             return_ty: Ty::INT,
             hosted_main: false,
             unevaluated: false,
+            in_stmt_expr: false,
             deferred_calls: Vec::new(),
             enum_specifier: false,
             variadic: false,
@@ -556,6 +558,24 @@ impl<'a, 'input> Parser<'a, 'input> {
         );
         if block {
             self.push_scope();
+        }
+        // A jump across an expression could bypass restoration of
+        // temporaries pushed by the enclosing operation.
+        if self.in_stmt_expr
+            && (matches!(
+                tok.kind,
+                TokenKind::KwGoto
+                    | TokenKind::KwCase
+                    | TokenKind::KwDefault
+                    | TokenKind::KwBreak
+                    | TokenKind::KwContinue
+                    | TokenKind::KwReturn
+            ) || tok.kind == TokenKind::Ident && self.peek_kind()? == TokenKind::Colon)
+        {
+            return Err(Error::at(
+                tok.start,
+                "jump or label in statement expression",
+            ));
         }
         let stmt = match tok.kind {
             TokenKind::Semi => {

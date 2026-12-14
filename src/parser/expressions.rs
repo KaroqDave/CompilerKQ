@@ -206,8 +206,32 @@ impl Parser<'_, '_> {
         if !self.eat(TokenKind::Question)? {
             return Ok(cond);
         }
-        let cond = self.truth(ast, cond, pos)?;
-        let then = self.expr(ast)?;
+        let (cond, then) = if self.tok.kind == TokenKind::Colon {
+            // GNU a ?: b tests a before the usual conversions. Save the
+            // original value so a call or volatile load happens just once.
+            self.scalar(cond.ty, pos)?;
+            if constants::integer(ast, cond.id).is_some() {
+                (cond, cond)
+            } else {
+                if self.function_name.is_none() {
+                    return Err(Error::at(pos, "expected a constant condition"));
+                }
+                let ty = self.types.decay(cond.ty);
+                let width = self.types[ty].width();
+                let slot = self.new_slot(ty, pos)?;
+                let mut saved = self.node(ast, Expr::Local(slot, width), ty, 0)?;
+                saved.bitfield = cond.bitfield;
+                let test = self.node(
+                    ast,
+                    Expr::Assign(saved.id, cond.id, width),
+                    ty,
+                    cond.height + 1,
+                )?;
+                (self.truth(ast, test, pos)?, saved)
+            }
+        } else {
+            (self.truth(ast, cond, pos)?, self.expr(ast)?)
+        };
         self.expect(TokenKind::Colon, "':'")?;
         self.enter()?;
         let other = self.conditional(ast)?;
@@ -498,27 +522,34 @@ impl Parser<'_, '_> {
         if self.function_name.is_none() {
             return Err(Error::at(pos, "statement expression outside a function"));
         }
+        self.enter_at(pos)?;
         self.push_scope();
+        let outer = std::mem::replace(&mut self.in_stmt_expr, true);
         let bottom = self.pending_stmts.len();
-        let base = self.specifier(ast)?;
-        let (name, ty) = self.named(ast, base)?;
-        if !ty.integer() || self.tok.kind != Assign {
-            return Err(Error::at(
-                name.start,
-                "expected an initialized integer in statement expression",
-            ));
-        }
-        let (_, _, height) = self.object(ast, Some(name), ty, name.start, false, 1)?;
-        self.expect(Semi, "';'")?;
-        let result_pos = self.tok.start;
-        let value = self.expr(ast)?;
-        if !value.ty.integer() || value.bitfield.is_some() {
-            return Err(Error::at(
-                result_pos,
-                "expected a non-bit-field integer result in statement expression",
-            ));
-        }
-        self.expect(Semi, "';'")?;
+        let value = loop {
+            let item = if self.starts_type() {
+                self.declaration(ast)?
+            } else if matches!(self.tok.kind, KwIf | LBrace | Semi) {
+                self.stmt(ast)?
+            } else {
+                let result_pos = self.tok.start;
+                let value = self.expr(ast)?;
+                self.expect(Semi, "';'")?;
+                if self.tok.kind == RBrace {
+                    if !value.ty.integer() || value.bitfield.is_some() {
+                        return Err(Error::at(
+                            result_pos,
+                            "expected a non-bit-field integer result in statement expression",
+                        ));
+                    }
+                    break value;
+                }
+                ast.add_stmt(Stmt::Expr(value.id))
+            };
+            self.pending_stmts.push(item);
+        };
+        self.in_stmt_expr = outer;
+        self.depth -= 1;
         self.expect(RBrace, "'}'")?;
         self.expect(RParen, "')'")?;
         self.pop_scope();
@@ -528,7 +559,7 @@ impl Parser<'_, '_> {
             ast,
             Expr::Sequence(list, value.id),
             value.ty,
-            height.max(value.height) + 2,
+            value.height + 2,
         )
     }
 

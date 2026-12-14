@@ -148,6 +148,7 @@ impl<'a> Parser<'a, '_> {
                 | KwLong
                 | KwFloat
                 | KwDouble
+                | KwTypeof
                 | KwStruct
                 | KwUnion
                 | KwEnum
@@ -226,6 +227,34 @@ impl<'a> Parser<'a, '_> {
                         KwVoid => Ty::VOID,
                         _ => Ty::VA_LIST,
                     });
+                }
+                KwTypeof if base.is_none() => {
+                    self.enter()?;
+                    let start = self.bump()?.start;
+                    self.expect(LParen, "'('")?;
+                    let ty = self.maybe_evaluated(|parser| {
+                        let ty = if parser.is_type_token() {
+                            parser.type_name(ast)?
+                        } else {
+                            let expr = parser.expr(ast)?;
+                            if expr.bitfield.is_some() {
+                                return Err(Error::at(start, "typeof applied to a bit-field"));
+                            }
+                            expr.ty
+                        };
+                        if parser.types.variably_modified(ty) {
+                            return Err(Error::at(
+                                start,
+                                "typeof of a variably modified type is not supported",
+                            ));
+                        }
+                        Ok((ty, false))
+                    })?;
+                    self.expect(RParen, "')'")?;
+                    self.depth -= 1;
+                    base = Some(ty);
+                    named = true;
+                    continue;
                 }
                 KwStruct | KwUnion | KwEnum if base.is_none() => {
                     enumeration = self.tok.kind == KwEnum;

@@ -58,7 +58,7 @@ TOKENS = [
     b"0", b"42", b"0x", b"09", b"1uLl", b"2147483647", b"2147483648", b"18446744073709551616",
     b"int x;", b"int x = 1;", b"x = ",
     b"#define F(x) x", b"#define", b"#undef", b"#include", b'"absent.h"', b"<stdio.h>",
-    b"#define F(x, args...) args", b"args...", b"F(1)", b"int f(register int x)",
+    b"#define F(x, args...) args", b"args...", b"F(1)", b"typeof(", b"__typeof__", b"?:", b"({ int x; if (x)", b"int f(register int x)",
     b"#define __attribute__(x)\n", b"#define __attribute__(xyz)\n", b"__restrict",
     'u8"λ—水"'.encode(), b'"\\u263a"', b'u8"\\U00110000"', b'"\\uD800"', b'"\\xff"', b'"\xff"',
     b"__builtin_clzl(", b"CPU_SET(", b"({ unsigned long n = 1; n; })",

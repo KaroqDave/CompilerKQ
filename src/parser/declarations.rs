@@ -538,11 +538,6 @@ impl<'a> Parser<'a, '_> {
         Ok(stack_args)
     }
 
-    pub(super) fn named(&mut self, ast: &mut Ast, base: Ty) -> Result<(Token, Ty), Error> {
-        let (name, ty) = self.derived(ast, base, &mut Declarator::Named)?;
-        Ok((name.ok_or_else(|| self.unexpected("a variable name"))?, ty))
-    }
-
     pub(super) fn type_name(&mut self, ast: &mut Ast) -> Result<Ty, Error> {
         self.abstract_type(ast, Declarator::TypeName)
     }
@@ -908,6 +903,12 @@ impl<'a> Parser<'a, '_> {
             let (token, ty) = self.derived(ast, base, &mut Declarator::Local)?;
             let token = token.ok_or_else(|| self.unexpected("a variable name"))?;
             if self.types.variably_modified(ty) {
+                if self.in_stmt_expr {
+                    return Err(Error::at(
+                        token.start,
+                        "variable length declaration in statement expression",
+                    ));
+                }
                 if persistent || external {
                     return Err(Error::at(
                         token.start,

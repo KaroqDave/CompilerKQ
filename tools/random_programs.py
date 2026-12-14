@@ -98,6 +98,9 @@ static int fold(int n, ...) {{
     struct Parts b = {{ .low = (unsigned)op(u.wide), .high = {rng.randrange(-64, 64)} }};
     int v[4] __attribute__((aligned({align}))) = {{ [{index}] = (int)(f * {scale}) }};
     asm volatile ("" ::: "memory");
+    typeof(n) once = 0;
+    if ((once++ ?: 2) != 2 || once != 1) exit(1);
+    if (({{ int k; k = once; if (k) k += 1; k; }}) != 2) exit(1);
     if ((Word)&pending[1] % 64 || sizeof(pending) != 128) exit(1);
     if ((unsigned long)v % {align}) exit(1);
     switch (n & 3) {{

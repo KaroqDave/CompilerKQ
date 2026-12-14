@@ -123,6 +123,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Support typeof, the GNU omitted conditional operand and integer statement
+  expressions with local declarations, assignments and if statements.
+
 - Allow omitted variadic macro arguments and let installed headers
   replace fallback definitions while diagnosing conflicting user macros.
 

@@ -160,9 +160,10 @@ syscall
   such as `+=`, `++`/`--`, casts, `sizeof`, `_Alignof` and `_Generic`.
 - **Statements:** `if`/`else`, `while`, `do`/`while`, `for`, `switch` with
   `case` and `default`, `break`, `continue`, `goto`, labels, `return`, blocks.
-  GNU statement expressions can contain one initialised local integer
-  and a final integer expression. BusyBox's character predicates return
-  `int` and glibc's [`CPU_SET`](tests/run/cpu_set.c) returns `unsigned long`.
+  GNU statement expressions support declarations, assignments, `if`
+  and a final non-bit-field integer expression. `typeof` accepts types
+  and unevaluated expressions without variable bounds. In `a ?: b`,
+  kqcc evaluates `a` once.
   The only inline assembly supported is the empty compiler barrier
   `asm volatile ("" ::: "memory");`.
 - [`__builtin_clzl`](tests/run/builtin_clzl.c) counts leading zeros in a
@@ -222,7 +223,7 @@ syscall
   kqcc compiles all 93 Redis server files. The bundled libraries and
   final link still use gcc. Threaded I/O, commands and four database
   reloads matched gcc over a private Unix socket.
-  kqcc compiles 511 of 571 BusyBox files,
+  kqcc compiles 531 of 571 BusyBox files,
   including the `test`, `sort` and `od` implementations. BusyBox exit status,
   output and diagnostics matched gcc on successful and failing commands.
   [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
@@ -457,7 +458,7 @@ headers, macro expansion and native multi-file builds separately.
 ## Roadmap
 
 Next up is [compiling all of Redis and BusyBox](#compiling-all-of-redis-and-busybox),
-starting with step 41.
+starting with step 42.
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
 - [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
@@ -625,7 +626,7 @@ runs. A file can expose another error once its first one is fixed.
       `find`'s `ACTS` macro and the system header conflicts over
       `KERNEL_VERSION` and `GRND_NONBLOCK`. Compare expansions with gcc
       and retain diagnostics for conflicting user macros.
-- [ ] **41. GNU expressions.** Support the local declarations, assignments
+- [x] **41. GNU expressions.** Support the local declarations, assignments
       and `if` statements in `get_unaligned_be32` and `xvfork`. Add
       `typeof` and the omitted middle operand in `a ?: b`. Test side
       effects and check that `a` runs once.
