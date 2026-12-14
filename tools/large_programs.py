@@ -20,7 +20,7 @@ from real_programs import REPO, require_sources
 
 # A run with gcc providing the objects under test would tell us nothing.
 REQUIRED = {
-    "git": {"git.o", "builtin/add.o", "builtin/diff.o", "dir.o", "packfile.o"},
+    "git": {"git.o", "builtin/add.o", "builtin/diff.o", "dir.o", "packfile.o", "builtin/gc.o"},
     "redis-server": {"sha1.o", "crc64.o", "endianconv.o", "zipmap.o"},
     "busybox": {"coreutils/test_ptr_hack.o", "libbb/ptr_to_globals.o",
                 "libbb/lineedit_ptr_hack.o", "shell/ash_ptr_hack.o"},
@@ -162,27 +162,25 @@ def check(name, src, jobs, kqcc):
             raise SystemExit(f"{name}: empty gcc output")
         inputs = list(commands(root))
 
-        def compare(inputs, require_all=False):
-            built = compile_objects(root, jobs, kqcc, inputs)
-            missing = REQUIRED[name].difference(map(str, built))
-            if missing:
-                raise SystemExit(f"missing kqcc objects: {', '.join(sorted(missing))}")
-            if require_all and len(built) != len(inputs):
-                raise SystemExit("incomplete Git rebuild")
-            exe.unlink()
-            make(root, *args)
-            for obj in built:
-                if (root / obj).with_suffix(".o.argv").exists():
-                    raise SystemExit(f"gcc recompiled {obj} during linking")
-            actual = smoke(exe)
-            if actual != expected:
-                raise SystemExit(f"{name}: expected {expected!r}, got {actual!r}")
-            print(f"  smoke tests matched gcc ({len(inputs) - len(built)} C files used gcc)")
-
-        compare(inputs)
+        built = compile_objects(root, jobs, kqcc, inputs)
+        required = REQUIRED[name]
         if name == "git":
-            print("  Git without sysinfo")
-            compare([(obj, [*flags, "-UHAVE_SYSINFO"]) for obj, flags in inputs], require_all=True)
+            if not any(obj == Path("builtin/gc.o") and "-DHAVE_SYSINFO" in flags
+                       for obj, flags in inputs):
+                raise SystemExit("Git build did not enable sysinfo for builtin/gc.c")
+            required = required.union(str(obj) for obj, _ in inputs)
+        missing = required.difference(map(str, built))
+        if missing:
+            raise SystemExit(f"missing kqcc objects: {', '.join(sorted(missing))}")
+        exe.unlink()
+        make(root, *args)
+        for obj in built:
+            if (root / obj).with_suffix(".o.argv").exists():
+                raise SystemExit(f"gcc recompiled {obj} during linking")
+        actual = smoke(exe)
+        if actual != expected:
+            raise SystemExit(f"{name}: expected {expected!r}, got {actual!r}")
+        print(f"  smoke tests matched gcc ({len(inputs) - len(built)} C files used gcc)")
 
 
 def main():

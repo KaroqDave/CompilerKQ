@@ -40,6 +40,7 @@ TOKENS = [
     b"(", b")", b"{", b"}", b"[", b"]", b".", b"->", b";", b",", b"?", b":",
     b"'a'", b"'\\n'", b"''", b'"abc"', b'"\\x41"', b'"\\x"', b"\\", b"\\777",
     b"__func__", b"struct S { int n; char a[]; };", b"union { int a; long b; };",
+    b"long tail[0];", b"struct S { char tag; int a[0]; };", b"[8 - sizeof(long)]",
     b"struct S { double d; int n; };", b"struct S f(struct S x, ...)",
     b"return (struct S){0};", b"va_arg(ap, struct S)", b"f(x).d",
     b"int f(struct S x)", b"#include <setjmp.h>", b"#include <ctype.h>", b"HUGE_VAL",

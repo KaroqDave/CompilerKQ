@@ -126,7 +126,7 @@ static struct Point adjust_point({params}{fp_params}struct Point p, int tag, ...
     p.y += q.y + end;
     return p;
 }}
-struct Packet {{ int n; Word data[]; }};
+struct Packet {{ int n; Word data[{self.rng.choice(["", "0", "8 - sizeof(Word)"])}]; }};
 struct Entry {{ union {{ Word key; int other; }}; int value; }};
 static int read_entry({params}struct Entry e, int tail) {{
     return {total}e.value + (int)(e.key & 255) + tail + sizeof(struct Packet);

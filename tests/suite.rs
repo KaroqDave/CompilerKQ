@@ -354,6 +354,41 @@ int main(void) {
 }
 
 #[test]
+fn zero_length_members_interoperate_with_gcc() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("zero_length_abi");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("record.h"),
+        "struct Row { double value; int tag; long data[0]; };
+struct Row update(struct Row row, int n);
+",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("library.c"),
+        r#"#include "record.h"
+struct Row update(struct Row row, int n) {
+    row.value += n;
+    row.tag += sizeof row;
+    return row;
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("caller.c"),
+        r#"#include "record.h"
+int main(void) {
+    struct Row row = update((struct Row){10.5, 4}, 12);
+    return row.value == 22.5 && row.tag == 20 ? 42 : 1;
+}
+"#,
+    )
+    .unwrap();
+    check_objects(&dir, 42, b"");
+}
+
+#[test]
 fn record_arguments_interoperate_with_gcc() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("record_args");
     fs::create_dir_all(&dir).unwrap();

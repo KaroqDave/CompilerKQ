@@ -78,14 +78,14 @@ impl Parser<'_, '_> {
                 unreachable!()
             };
             // Inferred bounds are unknown until the string has been read.
-            if persistent && (count == 0 || count >= 16) {
+            if persistent && count.is_none_or(|n| n >= 16) {
                 self.data
                     .bytes
                     .resize(self.data.bytes.len().next_multiple_of(16), 0);
             }
             let (data, size) = self.string(count)?;
-            if count == 0 {
-                ty = self.types.array(element, size, pos)?;
+            if count.is_none() {
+                ty = self.types.array(element, Some(size), pos)?;
             }
             let width = Width::Block(size);
             let object = if persistent {
@@ -100,7 +100,7 @@ impl Parser<'_, '_> {
             return Ok((object, ty, 0));
         }
 
-        let inferred = init && matches!(self.types[ty].kind, Kind::Array(_, 0));
+        let inferred = init && matches!(self.types[ty].kind, Kind::Array(_, None));
         let mut object = if inferred {
             // The name is already in scope, even when the initializer will
             // determine the size. Neither sentinel is a legal object address.
@@ -138,7 +138,10 @@ impl Parser<'_, '_> {
             let Kind::Array(element, _) = self.types[ty].kind else {
                 unreachable!()
             };
-            ty = self.types.array(element, list.bound, pos)?;
+            if list.bound == 0 {
+                return Err(Error::at(pos, "incomplete object type"));
+            }
+            ty = self.types.array(element, Some(list.bound), pos)?;
             object = self.allocate_object(ty, pos, persistent, true)?;
             if let Some(token) = name {
                 if self.scopes.is_empty() {
@@ -432,15 +435,15 @@ impl Parser<'_, '_> {
                 ));
             }
             let len = self.types[value.ty].size;
-            let size = if count == 0 {
-                list.bound = len;
-                len
-            } else {
+            let size = if let Some(count) = count {
                 if len - 1 > count {
                     return Err(Error::at(pos, "string is too long for char array"));
                 }
                 list.clear(target, pos);
                 len.min(count)
+            } else {
+                list.bound = len;
+                len
             };
             target.width = Width::Block(size);
             value.id
@@ -523,13 +526,15 @@ impl Parser<'_, '_> {
         let object = match self.types[parent.ty].kind {
             Kind::Array(ty, count) => {
                 let layout = self.types[ty];
-                if count == 0 {
+                if let Some(count) = count {
+                    if index >= count {
+                        return Ok(None);
+                    }
+                } else {
                     if index >= i32::MAX as u32 / layout.size {
                         return Err(Error::at(pos, "array is too large"));
                     }
                     list.bound = list.bound.max(index + 1);
-                } else if index >= count {
-                    return Ok(None);
                 }
                 Object {
                     ty,
@@ -541,8 +546,17 @@ impl Parser<'_, '_> {
                 let Some(field) = self.types.fields(parent.ty).get(index as usize) else {
                     return Ok(None);
                 };
-                if matches!(self.types[field.ty].kind, Kind::Array(_, 0)) {
-                    return Err(Error::at(pos, "cannot initialize a flexible array member"));
+                match self.types[field.ty].kind {
+                    Kind::Array(_, None) => {
+                        return Err(Error::at(pos, "cannot initialize a flexible array member"));
+                    }
+                    Kind::Array(_, Some(0)) => {
+                        return Err(Error::at(
+                            pos,
+                            "cannot initialize a zero-length array member",
+                        ));
+                    }
+                    _ => {}
                 }
                 if self.types.is_union(parent.ty)
                     && list.unions.insert((parent.ty, parent.offset), index) != Some(index)

@@ -167,7 +167,7 @@ impl Parser<'_, '_> {
             let expr = if let Some(op) = op {
                 let (op, common) = match self.types[left.ty].kind {
                     Kind::Pointer(element) if right.ty.integer() => {
-                        let stride = self.types[element].complete_size(pos)?;
+                        let stride = self.types[element].stride(pos)?;
                         let op = match op {
                             BinaryOp::Add => BinaryOp::PtrAdd(stride),
                             BinaryOp::Sub => BinaryOp::PtrSub(stride),
@@ -327,7 +327,7 @@ impl Parser<'_, '_> {
         let invalid = || Error::at(pos, "invalid operands for binary operator");
         let (op, result) = match (self.types[left.ty].kind, self.types[right.ty].kind) {
             (Kind::Pointer(target), _) if right.ty.integer() && matches!(op, Add | Sub) => {
-                let stride = self.types[target].complete_size(pos)?;
+                let stride = self.types[target].stride(pos)?;
                 right = self.cast(ast, Ty::LONG, right)?;
                 (
                     if op == Add {
@@ -344,8 +344,8 @@ impl Parser<'_, '_> {
             {
                 let op = match op {
                     Sub => {
-                        self.types[other].complete_size(pos)?;
-                        PtrDiff(self.types[target].complete_size(pos)?)
+                        self.types[other].stride(pos)?;
+                        PtrDiff(self.types[target].stride(pos)?)
                     }
                     Eq => PtrEq,
                     Ne => PtrNe,
@@ -639,7 +639,7 @@ impl Parser<'_, '_> {
             ));
         }
         let step = match self.types[operand.ty].kind {
-            Kind::Pointer(element) => self.types[element].complete_size(op.start)? as i32,
+            Kind::Pointer(element) => self.types[element].stride(op.start)? as i32,
             _ => 1,
         };
         let delta = if op.kind == TokenKind::PlusPlus {
@@ -677,8 +677,8 @@ impl Parser<'_, '_> {
                 self.node(ast, Expr::Int(value), Ty::INT, 0)
             }
             TokenKind::StringLiteral => {
-                let (data, len) = self.string(0)?;
-                let ty = self.types.array(Ty::CHAR, len, tok.start)?;
+                let (data, len) = self.string(None)?;
+                let ty = self.types.array(Ty::CHAR, Some(len), tok.start)?;
                 let mut value = self.node(ast, Expr::Global(data, Width::Block(len)), ty, 0)?;
                 value.string_literal = true;
                 Ok(value)
@@ -704,7 +704,7 @@ impl Parser<'_, '_> {
                             self.data.bytes.push(0);
                             DataRef::Bytes(start as u32)
                         });
-                        let ty = self.types.array(Ty::CHAR, size as u32, tok.start)?;
+                        let ty = self.types.array(Ty::CHAR, Some(size as u32), tok.start)?;
                         return self.node(ast, Expr::Global(data, self.types[ty].width()), ty, 0);
                     }
                 }

@@ -104,6 +104,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Support trailing zero-length array members, including the padding in
+  Linux's `struct sysinfo`. kqcc now compiles all 406 C files for the
+  unmodified Git 2.49.0 executable. The build still uses the system linker.
+
 - Test Git, Redis and BusyBox against gcc with `tools/large_programs.py`.
   [Build results](CONTRIBUTING.md#git-redis-and-busybox) cover the remaining
   blockers and the flags used to compile the `git` executable.

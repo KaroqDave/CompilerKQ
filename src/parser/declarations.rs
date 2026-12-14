@@ -19,7 +19,7 @@ pub(super) struct Effects {
 // of pointers, whereas (*a)[3] is a pointer to an array.
 enum Derived {
     Pointer,
-    Array(u32, u32),
+    Array(Option<u32>, u32),
     Function(usize, bool, u32),
 }
 
@@ -36,6 +36,7 @@ pub(super) struct Declarators {
 enum Declarator {
     External(Option<Parameters>),
     Named,
+    Member,
     Parameter,
     TypeName,
 }
@@ -278,8 +279,8 @@ impl<'a> Parser<'a, '_> {
             let (mut ty, DataRef::Symbol(_)) = self.globals[name] else {
                 continue;
             };
-            if let Kind::Array(element, 0) = self.types[ty].kind {
-                ty = self.types.array(element, 1, pos)?;
+            if let Kind::Array(element, None) = self.types[ty].kind {
+                ty = self.types.array(element, Some(1), pos)?;
             }
             let Expr::Global(data, _) = self.allocate_object(ty, pos, true, false)? else {
                 unreachable!()
@@ -473,12 +474,12 @@ impl<'a> Parser<'a, '_> {
         Ok(ty)
     }
 
-    pub(super) fn declarator(
+    pub(super) fn member_declarator(
         &mut self,
         ast: &mut Ast,
         base: Ty,
     ) -> Result<(Option<Token>, Ty), Error> {
-        self.derived(ast, base, &mut Declarator::Parameter)
+        self.derived(ast, base, &mut Declarator::Member)
     }
 
     fn derived(
@@ -553,7 +554,7 @@ impl<'a> Parser<'a, '_> {
                     return Err(self.unexpected("a parameter type"));
                 }
                 let base = self.specifier(ast)?;
-                let (param, ty) = self.declarator(ast, base)?;
+                let (param, ty) = self.derived(ast, base, &mut Declarator::Parameter)?;
                 if ty == Ty::VOID {
                     if register {
                         return Err(Error::at(pos, "'void' parameter cannot be 'register'"));
@@ -656,8 +657,9 @@ impl<'a> Parser<'a, '_> {
             if !self.eat(TokenKind::LBracket)? {
                 break;
             }
+            let outermost = self.declarators.parts.len() == base;
             let mut minimum = false;
-            if self.declarators.parts.len() == base && matches!(context, Declarator::Parameter) {
+            if outermost && matches!(context, Declarator::Parameter) {
                 loop {
                     match self.tok.kind {
                         TokenKind::KwStatic if !minimum => minimum = true,
@@ -669,14 +671,15 @@ impl<'a> Parser<'a, '_> {
             }
             let pos = self.tok.start;
             let count = if !minimum && self.tok.kind == TokenKind::RBracket {
-                0
+                None
             } else {
                 let bound = self.assignment(ast)?;
                 match constants::integer(ast, bound.id) {
                     Some(n) if n > u32::MAX as i128 => {
                         return Err(Error::at(pos, "array is too large"));
                     }
-                    Some(n) if n > 0 => n as u32,
+                    Some(n) if n > 0 => Some(n as u32),
+                    Some(0) if outermost && matches!(context, Declarator::Member) => Some(0),
                     _ => {
                         return Err(Error::at(
                             pos,
@@ -780,7 +783,7 @@ impl<'a> Parser<'a, '_> {
         Ok(stmt)
     }
 
-    pub(super) fn string(&mut self, count: u32) -> Result<(DataRef, u32), Error> {
+    pub(super) fn string(&mut self, count: Option<u32>) -> Result<(DataRef, u32), Error> {
         let pos = self.tok.start;
         let start = self.data.bytes.len();
         while self.tok.kind == TokenKind::StringLiteral {
@@ -791,7 +794,7 @@ impl<'a> Parser<'a, '_> {
         }
         let len = self.data.bytes.len() - start;
         // An explicitly sized char array may omit just the trailing NUL.
-        let size = if count == 0 { len + 1 } else { count as usize };
+        let size = count.map_or(len + 1, |n| n as usize);
         if len > size {
             return Err(Error::at(pos, "string is too long for char array"));
         }

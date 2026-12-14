@@ -71,7 +71,8 @@ impl Ty {
 pub enum Kind {
     Scalar(Width),
     Pointer(Ty),
-    Array(Ty, u32),
+    // An omitted bound is incomplete. A trailing [0] member has known size zero.
+    Array(Ty, Option<u32>),
     Struct(usize),
     Function(usize),
 }
@@ -103,11 +104,19 @@ impl Layout {
     }
 
     pub fn complete_size(self, pos: u32) -> Result<u32, Error> {
-        if self.size == 0 {
+        if self.size == 0 && !matches!(self.kind, Kind::Array(_, Some(0))) {
             Err(Error::at(pos, "incomplete object type"))
         } else {
             Ok(self.size)
         }
+    }
+
+    pub fn stride(self, pos: u32) -> Result<u32, Error> {
+        let size = self.complete_size(pos)?;
+        if size == 0 {
+            return Err(Error::at(pos, "pointer arithmetic on a zero-length array"));
+        }
+        Ok(size)
     }
 }
 
@@ -201,7 +210,7 @@ impl<'a> Types<'a> {
         // must pass the original cursor, not a copy of the record.
         let cursor = types.new_struct(false);
         types.define_struct(cursor, Vec::new(), 24, 8, 0);
-        let list = types.intern(Kind::Array(cursor, 1), 24, 8);
+        let list = types.intern(Kind::Array(cursor, Some(1)), 24, 8);
         debug_assert_eq!(list, Ty::VA_LIST);
         types
     }
@@ -261,9 +270,9 @@ impl<'a> Types<'a> {
                 let target = self.composite(x, y)?;
                 Some(self.pointer(target))
             }
-            (Kind::Array(x, n), Kind::Array(y, m)) if n == m || n == 0 || m == 0 => {
+            (Kind::Array(x, n), Kind::Array(y, m)) if n == m || n.is_none() || m.is_none() => {
                 let element = self.composite(x, y)?;
-                self.array(element, n.max(m), 0).ok()
+                self.array(element, n.or(m), 0).ok()
             }
             (Kind::Function(i), Kind::Function(j)) => {
                 let (x, y) = (&self.signatures[i], &self.signatures[j]);
@@ -286,7 +295,7 @@ impl<'a> Types<'a> {
         self.intern(Kind::Pointer(target), 8, 8)
     }
 
-    pub fn array(&mut self, element: Ty, count: u32, pos: u32) -> Result<Ty, Error> {
+    pub fn array(&mut self, element: Ty, count: Option<u32>, pos: u32) -> Result<Ty, Error> {
         if self.flexible(element) {
             return Err(Error::at(
                 pos,
@@ -296,7 +305,7 @@ impl<'a> Types<'a> {
         let layout = self[element];
         let size = layout
             .complete_size(pos)?
-            .checked_mul(count)
+            .checked_mul(count.unwrap_or(0))
             .filter(|&size| size <= i32::MAX as u32)
             .ok_or_else(|| Error::at(pos, "array is too large"))?;
         Ok(self.intern(Kind::Array(element, count), size, layout.align))
@@ -370,7 +379,7 @@ impl<'a> Types<'a> {
         };
         self.records[index].flexible = fields
             .iter()
-            .any(|f| matches!(self[f.ty].kind, Kind::Array(_, 0)) || self.flexible(f.ty));
+            .any(|f| matches!(self[f.ty].kind, Kind::Array(_, None)) || self.flexible(f.ty));
         self.records[index].integer_bytes = integer_bytes;
         self.records[index].fields = fields;
         self.layouts[ty.0].size = size;

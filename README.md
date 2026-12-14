@@ -108,6 +108,9 @@ syscall
   null pointer constants. Pointer differences have type `long`.
 - **Arrays** with positive constant bounds, including multidimensional arrays,
   arrays of pointers and pointers to arrays. Indexing uses `a[i]`.
+  The last member of a struct with a preceding member can also have a
+  zero bound, as in Linux's `struct sysinfo`. It keeps its element
+  alignment and has size zero. Its elements need extra storage.
 - **Structs and unions** with aligned members, bit-fields, anonymous and
   nested records, flexible array members, self-referential pointers,
   whole-object assignment, `.` and `->`. Functions can take and return
@@ -164,10 +167,9 @@ syscall
 - **Real programs** tested against gcc include the Lua 5.4.8 interpreter and
   bytecode compiler and the SQLite 3.50.4 engine and shell.
   [Build and compare them locally](CONTRIBUTING.md#real-programs).
-  kqcc compiled 405 of 406 C files for Git 2.49.0, with gcc supplying
-  `builtin/gc.o`. Disabling `HAVE_SYSINFO` let kqcc compile all 406.
-  Both builds and mixed builds of Redis and BusyBox passed smoke tests
-  with the system linker.
+  kqcc compiled all 406 target C files for Git 2.49.0 with the original
+  headers and `HAVE_SYSINFO` enabled. Git and mixed builds of Redis
+  and BusyBox passed smoke tests with the system linker.
   [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
 - [Compilation benchmarks](#compilation-benchmarks) compare kqcc with
   gcc, clang and tcc on small files, generated C, Lua and SQLite.
@@ -453,7 +455,7 @@ Keep gcc as the reference and report any objects it still supplies.
 - [x] **24. Large-file redirects.** Preserve the declared types of
       `readdir` and `getrlimit` with `_FILE_OFFSET_BITS=64`. Check the
       calls against glibc and retry the 15 rejected Git files.
-- [ ] **25. Trailing zero-length arrays.** Match gcc's size, alignment
+- [x] **25. Trailing zero-length arrays.** Match gcc's size, alignment
       and member offsets for Linux's `struct sysinfo`. Build and test Git
       with its original header and zero gcc target objects.
 - [ ] **26. Static archives.** Read ordinary `.a` files in the built-in

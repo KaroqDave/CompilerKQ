@@ -406,7 +406,7 @@ impl<'a> Parser<'a, '_> {
             let anonymous = inline_record && self.tok.kind == Semi;
             loop {
                 let start = self.tok.start;
-                let (member, field_ty) = self.declarator(ast, base)?;
+                let (member, field_ty) = self.member_declarator(ast, base)?;
                 if !union && self.types.flexible(field_ty) {
                     return Err(Error::at(
                         start,
@@ -414,19 +414,23 @@ impl<'a> Parser<'a, '_> {
                     ));
                 }
                 let layout = self.types[field_ty];
-                let size = if matches!(layout.kind, Kind::Array(_, 0)) {
+                let size = if let Kind::Array(_, count @ (None | Some(0))) = layout.kind {
                     if union
                         || fields.is_empty()
                         || self.tok.kind != Semi
                         || self.peek_kind()? != RBrace
                     {
+                        let kind = if count.is_none() {
+                            "flexible"
+                        } else {
+                            "zero-length"
+                        };
                         return Err(Error::at(
                             start,
-                            "flexible array must be the last member of a nonempty struct",
+                            format!("{kind} array must be the last member of a nonempty struct"),
                         ));
                     }
-                    // C11 6.7.2.1: align the flexible member as usual, but
-                    // reserve no space for its elements in the fixed part.
+                    // Both tails affect alignment but contribute no storage.
                     0
                 } else {
                     layout.complete_size(start)?

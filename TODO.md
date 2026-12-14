@@ -77,7 +77,7 @@ Keep gcc as the reference and report any objects it still supplies.
 - [x] **24. Large-file redirects.** Preserve the declared types of
       `readdir` and `getrlimit` with `_FILE_OFFSET_BITS=64`. Check the
       calls against glibc and retry the 15 rejected Git files.
-- [ ] **25. Trailing zero-length arrays.** Match gcc's size, alignment
+- [x] **25. Trailing zero-length arrays.** Match gcc's size, alignment
       and member offsets for Linux's `struct sysinfo`. Build and test Git
       with its original header and zero gcc target objects.
 - [ ] **26. Static archives.** Read ordinary `.a` files in the built-in
@@ -128,16 +128,16 @@ Not planned: optimisation, other operating systems or processors, and C++.
 This is a copy of the [roadmap in the README](README.md#roadmap). Tick a step
 in both places when it is finished.
 
-## Next up — step 25
+## Next up — step 26
 
-After the [step 24 rebuild](CONTRIBUTING.md#git-redis-and-busybox), only
-`builtin/gc.c` needs gcc. At line 374 it declares a `struct sysinfo`
-whose final member is a zero-length array on x86-64 Linux.
+The [step 25 Git build](CONTRIBUTING.md#git-redis-and-busybox) uses
+kqcc for all 406 target C files. The system linker still handles
+Git's static archives and zlib.
 
-- [ ] Compare size, alignment and member offsets with gcc for a reduced
-      trailing zero-length array and the installed `struct sysinfo`.
-- [ ] Run the Git smoke tests with `HAVE_SYSINFO` enabled and require
-      kqcc to supply all 406 target objects.
+- [ ] Read ordinary `.a` archives and extract members on demand in
+      command-line order.
+- [ ] Compare repeated archives and ordering with the system linker
+      and test malformed archives.
 
 ## Review findings
 

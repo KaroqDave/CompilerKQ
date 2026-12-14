@@ -128,7 +128,7 @@ without `-DSQLITE_DISABLE_LFS`.
 
 #### Git, Redis and BusyBox
 
-Steps 23 and 24 tested the main executables from three larger projects. Use
+Steps 23 through 25 tested the main executables from three larger projects. Use
 freshly unpacked [Git 2.49.0](https://www.kernel.org/pub/software/scm/git/git-2.49.0.tar.xz),
 [Redis 7.2.7](https://download.redis.io/releases/redis-7.2.7.tar.gz) and
 [BusyBox 1.37.0](https://busybox.net/downloads/busybox-1.37.0.tar.bz2).
@@ -142,13 +142,12 @@ tools/large_programs.py -j16 git-2.49.0 redis-7.2.7 busybox-1.37.0
 ```
 
 On x86-64 Linux with gcc 16.2.1, glibc 2.44 and Linux 7.1 headers,
-all four step 24 runs matched the gcc reference. Counts cover C files for the
+all three step 25 runs matched the gcc reference. Counts cover C files for the
 named target, excluding host tools, assembly and Redis's bundled libraries.
 
 | Target | Compiled by kqcc | Kept from gcc | Smoke tests |
 |---|---:|---:|---|
-| Git | 405/406 | 1 | Initialise a repository, stage a file, write and read a tree, diff and status |
-| Git with `-UHAVE_SYSINFO` | 406/406 | 0 | Same checks against the original gcc build |
+| Git | 406/406 | 0 | Initialise a repository, stage a file, write and read a tree, diff and status |
 | Redis server | 24/93 | 69 | Upstream SHA-1, CRC64, byte order and zipmap tests |
 | BusyBox | 4/571 | 567 | `ash` arithmetic, `test` and `sort` |
 
@@ -160,7 +159,8 @@ and link with `gcc -no-pie`. Git needs zlib and the builds use archives,
 both outside the built-in linker's scope.
 
 The script reports the first error per rejected source, grouping identical
-diagnostics. A normal rejection leaves the gcc object in place. A crash,
+diagnostics. For Git the script requires every target object from kqcc.
+For Redis and BusyBox a normal rejection leaves the gcc object in place. A crash,
 timeout, missing required kqcc object, unexpected recompilation by gcc,
 failed command or difference in output fails the check. The smoke tests
 exercise only a subset of each project.
@@ -176,12 +176,13 @@ exercise only a subset of each project.
   the flag and compares directory reads and resource limits with gcc
   through both linkers.
 
-  On retry, 14 of the 15 files compiled. The remaining file,
-  `builtin/gc.c`, reached line 374, where it declares a `struct sysinfo`.
-  The Linux definition ends with a zero-length array, so gcc still
-  supplied `builtin/gc.o`. The second run keeps Git's original header
-  and large-file redirects and adds `-UHAVE_SYSINFO` to use Git's
-  fallback for estimating RAM.
+  Step 24 compiled 405 files. The last file, `builtin/gc.c`, declares
+  a `struct sysinfo` to read the amount of RAM. Step 25 accepts the
+  zero-length array at the end of that struct. With the installed
+  Linux headers, [the layout test](tests/run/sysinfo.c) found the same
+  size (112 bytes), alignment (8 bytes) and offset of `_f` (108 bytes)
+  as gcc. It also calls `sysinfo` through glibc. The Git build now keeps
+  the original header and checks that `HAVE_SYSINFO` is enabled.
 - **Redis** uses libc allocation, disables systemd and enables
   `REDIS_TEST`. The tests run inside `redis-server` without starting a
   network service. Defining `__linux` makes `setproctitle.c` emit its
