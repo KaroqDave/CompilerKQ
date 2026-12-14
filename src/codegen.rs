@@ -425,6 +425,7 @@ impl Codegen {
                 self.expr(ast, operand);
                 match op {
                     UnaryOp::Plus => {}
+                    UnaryOp::ByteSwap => self.asm.byte_swap(width),
                     UnaryOp::ClzLong => self.asm.clz_long(),
                     UnaryOp::Negate if width == Width::LongDouble => self.asm.negate_extended(),
                     UnaryOp::Negate if width.floating() => self.asm.flip_sign(width.wide()),
@@ -1173,6 +1174,15 @@ impl Asm {
         }
         self.rex_w(wide);
         self.code.extend([0xF7, if unsigned { 0xF1 } else { 0xF9 }]);
+    }
+
+    fn byte_swap(&mut self, width: Width) {
+        if width == Width::UShort {
+            self.code.extend([0x86, 0xe0]); // xchg al, ah
+        } else {
+            self.rex_w(width.wide());
+            self.code.extend([0x0f, 0xc8]); // bswap eax or rax
+        }
     }
 
     fn clz_long(&mut self) {

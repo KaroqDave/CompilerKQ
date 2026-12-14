@@ -901,6 +901,27 @@ impl Parser<'_, '_> {
                     }
                 }
                 let is_call = self.tok.kind == TokenKind::LParen;
+                if is_call && name.starts_with("__b") {
+                    let swap = match name {
+                        "__builtin_bswap16" | "__bswap_16" => Some(Ty::USHORT),
+                        "__builtin_bswap32" | "__bswap_32" => Some(Ty::UINT),
+                        "__builtin_bswap64" | "__bswap_64" => Some(Ty::ULONG),
+                        _ => None,
+                    };
+                    if let Some(ty) = swap {
+                        self.bump()?;
+                        let pos = self.tok.start;
+                        let arg = self.assignment(ast)?;
+                        self.expect(TokenKind::RParen, "')'")?;
+                        let arg = self.convert(ast, ty, arg, pos)?;
+                        return self.node(
+                            ast,
+                            Expr::Unary(UnaryOp::ByteSwap, arg.id, self.types[ty].width()),
+                            ty,
+                            arg.height + 1,
+                        );
+                    }
+                }
                 if is_call && name == "__builtin_clzl" {
                     self.bump()?;
                     let pos = self.tok.start;

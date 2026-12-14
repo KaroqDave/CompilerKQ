@@ -148,3 +148,24 @@ reaches a byte swap. Two sources exposed GNU comma pasting.
 | `networking/wget.c` | `1225:4 pasting ',' and 'target' does not form a preprocessing token` |
 | `shell/ash.c` | `2976:2 pasting ',' and 'dest' does not form a preprocessing token` |
 | `shell/hush.c` | `11612:13 call to undeclared function 'alloca'` |
+
+## Step 42 (554/571)
+
+`coreutils/dd.c`, `loginutils/vlock.c`, `miscutils/seedrng.c`,
+`miscutils/ubi_tools.c`, `networking/ifplugd.c`, `networking/libiproute/ipneigh.c`,
+`networking/libiproute/iproute.c`, `networking/nbd-client.c`,
+`networking/nslookup.c`, `networking/tls.c`, `networking/tls_aes.c`,
+`networking/tls_aesgcm.c`, `networking/tls_sp_c32.c`, `networking/udhcp/dhcpd.c`,
+`networking/udhcp/dumpleases.c`, `runit/runsv.c`, `runit/sv.c`,
+`sysklogd/syslogd_and_logger.c`, `util-linux/acpid.c`, `util-linux/readprofile.c`,
+`util-linux/volume_id/cramfs.c`, `util-linux/volume_id/hfs.c`,
+`util-linux/volume_id/sysv.c`.
+
+GDB reached `dd_main` on 769 binary bytes. Swapped bytes, cksum, MD5
+and SHA-256 matched gcc. The latter two still use gcc objects. The
+remaining incomplete type in iplink is `void` in pointer arithmetic,
+not a missing Linux record.
+
+| Source | First error |
+|---|---|
+| `libbb/hash_md5_sha.c` | `1316:28 use of undeclared variable 'sha1_process_block64_shaNI'` |

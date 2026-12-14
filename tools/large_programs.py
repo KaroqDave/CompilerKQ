@@ -35,16 +35,10 @@ REQUIRED = {
 }
 
 BUSYBOX_REMAINING = set("""
-coreutils/dd.o coreutils/md5_sha1_sum.o libbb/getopt32.o libbb/hash_md5_sha.o libbb/pw_encrypt.o
-libbb/unicode.o libbb/xconnect.o libpwdgrp/uidgid_get.o loginutils/vlock.o miscutils/hdparm.o
-miscutils/seedrng.o miscutils/ubi_tools.o networking/httpd.o networking/ifplugd.o
-networking/inetd.o networking/libiproute/iplink.o networking/libiproute/ipneigh.o
-networking/libiproute/iproute.o networking/nbd-client.o networking/nslookup.o networking/tls.o
-networking/tls_aes.o networking/tls_aesgcm.o networking/tls_sp_c32.o networking/udhcp/dhcpd.o
-networking/udhcp/dumpleases.o networking/wget.o procps/top.o runit/runsv.o runit/sv.o shell/ash.o
-shell/hush.o shell/math.o sysklogd/syslogd_and_logger.o util-linux/acpid.o util-linux/hwclock.o
-util-linux/readprofile.o util-linux/volume_id/cramfs.o util-linux/volume_id/hfs.o
-util-linux/volume_id/sysv.o
+coreutils/md5_sha1_sum.o libbb/getopt32.o libbb/hash_md5_sha.o libbb/pw_encrypt.o libbb/unicode.o
+libbb/xconnect.o libpwdgrp/uidgid_get.o miscutils/hdparm.o networking/httpd.o networking/inetd.o
+networking/libiproute/iplink.o networking/wget.o procps/top.o shell/ash.o shell/hush.o
+shell/math.o util-linux/hwclock.o
 """.split())
 
 BUSYBOX_CASES = [
@@ -57,6 +51,10 @@ BUSYBOX_CASES = [
     (0, ["sort", "-k2,2n", "keys"]),
     (1, ["sort", "-c", "input"]),
     (2, ["sort", "missing"]),
+    (0, ["dd", "if=binary", "conv=swab", "status=none"]),
+    (0, ["cksum", "binary"]),
+    (0, ["md5sum", "binary"]),
+    (0, ["sha256sum", "binary"]),
     (0, ["find", "input", "-type", "f", "-print"]),
     (0, ["unzip", "-p", "valid.zip"]),
     (1, ["unzip", "-p", "truncated.zip"]),
@@ -342,6 +340,7 @@ def smoke(exe):
         # Little-endian x87 values 1 + 2^-60 and 2^12000, each padded to 16 bytes.
         (Path(work) / "extended").write_bytes(bytes.fromhex(
             "0800000000000080 ff3f 000000000000 0000000000000080 df6e 000000000000"))
+        (Path(work) / "binary").write_bytes(bytes(range(256)) * 3 + b"X")
         archive = Path(work) / "valid.zip"
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as out:
             out.writestr("payload", bytes(range(256)) * 16)

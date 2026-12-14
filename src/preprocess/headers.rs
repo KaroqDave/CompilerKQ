@@ -93,6 +93,18 @@ impl Declarations {
         {
             return false;
         }
+        // Some libraries omit extern on prototypes. glibc also provides
+        // initialized name tables when SYSLOG_NAMES is defined.
+        if self.current[0].text.as_ref() != "static"
+            && (self
+                .current
+                .windows(2)
+                .any(|pair| pair[0].kind == TokenKind::Ident && pair[1].kind == TokenKind::LParen)
+                || matches!(self.current.as_slice(), [_, name, open, ..] if name.kind==TokenKind::Ident && open.kind==TokenKind::LBracket)
+                    && self.current.iter().any(|t| t.kind == TokenKind::Assign))
+        {
+            return true;
+        }
         matches!(
             self.current[0].text.as_bytes(),
             b"typedef" | b"struct" | b"union" | b"enum" | b"extern"

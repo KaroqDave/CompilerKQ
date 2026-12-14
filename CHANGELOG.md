@@ -123,6 +123,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Implement 16-, 32- and 64-bit byte swaps and import Linux signed
+  types, system prototypes without extern and initialized syslog tables.
+
 - Support typeof, the GNU omitted conditional operand and integer statement
   expressions with local declarations, assignments and if statements.
 

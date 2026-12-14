@@ -599,7 +599,7 @@ fn keyword(word: &[u8]) -> Option<TokenKind> {
         b"long" => KwLong,
         b"restrict" => KwRestrict,
         b"short" => KwShort,
-        b"signed" => KwSigned,
+        b"signed" | b"__signed__" => KwSigned,
         b"sizeof" => KwSizeof,
         b"static" => KwStatic,
         b"switch" => KwSwitch,

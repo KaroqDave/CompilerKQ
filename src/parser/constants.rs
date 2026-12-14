@@ -129,6 +129,12 @@ fn evaluate(ast: &Ast, id: ExprId) -> Option<Value> {
         Expr::Unary(op, arg, width) => match (op, eval(arg)?) {
             (UnaryOp::LogicalNot, v) => Value::boolean(!v.truth()),
             (UnaryOp::Plus, v) => v,
+            (UnaryOp::ByteSwap, Integer(n)) => Integer(match width {
+                Width::UShort => (n as u16).swap_bytes().into(),
+                Width::UInt => (n as u32).swap_bytes().into(),
+                Width::ULong => (n as u64).swap_bytes().into(),
+                _ => unreachable!(),
+            }),
             (UnaryOp::ClzLong, Integer(n)) if n != 0 => Integer((n as u64).leading_zeros().into()),
             (UnaryOp::Negate, Floating(n)) => Floating(-n),
             (UnaryOp::Negate, Extended(n)) => Extended(n.negated()),

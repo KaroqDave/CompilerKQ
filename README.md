@@ -171,6 +171,9 @@ syscall
   expressions.
 - **Constants:** decimal, hex and octal integers with `U`, `L` and `LL`
   suffixes, decimal and hex floating constants, and `_Static_assert`.
+- Byte swaps through `<byteswap.h>` and the 16-, 32- and 64-bit GNU
+  builtins. System headers can supply `__signed__` types, prototypes
+  without `extern` and initialized arrays such as `prioritynames`.
 - `//` and `/* */` comments.
 - **Lexical scanning** uses [SSE2](CONTRIBUTING.md#lexical-scanning) to
   check whether a file needs preprocessing and to find line endings and
@@ -223,7 +226,7 @@ syscall
   kqcc compiles all 93 Redis server files. The bundled libraries and
   final link still use gcc. Threaded I/O, commands and four database
   reloads matched gcc over a private Unix socket.
-  kqcc compiles 531 of 571 BusyBox files,
+  kqcc compiles 554 of 571 BusyBox files,
   including the `test`, `sort` and `od` implementations. BusyBox exit status,
   output and diagnostics matched gcc on successful and failing commands.
   [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
@@ -265,6 +268,9 @@ Other differences from C11:
   asking gcc for its include directory. Linking uses no external tools.
 - Dynamic executables use `/lib64/ld-linux-x86-64.so.2` and the installed
   glibc libraries. Self-contained programs need neither headers nor libc.
+- Byte swaps through `<byteswap.h>` and the 16-, 32- and 64-bit GNU
+  builtins. System headers can supply `__signed__` types, prototypes
+  without `extern` and initialized arrays such as `prioritynames`.
 - `-lz` uses the installed `libz.so.1`. The tests need zlib development
   files, gcc, GNU `ar`, GNU `timeout` and `sh`.
 
@@ -458,7 +464,7 @@ headers, macro expansion and native multi-file builds separately.
 ## Roadmap
 
 Next up is [compiling all of Redis and BusyBox](#compiling-all-of-redis-and-busybox),
-starting with step 42.
+starting with step 43.
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
 - [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
@@ -630,7 +636,7 @@ runs. A file can expose another error once its first one is fixed.
       and `if` statements in `get_unaligned_be32` and `xvfork`. Add
       `typeof` and the omitted middle operand in `a ?: b`. Test side
       effects and check that `a` runs once.
-- [ ] **42. Byte swaps and system headers.** Support the 16-, 32- and
+- [x] **42. Byte swaps and system headers.** Support the 16-, 32- and
       64-bit byte swaps and resolve remaining incomplete Linux types
       and missing declarations such as `prioritynames`. Compare
       `dd conv=swab` and checksums on binary input with gcc.

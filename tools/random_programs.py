@@ -101,6 +101,7 @@ static int fold(int n, ...) {{
     typeof(n) once = 0;
     if ((once++ ?: 2) != 2 || once != 1) exit(1);
     if (({{ int k; k = once; if (k) k += 1; k; }}) != 2) exit(1);
+    if (__builtin_bswap64(__builtin_bswap64(word)) != word) exit(1);
     if ((Word)&pending[1] % 64 || sizeof(pending) != 128) exit(1);
     if ((unsigned long)v % {align}) exit(1);
     switch (n & 3) {{
