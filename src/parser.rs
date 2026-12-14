@@ -74,6 +74,7 @@ pub struct Parser<'a, 'input> {
     depth: u32,
 
     // Lists under construction, shared by all nesting levels.
+    declarators: declarations::Declarators,
     pending_exprs: Vec<Argument>,
     pending_stmts: Vec<StmtId>,
 }
@@ -178,6 +179,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             case_values: Default::default(),
             labels: HashMap::new(),
             depth: 0,
+            declarators: Default::default(),
             pending_exprs: Vec::new(),
             pending_stmts: Vec::new(),
         }
@@ -362,8 +364,7 @@ impl<'a, 'input> Parser<'a, 'input> {
         let pos = self.bump()?.start;
         self.expect(TokenKind::LParen, "'('")?;
         let start = self.tok.start;
-        let value = self.expr(ast)?;
-        self.expect(TokenKind::RParen, "')'")?;
+        let value = self.finish_paren_expr(ast)?;
         if !value.ty.integer() {
             return Err(Error::at(
                 start,
@@ -644,16 +645,15 @@ impl<'a, 'input> Parser<'a, 'input> {
         Ok(body)
     }
 
-    fn paren_expr(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
-        self.expect(TokenKind::LParen, "'('")?;
+    fn finish_paren_expr(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         let value = self.expr(ast)?;
         self.expect(TokenKind::RParen, "')'")?;
         Ok(value)
     }
 
     fn condition(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
-        let pos = self.tok.start;
-        let value = self.paren_expr(ast)?;
+        let pos = self.expect(TokenKind::LParen, "'('")?.start;
+        let value = self.finish_paren_expr(ast)?;
         self.truth(ast, value, pos)
     }
 
@@ -662,14 +662,18 @@ impl<'a, 'input> Parser<'a, 'input> {
     /// Goes one nesting level deeper. The caller subtracts from `depth` again
     /// when it is done; after an error nobody looks at `depth` any more.
     fn enter(&mut self) -> Result<(), Error> {
-        self.depth += 1;
-        self.check_depth(self.depth)
+        self.enter_at(self.tok.start)
     }
 
-    fn check_depth(&self, depth: u32) -> Result<(), Error> {
+    fn enter_at(&mut self, pos: u32) -> Result<(), Error> {
+        self.depth += 1;
+        Self::check_depth(self.depth, pos)
+    }
+
+    fn check_depth(depth: u32, pos: u32) -> Result<(), Error> {
         if depth > MAX_DEPTH {
             return Err(Error::at(
-                self.tok.start,
+                pos,
                 format!("nesting is too deep: the limit is {MAX_DEPTH} levels"),
             ));
         }
@@ -701,12 +705,16 @@ impl<'a, 'input> Parser<'a, 'input> {
 
     /// The error for finding the current token where `what` should be.
     fn unexpected(&self, what: &str) -> Error {
-        let msg = match self.tok.kind {
+        self.unexpected_at(self.tok, what)
+    }
+
+    fn unexpected_at(&self, tok: Token, what: &str) -> Error {
+        let msg = match tok.kind {
             TokenKind::Eof => format!("expected {what}, found end of file"),
-            TokenKind::KwOther => format!("'{}' is not supported yet", self.text(self.tok)),
-            _ => format!("expected {what}, found '{}'", self.text(self.tok)),
+            TokenKind::KwOther => format!("'{}' is not supported yet", self.text(tok)),
+            _ => format!("expected {what}, found '{}'", self.text(tok)),
         };
-        Error::at(self.tok.start, msg)
+        Error::at(tok.start, msg)
     }
 
     fn text(&self, tok: Token) -> &'a str {
@@ -782,12 +790,13 @@ fn plural(n: usize, noun: &str) -> String {
 pub(crate) fn integer_literal(text: &str) -> Result<(u64, &str), String> {
     let body = text.trim_end_matches(['u', 'U', 'l', 'L']);
     let suffix = &text[body.len()..];
-    let suffix_ok = matches!(
-        suffix.to_ascii_lowercase().as_str(),
-        "" | "u" | "l" | "ul" | "lu" | "ll" | "ull" | "llu"
-    ) && !suffix.contains("lL")
-        && !suffix.contains("Ll");
-    if !suffix_ok {
+    // One unsigned suffix can precede or follow a long suffix. Both
+    // letters in a long long suffix must have the same case.
+    let longs = suffix
+        .strip_prefix(['u', 'U'])
+        .or_else(|| suffix.strip_suffix(['u', 'U']))
+        .unwrap_or(suffix);
+    if !matches!(longs, "" | "l" | "L" | "ll" | "LL") {
         return Err(format!("invalid suffix '{suffix}' on integer constant"));
     }
 

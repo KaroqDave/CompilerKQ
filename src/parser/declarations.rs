@@ -8,7 +8,15 @@ use super::*;
 enum Derived {
     Pointer,
     Array(u32, u32),
-    Function(Vec<Ty>, bool, u32),
+    Function(usize, bool, u32),
+}
+
+// Nested declarators push their parts and parameter types above the
+// enclosing declarator. Each function part records where its list starts.
+#[derive(Default)]
+pub(super) struct Declarators {
+    parts: Vec<Derived>,
+    params: Vec<Ty>,
 }
 
 // Only the first declarator at file scope can introduce a function body.
@@ -36,6 +44,7 @@ pub struct HeaderTypes<'a> {
     incomplete: Vec<Ty>,
     tags: Vec<(&'a str, Ty)>,
     names: specifiers::Names<'a>,
+    declarators: Declarators,
 }
 
 impl<'a> HeaderTypes<'a> {
@@ -60,12 +69,16 @@ impl<'a> HeaderTypes<'a> {
         let mut parser = Parser::with_types(lexer, tok, types);
         parser.tags = std::mem::take(&mut self.tags);
         parser.names = std::mem::take(&mut self.names);
+        parser.declarators = std::mem::take(&mut self.declarators);
         let accepted = matches!(parser.next_function(&mut self.ast), Ok(None));
         if !accepted {
+            parser.declarators.parts.clear();
+            parser.declarators.params.clear();
             parser.tags.truncate(before.0);
             parser.names.truncate(before.1);
             parser.types.rollback(checkpoint, &self.incomplete);
         }
+        self.declarators = parser.declarators;
         self.types = Some(parser.types);
         self.tags = parser.tags;
         self.names = parser.names;
@@ -381,12 +394,12 @@ impl<'a> Parser<'a, '_> {
         mut ty: Ty,
         context: &mut Declarator,
     ) -> Result<(Option<Token>, Ty), Error> {
-        let mut parts = Vec::new();
-        let name = self.declarator_parts(ast, &mut parts, context)?;
+        let base = self.declarators.parts.len();
+        let name = self.declarator_parts(ast, base, context)?;
         if matches!(context, Declarator::External(Some(_))) && self.tok.kind != TokenKind::LBrace {
             self.pop_scope();
         }
-        for part in parts.into_iter().rev() {
+        for part in self.declarators.parts.drain(base..).rev() {
             ty = match part {
                 Derived::Pointer => self.types.pointer(ty),
                 Derived::Array(count, pos) => {
@@ -395,7 +408,7 @@ impl<'a> Parser<'a, '_> {
                     }
                     self.types.array(ty, count, pos)?
                 }
-                Derived::Function(params, variadic, pos) => {
+                Derived::Function(param_start, variadic, pos) => {
                     let pos = name.map_or(pos, |token| token.start);
                     match self.types[ty].kind {
                         Kind::Array(..) => {
@@ -407,7 +420,12 @@ impl<'a> Parser<'a, '_> {
                         Kind::Struct(_) => {
                             return Err(Error::at(pos, "functions must return a scalar type"));
                         }
-                        _ => self.types.function(&params, ty, variadic),
+                        _ => {
+                            let list = &mut self.declarators.params;
+                            let function = self.types.function(&list[param_start..], ty, variadic);
+                            list.truncate(param_start);
+                            function
+                        }
                     }
                 }
             };
@@ -418,16 +436,17 @@ impl<'a> Parser<'a, '_> {
     fn parameter_list(
         &mut self,
         ast: &mut Ast,
-        parts: &mut Vec<Derived>,
+        base: usize,
         context: &mut Declarator,
         start: u32,
     ) -> Result<(), Error> {
         self.enter()?;
-        let definition = parts.is_empty() && matches!(context, Declarator::External(_));
+        let definition =
+            self.declarators.parts.len() == base && matches!(context, Declarator::External(_));
         let frame_max = self.frame_max;
         self.push_scope();
         self.frame_used = 0;
-        let mut params = Vec::new();
+        let param_start = self.declarators.params.len();
         let mut bindings = Parameters::default();
         let mut regs = Registers::default();
         let mut variadic = false;
@@ -440,7 +459,10 @@ impl<'a> Parser<'a, '_> {
                 let base = self.specifier(ast)?;
                 let (param, ty) = self.declarator(ast, base)?;
                 if ty == Ty::VOID {
-                    if params.is_empty() && param.is_none() && self.tok.kind == TokenKind::RParen {
+                    if self.declarators.params.len() == param_start
+                        && param.is_none()
+                        && self.tok.kind == TokenKind::RParen
+                    {
                         break;
                     }
                     return Err(Error::at(
@@ -480,7 +502,7 @@ impl<'a> Parser<'a, '_> {
                     self.add_local(token, slot, ty)?;
                 }
                 bindings.last = param;
-                params.push(ty);
+                self.declarators.params.push(ty);
                 if !self.eat(TokenKind::Comma)? {
                     break;
                 }
@@ -498,14 +520,16 @@ impl<'a> Parser<'a, '_> {
             self.pop_scope();
             self.frame_max = frame_max;
         }
-        parts.push(Derived::Function(params, variadic, start));
+        self.declarators
+            .parts
+            .push(Derived::Function(param_start, variadic, start));
         Ok(())
     }
 
     fn declarator_parts(
         &mut self,
         ast: &mut Ast,
-        parts: &mut Vec<Derived>,
+        base: usize,
         context: &mut Declarator,
     ) -> Result<Option<Token>, Error> {
         let mut stars = 0;
@@ -526,11 +550,11 @@ impl<'a> Parser<'a, '_> {
             if matches!(context, Declarator::TypeName | Declarator::Parameter)
                 && (self.tok.kind == TokenKind::RParen || self.starts_type())
             {
-                self.parameter_list(ast, parts, context, start)?;
+                self.parameter_list(ast, base, context, start)?;
                 None
             } else {
                 self.enter()?;
-                let name = self.declarator_parts(ast, parts, context)?;
+                let name = self.declarator_parts(ast, base, context)?;
                 self.expect(TokenKind::RParen, "')'")?;
                 self.depth -= 1;
                 name
@@ -544,14 +568,14 @@ impl<'a> Parser<'a, '_> {
         loop {
             if self.tok.kind == TokenKind::LParen {
                 let start = self.bump()?.start;
-                self.parameter_list(ast, parts, context, start)?;
+                self.parameter_list(ast, base, context, start)?;
                 continue;
             }
             if !self.eat(TokenKind::LBracket)? {
                 break;
             }
             let mut minimum = false;
-            if parts.is_empty() && matches!(context, Declarator::Parameter) {
+            if self.declarators.parts.len() == base && matches!(context, Declarator::Parameter) {
                 loop {
                     match self.tok.kind {
                         TokenKind::KwStatic if !minimum => minimum = true,
@@ -580,9 +604,11 @@ impl<'a> Parser<'a, '_> {
                 }
             };
             self.expect(TokenKind::RBracket, "']'")?;
-            parts.push(Derived::Array(count, pos));
+            self.declarators.parts.push(Derived::Array(count, pos));
         }
-        parts.extend((0..stars).map(|_| Derived::Pointer));
+        self.declarators
+            .parts
+            .extend((0..stars).map(|_| Derived::Pointer));
         Ok(name)
     }
 
@@ -688,5 +714,35 @@ impl<'a> Parser<'a, '_> {
         }
         self.data.bytes.resize(start + size, 0);
         Ok((DataRef::Bytes(start as u32), size as u32))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejected_prototype_does_not_leave_a_callback_type() {
+        let mut headers = HeaderTypes::default();
+        let mut accepts = |src: &'static [u8]| {
+            let mut lexer = Lexer::new(src);
+            let mut tokens = Vec::new();
+            loop {
+                let token = lexer.next_token().unwrap();
+                if token.kind == TokenKind::Eof {
+                    break;
+                }
+                tokens.push(token);
+            }
+            headers.accepts(src, 0, &tokens)
+        };
+        assert!(accepts(b"typedef long Existing(double);"));
+        assert!(!accepts(
+            b"extern int bad(int, int (*)(long), long double);"
+        ));
+        assert!(accepts(b"typedef int Callback(long);"));
+        assert!(accepts(b"typedef long Existing(double);"));
+        assert!(accepts(b"typedef int Callback(long);"));
+        assert!(!accepts(b"typedef int Callback(long, ...);"));
     }
 }

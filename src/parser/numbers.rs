@@ -3,6 +3,14 @@
 use super::{Expr, Ty, Width, integer_literal};
 
 pub(super) fn literal(text: &str) -> Result<(Expr, Ty), String> {
+    // A leading zero on a longer spelling requires the octal,
+    // hexadecimal or floating rules.
+    if text.len() == 1 || !text.starts_with('0') {
+        if let Ok(value) = text.parse::<i32>() {
+            return Ok((Expr::Int(value), Ty::INT));
+        }
+    }
+
     let hex = text.starts_with("0x") || text.starts_with("0X");
     let exponent = if hex { ['p', 'P'] } else { ['e', 'E'] };
     if text.contains('.') || text.contains(exponent) {

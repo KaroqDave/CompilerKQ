@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Speed up parsing by scanning parenthesised operands once, simplifying
+  integer conversions, reusing declarator storage and indexing function
+  signatures.
+
 - Refresh the five serial compilation benchmarks after step 16 and
   report extended benchmark results and compiler profiles.
 

@@ -7,7 +7,7 @@ use std::ops::Index;
 use crate::ast::{BitField, Width};
 use crate::diag::Error;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Ty(usize);
 
 impl Ty {
@@ -151,6 +151,9 @@ pub struct Types<'a> {
     derived: HashMap<Kind, Ty>,
     records: Vec<Record<'a>>,
     signatures: Vec<Signature>,
+    // Sorted by result, variadic flag and parameter types. The layouts
+    // and signatures themselves keep stable indices in declaration order.
+    function_types: Vec<Ty>,
 }
 
 impl Index<Ty> for Types<'_> {
@@ -169,6 +172,7 @@ impl<'a> Types<'a> {
             derived: HashMap::new(),
             records: Vec::new(),
             signatures: Vec::new(),
+            function_types: Vec::new(),
         };
         for (width, size) in [
             (Bool, 1),
@@ -214,12 +218,15 @@ impl<'a> Types<'a> {
         // Remove interned keys too: their indices may be reused by the next
         // declaration, including arrays sized from a rejected definition.
         for layout in self.layouts.drain(checkpoint.layouts..) {
-            if !matches!(layout.kind, Kind::Struct(_)) {
+            if matches!(layout.kind, Kind::Pointer(_) | Kind::Array(..)) {
                 self.derived.remove(&layout.kind);
             }
         }
         self.records.truncate(checkpoint.records);
-        self.signatures.truncate(checkpoint.signatures);
+        if self.signatures.len() > checkpoint.signatures {
+            self.function_types.retain(|ty| ty.0 < checkpoint.layouts);
+            self.signatures.truncate(checkpoint.signatures);
+        }
         for &ty in incomplete {
             let layout = &mut self.layouts[ty.0];
             let Kind::Struct(index) = layout.kind else {
@@ -296,19 +303,27 @@ impl<'a> Types<'a> {
     }
 
     pub fn function(&mut self, params: &[Ty], result: Ty, variadic: bool) -> Ty {
-        let index = self
-            .signatures
-            .iter()
-            .position(|s| s.result == result && s.variadic == variadic && s.params == params)
-            .unwrap_or_else(|| {
-                self.signatures.push(Signature {
-                    params: params.to_vec(),
-                    result,
-                    variadic,
-                });
-                self.signatures.len() - 1
-            });
-        self.intern(Kind::Function(index), 0, 1)
+        let key = (result, variadic, params);
+        let at = match self.function_types.binary_search_by_key(&key, |&ty| {
+            let sig = self.signature(ty);
+            (sig.result, sig.variadic, sig.params.as_slice())
+        }) {
+            Ok(i) => return self.function_types[i],
+            Err(i) => i,
+        };
+        let ty = Ty(self.layouts.len());
+        self.layouts.push(Layout {
+            kind: Kind::Function(self.signatures.len()),
+            size: 0,
+            align: 1,
+        });
+        self.signatures.push(Signature {
+            params: params.to_vec(),
+            result,
+            variadic,
+        });
+        self.function_types.insert(at, ty);
+        ty
     }
 
     pub fn signature(&self, ty: Ty) -> &Signature {

@@ -830,6 +830,21 @@ fn incremental_ignores_damaged_snapshots_and_skips_preprocessing_only() {
 }
 
 #[test]
+fn parenthesized_operands_are_scanned_once() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("parentheses");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("input.c"),
+        "int f(int x) { return ((int)(x)) + sizeof(x); }\n",
+    )
+    .unwrap();
+    let result = driver(&dir, &["--stats", "-c", "input.c"]);
+    let stats = text(&result.stderr);
+    assert!(result.status.success(), "{stats}");
+    assert!(stats.contains("tokens scanned: 23\n"), "{stats}");
+}
+
+#[test]
 fn stats_combine_workers_without_changing_output() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stats");
     fs::create_dir_all(&dir).unwrap();

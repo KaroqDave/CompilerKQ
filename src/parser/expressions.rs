@@ -11,7 +11,7 @@ impl Parser<'_, '_> {
         ty: Ty,
         height: u32,
     ) -> Result<ParsedExpr, Error> {
-        self.check_depth(self.depth + height)?;
+        Self::check_depth(self.depth + height, self.tok.start)?;
         let place = matches!(expr, Expr::Local(..) | Expr::Global(..) | Expr::Deref(..));
         Ok(ParsedExpr {
             id: ast.add_expr(expr),
@@ -97,6 +97,7 @@ impl Parser<'_, '_> {
 
     // Extended integer types retain their precision after promotion. Use
     // the same truncation as a field store, without accessing any storage.
+    #[inline]
     fn field_result(
         &self,
         ast: &mut Ast,
@@ -293,29 +294,38 @@ impl Parser<'_, '_> {
         pos: u32,
     ) -> Result<ParsedExpr, Error> {
         use BinaryOp::*;
+        if left.ty.arithmetic() && right.ty.arithmetic() {
+            // Equal, already promoted integers need no conversions,
+            // including for shifts. Bit-fields have their own precision.
+            let (ty, field) = if left.ty == right.ty
+                && left.ty.integer()
+                && left.ty.promote() == left.ty
+                && left.bitfield.is_none()
+                && right.bitfield.is_none()
+            {
+                (left.ty, None)
+            } else {
+                let (ty, field) = self.arithmetic_type(op, left, right, pos)?;
+                left = self.arithmetic_operand(ast, ty, field, left)?;
+                right = self.arithmetic_operand(ast, ty, field, right)?;
+                (ty, field)
+            };
+            let comparison = matches!(op, Eq | Ne | Lt | Le | Gt | Ge);
+            let value = self.node(
+                ast,
+                Expr::Binary(op, left.id, right.id, self.types[ty].width()),
+                if comparison { Ty::INT } else { ty },
+                1 + left.height.max(right.height),
+            )?;
+            return self.field_result(ast, value, if comparison { None } else { field });
+        }
         left.ty = self.types.decay(left.ty);
         right.ty = self.types.decay(right.ty);
         if op == Add && left.ty.integer() && matches!(self.types[right.ty].kind, Kind::Pointer(_)) {
             std::mem::swap(&mut left, &mut right);
         }
         let invalid = || Error::at(pos, "invalid operands for binary operator");
-        let mut result_field = None;
-        let (op, result, width) = match (self.types[left.ty].kind, self.types[right.ty].kind) {
-            _ if left.ty.arithmetic() && right.ty.arithmetic() => {
-                let (ty, field) = self.arithmetic_type(op, left, right, pos)?;
-                left = self.arithmetic_operand(ast, ty, field, left)?;
-                right = self.arithmetic_operand(ast, ty, field, right)?;
-                (
-                    op,
-                    if matches!(op, Eq | Ne | Lt | Le | Gt | Ge) {
-                        Ty::INT
-                    } else {
-                        result_field = field;
-                        ty
-                    },
-                    self.types[ty].width(),
-                )
-            }
+        let (op, result) = match (self.types[left.ty].kind, self.types[right.ty].kind) {
             (Kind::Pointer(target), _) if right.ty.integer() && matches!(op, Add | Sub) => {
                 let stride = self.types[target].complete_size(pos)?;
                 right = self.cast(ast, Ty::LONG, right)?;
@@ -326,7 +336,6 @@ impl Parser<'_, '_> {
                         PtrSub(stride)
                     },
                     left.ty,
-                    Width::Pointer,
                 )
             }
             (Kind::Pointer(target), Kind::Pointer(other))
@@ -353,7 +362,6 @@ impl Parser<'_, '_> {
                     } else {
                         Ty::INT
                     },
-                    Width::Pointer,
                 )
             }
             _ if matches!(op, Eq | Ne)
@@ -370,29 +378,16 @@ impl Parser<'_, '_> {
                 } else if right.ty.integer() {
                     right = self.cast(ast, left.ty, right)?;
                 }
-                (
-                    if op == Eq { PtrEq } else { PtrNe },
-                    Ty::INT,
-                    Width::Pointer,
-                )
+                (if op == Eq { PtrEq } else { PtrNe }, Ty::INT)
             }
             _ => return Err(invalid()),
         };
-        let value = self.node(
+        self.node(
             ast,
-            Expr::Binary(op, left.id, right.id, width),
+            Expr::Binary(op, left.id, right.id, Width::Pointer),
             result,
             1 + left.height.max(right.height),
-        )?;
-        self.field_result(ast, value, result_field)
-    }
-
-    fn parenthesized_type(&mut self) -> Result<bool, Error> {
-        if self.tok.kind != TokenKind::LParen {
-            return Ok(false);
-        }
-        let next = self.lexer.peek()?;
-        Ok(self.is_type_token(next))
+        )
     }
 
     // Keep types and names introduced by the operand, but discard its
@@ -418,9 +413,15 @@ impl Parser<'_, '_> {
 
     fn unary(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         use TokenKind::*;
-        if self.parenthesized_type()? {
-            self.enter()?;
+        // Casts, compound literals and grouped expressions all consume
+        // the opening parenthesis. Decide between them on the next token.
+        if self.tok.kind == LParen {
             let pos = self.bump()?.start;
+            if !self.is_type_token() {
+                let value = self.finish_paren_expr(ast)?;
+                return self.postfix(ast, value);
+            }
+            self.enter_at(pos)?;
             let ty = self.type_name(ast)?;
             self.expect(RParen, "')'")?;
             if self.tok.kind == LBrace {
@@ -456,8 +457,9 @@ impl Parser<'_, '_> {
         self.enter()?;
         if matches!(tok.kind, KwSizeof | KwAlignof) {
             let ty = self.unevaluated(|parser| {
-                let v = if parser.parenthesized_type()? {
-                    parser.bump()?;
+                let start = parser.tok;
+                let paren = parser.eat(LParen)?;
+                let v = if paren && parser.is_type_token() {
                     let ty = parser.type_name(ast)?;
                     parser.expect(RParen, "')'")?;
                     if tok.kind != KwSizeof || parser.tok.kind != LBrace {
@@ -465,10 +467,12 @@ impl Parser<'_, '_> {
                     }
                     let value = parser.compound_literal(ast, ty, tok.start)?;
                     parser.postfix(ast, value)?
+                } else if tok.kind == KwAlignof {
+                    return Err(parser.unexpected_at(start, "a parenthesized type"));
+                } else if paren {
+                    let value = parser.finish_paren_expr(ast)?;
+                    parser.postfix(ast, value)?
                 } else {
-                    if tok.kind == KwAlignof {
-                        return Err(parser.unexpected("a parenthesized type"));
-                    }
                     parser.unary(ast)?
                 };
                 v.sizeof_type(ast, tok.start)
@@ -679,7 +683,6 @@ impl Parser<'_, '_> {
                 value.string_literal = true;
                 Ok(value)
             }
-            TokenKind::LParen => self.paren_expr(ast),
             TokenKind::KwGeneric => {
                 let mut value = self.generic(ast)?;
                 value.string_literal = false;

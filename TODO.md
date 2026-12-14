@@ -47,8 +47,9 @@ and retain the built-in linker.
 - [x] **17. Fresh benchmarks and profiling.** Repeat the five benchmarks
       against gcc, clang and tcc after step 16. Update the published
       results and identify where kqcc spends the most time.
-- [ ] **18. Faster parsing.** Reduce the cost of parsing expressions,
+- [x] **18. Faster parsing.** Reduce the cost of parsing expressions,
       allocating memory and looking up types.
+      [Measurements](CONTRIBUTING.md#faster-parsing).
 - [ ] **19. Incremental parsing.** Skip parsing unchanged functions when
       their dependencies can be validated. Check that incremental builds
       preserve diagnostics and match clean builds.
@@ -67,18 +68,13 @@ Not planned: optimisation, other operating systems or processors, and C++.
 This is a copy of the [roadmap in the README](README.md#roadmap). Tick a step
 in both places when it is finished.
 
-## Next up — step 18
+## Next up — step 19
 
-Start with lookahead in `Parser::parenthesized_type`. The
-[step 17 profiles](CONTRIBUTING.md#step-17-profiles) found 486,584
-lookahead scans there on the generated file. Try reusing the token
-when the parser consumes it. Check casts, parenthesised expressions,
-typedef shadowing and error positions on both direct and preprocessed
-input.
-
-Compare against the [serial benchmarks](README.md#compilation-benchmarks)
-with caching off. Measure the effect on Lua and SQLite as well as the
-generated file before deciding whether to keep the change.
+The [function cache](CONTRIBUTING.md#incremental-compilation) still
+requires a resolved tree for every function. Investigate when the parser
+can skip an unchanged body after checking its tokens and dependencies.
+Compare objects and diagnostics with clean builds after edits to headers,
+macros, typedefs and declarations used by the body.
 
 ## Review findings
 

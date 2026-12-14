@@ -124,6 +124,10 @@ syscall
 - **Lexical scanning** uses [SSE2](CONTRIBUTING.md#lexical-scanning) to
   check whether a file needs preprocessing and to find line endings and
   comment delimiters. It runs on baseline x86-64.
+- **Parsing** distinguishes casts from grouped expressions in one pass,
+  reuses storage for nested declarators and looks up function types by
+  signature. [Parser measurements](CONTRIBUTING.md#faster-parsing) compare
+  build times and allocation counts.
 - **Preprocessing:** quoted and angle-bracket includes, `#pragma once`,
   `#define`, `#undef`, object-like, function-like and variadic macros,
   `#` and `##`, conditional groups, `defined`, `#error`, `#warning`, `#line`, line
@@ -318,25 +322,28 @@ programs happen afterwards.
 
 | Input | kqcc | gcc -O0 | clang -O0 | tcc |
 |-------|-----:|--------:|----------:|----:|
-| [Return 42](tests/run/return_42.c) | 0.374 | 4.836 | 6.096 | 0.477 |
-| [stdio.h and output](tests/run/stdio.c) | 1.488 | 6.118 | 7.113 | 0.916 |
-| 3,000 generated functions, one file | 121.544 | 5990.109 | 1293.020 | 104.914 |
-| Lua 5.4.8, 34 files | 180.158 | 765.082 | 455.235 | 71.995 |
-| SQLite 3.50.4, engine and shell | 112.429 | 1879.041 | 495.360 | 52.042 |
+| [Return 42](tests/run/return_42.c) | 0.382 | 4.829 | 6.081 | 0.477 |
+| [stdio.h and output](tests/run/stdio.c) | 1.489 | 6.121 | 7.133 | 0.921 |
+| 3,000 generated functions, one file | 102.776 | 5988.383 | 1295.879 | 105.360 |
+| Lua 5.4.8, 34 files | 180.016 | 765.602 | 455.540 | 72.048 |
+| SQLite 3.50.4, engine and shell | 108.335 | 1878.964 | 495.318 | 52.008 |
 
-On this machine kqcc beat gcc and clang on all five inputs. It beat tcc
-on one of five, short of the [three-input goal](#compilation-speed-and-c-compatibility).
-The smallest percentage gap was on the generated program, where kqcc took
-15.9% longer than tcc.
+On this machine kqcc beat gcc and clang on all five inputs. It beat
+tcc on Return 42 and the generated program, one short of the
+[three-input goal](#compilation-speed-and-c-compatibility).
+On the generated program, kqcc went from taking 15.9% longer than tcc
+in step 17 to taking 2.5% less time after the
+[parser changes](CONTRIBUTING.md#faster-parsing).
 
 This run used logical CPU 4 on an AMD Ryzen 9 9950X3D running Linux
-7.3.8-1-cachyos, Python 3.14.10, kqcc 0.1.0 at `4fbd5d1` compiled with
+7.3.8-1-cachyos, Python 3.14.10, the step 18 build of kqcc 0.1.0 compiled with
 `cargo build --release` (rustc 1.100.1), gcc 16.2.1, clang 23.1.7 and
 tcc 0.9.28rc (2026-01-17).
 gcc and clang used `-std=c11 -O0`. The three reference compilers used
 `-w` to suppress warnings on the generated expressions and other inputs.
 [Reproduce the measurements](CONTRIBUTING.md#compilation-benchmarks) or
-[see the ranges and extended results](CONTRIBUTING.md#step-17-benchmarks).
+[see the ranges](CONTRIBUTING.md#faster-parsing) and
+[step 17 results](CONTRIBUTING.md#step-17-benchmarks).
 
 Use `tools/benchmark.py --extended` to measure startup, repeated system
 headers, macro expansion and native multi-file builds separately.
@@ -385,8 +392,9 @@ and retain the built-in linker.
 - [x] **17. Fresh benchmarks and profiling.** Repeat the five benchmarks
       against gcc, clang and tcc after step 16. Update the published
       results and identify where kqcc spends the most time.
-- [ ] **18. Faster parsing.** Reduce the cost of parsing expressions,
+- [x] **18. Faster parsing.** Reduce the cost of parsing expressions,
       allocating memory and looking up types.
+      [Measurements](CONTRIBUTING.md#faster-parsing).
 - [ ] **19. Incremental parsing.** Skip parsing unchanged functions when
       their dependencies can be validated. Check that incremental builds
       preserve diagnostics and match clean builds.

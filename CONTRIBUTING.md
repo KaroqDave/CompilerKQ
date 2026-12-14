@@ -300,6 +300,68 @@ On the generated file, `--stats -c` counted 3,307,091 scans against
 lookahead scans, including 486,584 from the step 17 parser checking
 whether a type follows `(` in `Parser::parenthesized_type`.
 
+#### Faster parsing
+
+Step 18 consumes the opening parenthesis before checking for a type.
+This lets casts and grouped expressions share the next token, including
+inside `sizeof`. On the generated file, scans fell to 2,820,507.
+In an initial trial on this file, caching one token in the lexer took
+117.5 ms (median of eight runs). Consuming the parenthesis first took
+115.4 ms (median of six runs) and avoided a cache check on every token.
+
+The parser also tries ordinary decimal `int` constants first and checks
+integer suffixes without allocating a lowercase copy. Binary operators
+skip conversions for matching integer types that need no promotion.
+Bit-fields still go through the full conversion rules.
+
+Nested declarators share two buffers for their parts and parameter
+types. A sorted index lets the parser find a function type by binary
+search on its return type, variadic flag and parameter types. When a
+system declaration is rejected, the parser discards its unfinished
+declarators and removes any new signatures from the index.
+
+| Serial build | Step 17 (ms) | Step 18 (ms) |
+|---|---:|---:|
+| Return 42 | 0.432 | 0.434 |
+| stdio | 1.874 | 1.852 |
+| Generated 3,000 | 120.647 | 101.544 |
+| Lua | 181.151 | 179.863 |
+| SQLite | 112.217 | 107.493 |
+
+These are median times for release builds of `4fbd5d1` and step 18
+on logical CPU 4 of the [README machine](README.md#compilation-benchmarks).
+Use the five serial benchmark inputs and flags, one `-c` process per
+source with incremental caching off. After one warm-up, alternate the
+starting compiler for 12 rounds with `benchmark.py`'s `sample` and
+`measure`. The final objects matched byte for byte on all five inputs.
+Build time fell by 15.8% on the generated file, 0.7% on Lua and 4.2%
+on SQLite.
+
+Separate `--stats -c` runs show where the savings came from. These are
+medians of five builds after one warm-up, summing across source files as
+in the [step 17 profiles](#step-17-profiles). Parsing includes on-demand
+lexing. Allocation counts exclude reallocations.
+
+| Input | Step 17 parsing (ms) | Step 18 parsing (ms) | Step 17 allocations | Step 18 allocations |
+|---|---:|---:|---:|---:|
+| Return 42 | 0.009 | 0.008 | 31 | 32 |
+| stdio | 0.073 | 0.071 | 3,186 | 2,737 |
+| Generated 3,000 | 100.071 | 81.395 | 11,481 | 5,716 |
+| Lua | 23.368 | 21.771 | 712,883 | 644,784 |
+| SQLite | 41.010 | 36.554 | 238,195 | 200,712 |
+
+The [README results](README.md#compilation-benchmarks) come from a
+separate eight-round comparison with all four compilers on CPU 4.
+Each cell gives the median and range in milliseconds.
+
+| Input | kqcc | gcc -O0 | clang -O0 | tcc |
+|---|---:|---:|---:|---:|
+| Return 42 | 0.382 (0.375–0.406) | 4.829 (4.810–5.100) | 6.081 (6.020–6.461) | 0.477 (0.451–0.494) |
+| stdio | 1.489 (1.479–1.496) | 6.121 (6.094–6.159) | 7.133 (7.098–7.187) | 0.921 (0.916–0.924) |
+| Generated 3,000 | 102.776 (102.291–102.892) | 5988.383 (5974.742–5995.871) | 1295.879 (1292.290–1298.551) | 105.360 (104.507–105.754) |
+| Lua | 180.016 (179.827–180.153) | 765.602 (764.379–766.629) | 455.540 (453.541–457.404) | 72.048 (71.981–72.118) |
+| SQLite | 108.335 (108.113–108.960) | 1878.964 (1875.770–1883.076) | 495.318 (492.281–495.903) | 52.008 (51.652–52.246) |
+
 #### Preprocessor measurements
 
 Step 9 used the command above on the [README benchmark machine](README.md#compilation-benchmarks).

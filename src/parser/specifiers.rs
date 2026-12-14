@@ -110,8 +110,9 @@ impl<'a> Parser<'a, '_> {
         Ok(())
     }
 
-    pub(super) fn is_type_token(&self, t: Token) -> bool {
+    pub(super) fn is_type_token(&self) -> bool {
         use TokenKind::*;
+        let t = self.tok;
         matches!(
             t.kind,
             KwInt
@@ -131,11 +132,13 @@ impl<'a> Parser<'a, '_> {
                 | KwRestrict
                 | KwVolatile
                 | KwVaList
-        ) || t.kind == Ident && self.alias(self.text(t)).is_some()
+        ) || t.kind == Ident
+            && !self.names.bindings.is_empty()
+            && self.alias(self.text(t)).is_some()
     }
 
     pub(super) fn starts_type(&self) -> bool {
-        self.is_type_token(self.tok)
+        self.is_type_token()
             || matches!(
                 self.tok.kind,
                 TokenKind::KwTypedef
