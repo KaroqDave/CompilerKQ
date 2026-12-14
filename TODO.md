@@ -40,9 +40,10 @@ found in earlier versions and the tests that cover them.
 
 ### Compilation speed and C compatibility
 
-The next milestone is to beat `tcc` on median serial build time for at
-least three of the five existing benchmarks. Keep kqcc dependency-free
-and retain the built-in linker.
+The speed goal is to beat `tcc` on median serial build time for at least
+three of the five existing benchmarks. Use one process per source with
+incremental caching off. Keep kqcc dependency-free and retain the built-in
+linker.
 
 - [x] **17. Fresh benchmarks and profiling.** Repeat the five benchmarks
       against gcc, clang and tcc after step 16. Update the published
@@ -66,10 +67,82 @@ and retain the built-in linker.
 - [x] **23. More real programs.** Try building and testing Git, Redis and
       BusyBox. [Results and remaining blockers](CONTRIBUTING.md#git-redis-and-busybox).
 
+### Building Git and improving compilation speed
+
+The first target is to compile all 406 C files for the unmodified Git
+2.49.0 executable and link it with kqcc. Use the [step 23 build options
+and smoke tests](CONTRIBUTING.md#git-redis-and-busybox) throughout.
+Keep gcc as the reference and report any objects it still supplies.
+
+- [ ] **24. Large-file redirects.** Preserve the declared types of
+      `readdir` and `getrlimit` with `_FILE_OFFSET_BITS=64`. Check the
+      calls against glibc and retry the 15 rejected Git files.
+- [ ] **25. Trailing zero-length arrays.** Match gcc's size, alignment
+      and member offsets for Linux's `struct sysinfo`. Build and test Git
+      with its original header and zero gcc target objects.
+- [ ] **26. Static archives.** Read ordinary `.a` files in the built-in
+      linker. Extract members on demand, honour command-line order and
+      test repeated archives and malformed inputs.
+- [ ] **27. Link Git with kqcc.** Support the system zlib with `-lz`.
+      Link Git's objects and archives with kqcc and compare repository
+      operations with gcc, including packing and reading back objects.
+- [ ] **28. Refresh the speed measurements.** Repeat the [five serial
+      benchmarks](README.md#compilation-benchmarks) against gcc, clang and tcc.
+      Profile the closest remaining loss and publish the breakdown.
+- [ ] **29. Faster clean builds.** Reduce the largest measured cost from
+      step 28. Compare all five medians before and after the change,
+      verify the programs and report progress towards three wins over tcc.
+
+### More of BusyBox and Redis
+
+Start from the [step 23 results](CONTRIBUTING.md#git-redis-and-busybox).
+Rerun the affected build after each step. Record the first error per
+rejected file and which objects the smoke tests exercise.
+
+- [ ] **30. BusyBox and glibc macros.** Resolve the conflicting
+      `__attribute__` definitions without losing diagnostics for incompatible
+      macros or silently discarding attributes that change layout.
+- [ ] **31. High-bit enumerators.** Match gcc's integer types and values
+      for the flags in BusyBox and `<sys/epoll.h>`. Test promotions,
+      comparisons and calls across object files.
+- [ ] **32. BusyBox applets.** Compile the implementations of `test` and
+      `sort` with kqcc. Require those objects in the mixed build and
+      compare exit status and output on successful and failing commands.
+- [ ] **33. Redis atomics.** Implement the integer atomic operations and
+      memory orders used by `atomicvar.h`. Test with multiple threads
+      and reject unsupported atomic types and operations.
+- [ ] **34. Extended precision.** Support x86-64 `long double` arithmetic,
+      conversions and the System V ABI. Check fixed and variadic calls
+      with gcc in both directions and retry the files blocked by `util.h`.
+- [ ] **35. Linux interfaces for Redis.** Handle `__builtin_clzl` in
+      `dict.c` and the statement expression in `CPU_SET`. Verify the
+      packed layout of `struct epoll_event` against gcc and test event
+      delivery through `epoll_wait`.
+- [ ] **36. Redis server tests.** Require kqcc to compile the server,
+      dictionary and event loop. Compare commands and database reloads
+      with the gcc build over a private Unix socket. Report any remaining
+      gcc objects and why they are needed.
+
 Not planned: optimisation, other operating systems or processors, and C++.
 
 This is a copy of the [roadmap in the README](README.md#roadmap). Tick a step
 in both places when it is finished.
+
+## Next up — step 24
+
+With the step 23 headers, 14 Git files assign the result of `readdir`
+to a `struct dirent *`. In `packfile.c`, `getrlimit` takes a pointer to
+`struct rlimit`. glibc's macro redirects expose the `dirent64` and
+`rlimit64` tags instead.
+
+- [ ] Reduce both failures to C tests with and without
+      `_FILE_OFFSET_BITS=64`. Compare directory reads and resource
+      limits with gcc. Keep unrelated struct pointers incompatible.
+- [ ] Check the referenced libc symbols and run the calls through both
+      the built-in linker and `gcc -no-pie`.
+- [ ] Run [the larger builds](CONTRIBUTING.md#git-redis-and-busybox)
+      and report the new Git count. Expect `builtin/gc.c` to reach the
+      `struct sysinfo` declaration left for step 25.
 
 ## Review findings
 
