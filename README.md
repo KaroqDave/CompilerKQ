@@ -104,7 +104,8 @@ syscall
   extra precision.
 - **Atomic counters** on naturally aligned 32-bit and 64-bit integers.
   kqcc supports the GNU builtins `__atomic_load_n`, `__atomic_store_n`,
-  `__atomic_fetch_add`, `__atomic_add_fetch` and `__atomic_sub_fetch`.
+  `__atomic_fetch_add`, `__atomic_add_fetch`, `__atomic_sub_fetch` and
+  `__atomic_compare_exchange_n` with a constant weak flag.
   The memory order must be a constant equal to `__ATOMIC_RELAXED` or
   `__ATOMIC_SEQ_CST`. [Threaded tests](tests/run/atomic_threads.c) check
   concurrent updates and the values they return.
@@ -174,7 +175,7 @@ syscall
   `asm volatile ("" ::: "memory");`.
 - [`__builtin_clzl`](tests/run/builtin_clzl.c) counts leading zeros in a
   nonzero `unsigned long` and returns an `int`. It also works in constant
-  expressions.
+  expressions. `__builtin_clzll` handles `unsigned long long`.
 - **Constants:** decimal, hex and octal integers with `U`, `L` and `LL`
   suffixes, decimal and hex floating constants, and `_Static_assert`.
 - Byte swaps through `<byteswap.h>` and the 16-, 32- and 64-bit GNU
@@ -229,8 +230,8 @@ syscall
   kqcc compiled all 406 target C files for Git 2.49.0 and linked the
   executable with its built-in linker and `-lz`. Repository operations
   matched gcc, including packing and reading back a tree and blob.
-  kqcc compiles all 93 Redis server files. The bundled libraries and
-  final link still use gcc. Threaded I/O, commands and four database
+  kqcc compiles all 93 Redis server files and 44 bundled library files.
+  The final link still uses gcc. Threaded I/O, commands and four database
   reloads matched gcc over a private Unix socket.
   kqcc compiles all 571 BusyBox C files. All 402 applet names, files
   extracted from compressed archives, exit status,
@@ -467,7 +468,7 @@ headers, macro expansion and native multi-file builds separately.
 ## Roadmap
 
 Next up is [building and linking without gcc target objects](#building-and-linking-without-gcc-target-objects),
-starting with step 46.
+starting with step 47.
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
 - [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
@@ -659,7 +660,7 @@ runs. A file can expose another error once its first one is fixed.
 
 ### Building and linking without gcc target objects
 
-- [ ] **46. Redis's bundled libraries.** Record the C inputs for hiredis,
+- [x] **46. Redis's bundled libraries.** Record the C inputs for hiredis,
       Lua, hdr_histogram and fpconv used by `redis-server`. Rebuild their
       archives with kqcc and require every C member from kqcc. Add Lua
       scripts to the socket tests and repeat the database reloads.

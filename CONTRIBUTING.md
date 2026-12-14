@@ -414,6 +414,26 @@ and first diagnostics by source. Step 38 compiled 501 of 571 files.
 Step 45 verified all 571 link inputs, compared 402 applet names and
 checked shell pipelines, file searches and gzip-compressed tar round trips.
 
+#### Step 46
+
+All 44 bundled C files compiled. The script records each compiler invocation,
+prints the source names and rebuilds each archive in its original member
+order. It compares the bytes of all members with the new objects.
+
+| Archive | C members |
+|---|---:|
+| libhiredis.a | 7 |
+| liblua.a | 35 |
+| libhdrhistogram.a | 1 |
+| libfpconv.a | 1 |
+
+The Lua build uses GNU mode's `-U__STRICT_ANSI__` to avoid a second
+definition of `LUA_ANSI` in luaconf.h. The histogram implementation uses
+64-bit compare-exchange and leading zero counts. The [threaded test](tests/run/compare_exchange.c)
+also checks replacement of the expected value on failure. Redis ran
+Lua SET and GET scripts plus bit operations and JSON encoding. The reads
+matched before saving and in all four reloads.
+
 ### Compilation benchmarks
 
 Install gcc, clang and tcc, then run the benchmark on an otherwise idle

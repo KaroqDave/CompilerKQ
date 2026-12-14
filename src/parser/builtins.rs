@@ -120,6 +120,41 @@ impl Parser<'_, '_> {
         };
         let width = self.types[ty].width();
         self.expect(Comma, "','")?;
+        if name == "__atomic_compare_exchange_n" {
+            let pos = self.tok.start;
+            let expected = self.assignment(ast)?;
+            if self.types.decay(expected.ty) != pointer {
+                return Err(Error::at(
+                    pos,
+                    "expected a pointer matching the atomic integer type",
+                ));
+            }
+            self.expect(Comma, "','")?;
+            let pos = self.tok.start;
+            let desired = self.assignment(ast)?;
+            let desired = self.convert(ast, ty, desired, pos)?;
+            self.expect(Comma, "','")?;
+            // A strong exchange also satisfies a weak request. Require a
+            // constant so that discarding this operand loses no effects.
+            let pos = self.tok.start;
+            let weak = self.assignment(ast)?;
+            if constants::integer(ast, weak.id).is_none() {
+                return Err(Error::at(pos, "expected a constant weak flag"));
+            }
+            self.expect(Comma, "','")?;
+            let success = self.order_value(ast)?;
+            self.expect(Comma, "','")?;
+            let pos = self.tok.start;
+            if self.atomic_order(ast)? && !success {
+                return Err(Error::at(pos, "failure memory order exceeds success order"));
+            }
+            return self.node(
+                ast,
+                Expr::CompareExchange(address.id, expected.id, desired.id, width),
+                Ty::BOOL,
+                1 + address.height.max(expected.height).max(desired.height),
+            );
+        }
         if name == "__atomic_load_n" {
             self.atomic_order(ast)?;
             return self.node(
@@ -156,9 +191,14 @@ impl Parser<'_, '_> {
     }
 
     fn atomic_order(&mut self, ast: &mut Ast) -> Result<bool, Error> {
+        let order = self.order_value(ast)?;
+        self.expect(TokenKind::RParen, "')'")?;
+        Ok(order)
+    }
+
+    fn order_value(&mut self, ast: &mut Ast) -> Result<bool, Error> {
         let pos = self.tok.start;
         let order = self.assignment(ast)?;
-        self.expect(TokenKind::RParen, "')'")?;
         match constants::integer(ast, order.id) {
             Some(0) if order.ty.integer() => Ok(false),
             Some(5) if order.ty.integer() => Ok(true),

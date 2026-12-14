@@ -58,15 +58,23 @@ BUSYBOX_CASES = [
 RECORD = r"""#!/bin/sh
 case " $* " in
     *" -c "*)
-        prev=
+        prev= output= source=
         for arg do
+            case "$arg" in *.c) source=$arg ;; esac
             if [ "$prev" = -o ]; then
+                output=$arg
                 case "$arg" in
                     *.o) printf '%s\0' "$@" > "$arg.argv" || exit 1 ;;
                 esac
             fi
             prev=$arg
-        done ;;
+        done
+        # The bundled makefiles also use implicit .c.o rules without -o.
+        if [ -z "$output" ] && [ -n "$source" ]; then
+            case "$PWD" in
+                */deps/*) printf '%s\0' "$@" > "${source%.c}.o.argv" || exit 1 ;;
+            esac
+        fi ;;
     *" -o busybox_unstripped "*) printf '%s\0' "$@" > busybox.argv || exit 1 ;;
     *" -o git "*) printf '%s\0' "$@" > git.argv || exit 1 ;;
 esac
@@ -139,6 +147,36 @@ def compile_objects(root, jobs, kqcc, inputs):
         if len(sources) > 1 or not error.startswith(sources[0] + ":"):
             print("       " + ", ".join(sources))
     return built
+
+
+REDIS_ARCHIVES = {
+    "hiredis/libhiredis.a": 7,
+    "lua/src/liblua.a": 35,
+    "hdr_histogram/libhdrhistogram.a": 1,
+    "fpconv/libfpconv.a": 1,
+}
+
+
+def redis_libraries(root, jobs, kqcc):
+    for path, count in REDIS_ARCHIVES.items():
+        archive = root.parent / "deps" / path
+        directory = archive.parent
+        members = verify_archive(directory, Path(archive.name))
+        inputs = [(obj, flags) for obj, flags in commands(directory) if obj in members]
+        # Redis builds Lua in GNU mode with -DLUA_ANSI. Strict mode
+        # would also define it, with a different replacement list.
+        if archive.name == "liblua.a":
+            inputs = [(obj, ["-U__STRICT_ANSI__", *flags]) for obj, flags in inputs]
+        print(f"  {archive.name}: " + " ".join(flags[-1] for _, flags in inputs))
+        if len(inputs) != count or len(members) != count:
+            raise SystemExit(f"unexpected archive inputs for {path}: {members}")
+        built = compile_objects(directory, jobs, kqcc, inputs)
+        if built != set(members):
+            raise SystemExit(f"missing kqcc members of {path}: {set(members) - built}")
+        archive.unlink()
+        subprocess.run(["ar", "rcs", archive.name, *members], cwd=directory, check=True)
+        if verify_archive(directory, Path(archive.name)) != members:
+            raise SystemExit(f"changed member order in {path}")
 
 
 def verify_archive(root, archive):
@@ -279,13 +317,16 @@ def redis_session(exe, work, populate):
                             command("HSET", "hash", "field", "café"),
                             command("RPUSH", "list", "one", "two", "three"),
                             command("ZADD", "scores", "1.25", "alice"),
-                            command("SET", "temporary", "gone"),
+                            command("EVAL", "return redis.call('set', KEYS[1], ARGV[1])",
+                                    "1", "temporary", "gone"),
                             command("DEL", "temporary"),
                         ]
                     reads = [
                         ping, command("DBSIZE"), command("GET", "data"), command("GET", "counter"),
                         command("HGET", "hash", "field"), command("LINDEX", "list", "-1"),
                         command("ZSCORE", "scores", "alice"), command("GET", "temporary"),
+                        command("EVAL", "return redis.call('get', KEYS[1])", "1", "data"),
+                        command("EVAL", "return cjson.encode({1,bit.bxor(12,5),3})", "0"),
                         command("GET", "list"),
                     ]
                     if populate and command("SAVE") != b"+OK":
@@ -311,7 +352,7 @@ def check_redis(reference, mixed):
             if not (work / "dump.rdb").stat().st_size:
                 raise SystemExit(f"{writer}: empty RDB")
             if expected is None:
-                if (before[:2] != [b"+PONG", b":5"] or not before[-1].startswith(b"-WRONGTYPE")
+                if (before[-3:-1] != [before[2], b"[1,9,3]"] or before[:2] != [b"+PONG", b":5"] or not before[-1].startswith(b"-WRONGTYPE")
                         or any(reply.startswith(b"-") for reply in writes + before[:-1])):
                     raise SystemExit(f"unexpected gcc Redis results: {writes!r} {before!r}")
                 expected = writes, before
@@ -440,6 +481,8 @@ def check(name, src, jobs, kqcc):
             raise SystemExit(f"{name}: empty gcc output")
         inputs = list(commands(root))
 
+        if name == "redis-server":
+            redis_libraries(root, jobs, kqcc)
         built = compile_objects(root, jobs, kqcc, inputs)
         if name == "busybox":
             # Kbuild scans *.c when deciding whether to regenerate autoconf.h.

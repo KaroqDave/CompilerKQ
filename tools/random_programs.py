@@ -105,6 +105,8 @@ static int fold(int n, ...) {{
     Word (*again)(Word) = raw;
     checked(again(word) == scramble(word) && L'x' == 120);
     checked(TAIL(1)[0] + TAIL(2, 3)[1] == mask.values[1] + 2);
+    Word old = word;
+    if (!__atomic_compare_exchange_n(&old, &word, word, 0, 5, 5)) exit(1);
     Word *dynamic = __builtin_alloca(sizeof(Word));
     *dynamic = word;
     if (*dynamic != word) exit(1);

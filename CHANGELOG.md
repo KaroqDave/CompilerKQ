@@ -123,6 +123,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Build all 44 C members of the four Redis dependency archives. Add
+  __builtin_clzll and integer __atomic_compare_exchange_n.
+
 - Require all 571 BusyBox C objects. Check archive contents, the applet
   list, shell pipelines, file searches and compressed tar round trips.
 

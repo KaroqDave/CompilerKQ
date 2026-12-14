@@ -445,6 +445,21 @@ impl Codegen {
                 self.expr(ast, address);
                 self.asm.load(Reg::Rax, Mem::Indirect(Reg::Rax), width);
             }
+            Expr::CompareExchange(address, expected, desired, width) => {
+                self.expr(ast, expected);
+                self.push_rax();
+                self.operands(ast, desired, address);
+                self.pop(Reg::Rdi);
+                self.asm.mov64(Reg::Rdx, Reg::Rax);
+                self.asm.load(Reg::Rax, Mem::Indirect(Reg::Rdi), width);
+                self.asm.lock_cmpxchg(width.wide());
+                // mov preserves the comparison flags used by sete.
+                let success = self.new_label();
+                self.jump_if(Cond::Equal, success);
+                self.asm.store(Mem::Indirect(Reg::Rdi), width, Reg::Rax);
+                self.place(success);
+                self.asm.set_eax(Cond::Equal);
+            }
             Expr::AtomicUpdate(op, address, value, width) => {
                 self.operands(ast, value, address);
                 self.asm.atomic_update(op, width);
@@ -1085,6 +1100,13 @@ impl Asm {
 
     // RAX holds the value, RCX the address. A memory xchg is implicitly
     // locked and orders the store before subsequent loads.
+    /// lock cmpxchg [rcx], edx/rdx
+    fn lock_cmpxchg(&mut self, wide: bool) {
+        self.code.push(0xf0);
+        self.rex_w(wide);
+        self.code.extend([0x0f, 0xb1, 0x11]);
+    }
+
     fn atomic_update(&mut self, op: AtomicOp, width: Width) {
         let wide = width.wide();
         let mem = Mem::Indirect(Reg::Rcx);

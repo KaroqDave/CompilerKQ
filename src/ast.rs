@@ -269,6 +269,7 @@ pub enum Expr {
     /// Function designator, arguments, result location and variadic flag.
     Call(ExprId, ExprList, ResultValue, bool),
     AtomicLoad(ExprId, Width),
+    CompareExchange(ExprId, ExprId, ExprId, Width),
     AtomicUpdate(AtomicOp, ExprId, ExprId, Width),
     VaStart(ExprId),
     VaArg(ExprId, ResultValue),

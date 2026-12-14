@@ -943,7 +943,7 @@ impl Parser<'_, '_> {
                         );
                     }
                 }
-                if is_call && name == "__builtin_clzl" {
+                if is_call && matches!(name, "__builtin_clzl" | "__builtin_clzll") {
                     self.bump()?;
                     let pos = self.tok.start;
                     let arg = self.assignment(ast)?;
