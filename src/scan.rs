@@ -16,20 +16,20 @@ fn mask<const N: usize>(chunk: &[u8; 16], needles: &[u8; N]) -> u32 {
     }
 }
 
-/// Length before CR or LF and whether a slash occurs before that break.
+/// Length before CR or LF and whether a comment or trigraph could start there.
 pub fn physical_line(mut bytes: &[u8]) -> (usize, bool) {
     let mut pos = 0;
-    let mut slash = false;
+    let mut special = false;
     while let Some(chunk) = bytes.first_chunk::<16>() {
         let breaks = mask(chunk, b"\n\r");
-        let slashes = mask(chunk, b"/");
+        let markers = mask(chunk, b"/?");
         if breaks != 0 {
             return (
                 pos + breaks.trailing_zeros() as usize,
-                slash || slashes.trailing_zeros() < breaks.trailing_zeros(),
+                special || markers.trailing_zeros() < breaks.trailing_zeros(),
             );
         }
-        slash |= slashes != 0;
+        special |= markers != 0;
         bytes = &bytes[16..];
         pos += 16;
     }
@@ -37,10 +37,10 @@ pub fn physical_line(mut bytes: &[u8]) -> (usize, bool) {
         if matches!(byte, b'\n' | b'\r') {
             break;
         }
-        slash |= byte == b'/';
+        special |= matches!(byte, b'/' | b'?');
         pos += 1;
     }
-    (pos, slash)
+    (pos, special)
 }
 
 /// Starting just after `/*`, count through the first `*/`.
@@ -61,11 +61,12 @@ pub fn block_end(mut bytes: &[u8]) -> Option<usize> {
         .map(|i| pos + i + 2)
 }
 
-// Directives, built-ins, digraphs and line splices all need the preprocessor.
+// Directives, built-ins, digraphs, trigraphs and line splices need preprocessing.
 fn trigger(src: &[u8]) -> bool {
     matches!(
         src,
         [b'#', ..]
+            | [b'?', b'?', ..]
             | [b'_', b'_' | b'L' | b'P', ..]
             | [b'%', b':' | b'>', ..]
             | [b'<', b':' | b'%', ..]
@@ -76,7 +77,7 @@ fn trigger(src: &[u8]) -> bool {
 
 pub fn needs_preprocessing(mut src: &[u8]) -> bool {
     while let Some(chunk) = src.first_chunk::<16>() {
-        let mut candidates = mask(chunk, b"#_%<:\\");
+        let mut candidates = mask(chunk, b"#?_%<:\\");
         while candidates != 0 {
             // The second byte may be in the next chunk.
             if trigger(&src[candidates.trailing_zeros() as usize..]) {
@@ -129,7 +130,7 @@ mod tests {
             let prefix = &padding[padding.len() - i..];
             assert!(!needs_preprocessing(prefix));
             for marker in [
-                "#", "__", "_L", "_P", "%:", "<:", "<%", ":>", "%>", "\\\n", "\\\r",
+                "#", "??", "__", "_L", "_P", "%:", "<:", "<%", ":>", "%>", "\\\n", "\\\r",
             ] {
                 let mut bytes = prefix.to_vec();
                 bytes.extend_from_slice(marker.as_bytes());

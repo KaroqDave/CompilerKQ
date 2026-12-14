@@ -127,8 +127,8 @@ syscall
 - **Preprocessing:** quoted and angle-bracket includes, `#pragma once`,
   `#define`, `#undef`, object-like, function-like and variadic macros,
   `#` and `##`, conditional groups, `defined`, `#error`, `#warning`, `#line`, line
-  continuations, `__FILE__`, `__LINE__`, `__DATE__` and `__TIME__`. Within one
-  translation unit, kqcc skips rereading a header enclosed by a matching
+  continuations, C11 trigraphs, `__FILE__`, `__LINE__`, `__DATE__` and `__TIME__`.
+  Within one translation unit, kqcc skips rereading a header enclosed by a matching
   `#ifndef`, `#define` and `#endif` while the guard macro remains defined.
   When one invocation processes several C files, they share scanned header
   tokens. Each file evaluates directives and expands macros independently.

@@ -402,7 +402,7 @@ def program(seed, function_count=None):
         source += generator.record_function()
         seed_value = rng.randrange(1024)
         source += f"""
-#define VALUE {seed_value}
+{rng.choice(["#", "??="])}define VALUE {seed_value}
 #define JOIN(a, b) a ## b
 #define STRING(x) #x
 #define APPLY(x, ...) (((x) + (__VA_ARGS__)) % 1024)
@@ -443,8 +443,8 @@ def compare(kqcc, seeds, keep_dir, timeout):
                 f.write(program(seed))
 
             reference = subprocess.run(
-                ["gcc", "-O0", "-w", "-fsanitize=undefined", "-fsanitize-undefined-trap-on-error",
-                 "-o", theirs, source_path], capture_output=True, text=True
+                ["gcc", "-O0", "-w", "-trigraphs", "-fsanitize=undefined",
+                 "-fsanitize-undefined-trap-on-error", "-o", theirs, source_path], capture_output=True, text=True
             )
             if reference.returncode != 0:
                 # The generator wrote something that is not valid C.

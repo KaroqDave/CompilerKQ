@@ -1,5 +1,5 @@
-//! Translation phases 2 and 3: splice physical lines before looking for
-//! comments. Keep the original position of each run, including after a splice.
+//! Translate trigraphs, splice physical lines and replace comments in that
+//! order. Keep the original position of each run for diagnostics.
 
 use super::{Failure, Group, Loc, Token};
 use crate::lexer::{self, TokenKind};
@@ -205,7 +205,8 @@ pub(super) struct Lines {
     pub line: u32,
     pub block: Option<Loc>,
     buffer: Vec<u8>,
-    runs: Vec<(usize, u32)>,
+    // Buffer offset, physical line and starting column.
+    runs: Vec<(usize, u32, u32)>,
 }
 
 impl Lines {
@@ -221,13 +222,46 @@ impl Lines {
     }
 
     fn location(&self, pos: usize) -> Loc {
-        let i = self.runs.partition_point(|&(start, _)| start <= pos) - 1;
-        let (start, line) = self.runs[i];
+        let i = self.runs.partition_point(|&(start, ..)| start <= pos) - 1;
+        let (start, line, column) = self.runs[i];
         Loc {
             file: self.file,
             line,
-            column: 1 + (pos - start) as u32,
+            column: column + (pos - start) as u32,
         }
+    }
+
+    fn append_translated(&mut self, part: &[u8]) {
+        let mut start = 0;
+        let mut i = 0;
+        while i + 2 < part.len() {
+            if part[i..].starts_with(b"??") {
+                let replacement = match part[i + 2] {
+                    b'=' => b'#',
+                    b'/' => b'\\',
+                    b'\'' => b'^',
+                    b'(' => b'[',
+                    b')' => b']',
+                    b'!' => b'|',
+                    b'<' => b'{',
+                    b'>' => b'}',
+                    b'-' => b'~',
+                    _ => {
+                        i += 1;
+                        continue;
+                    }
+                };
+                self.buffer.extend_from_slice(&part[start..i]);
+                self.buffer.push(replacement);
+                i += 3;
+                start = i;
+                self.runs
+                    .push((self.buffer.len(), self.line - 1, i as u32 + 1));
+            } else {
+                i += 1;
+            }
+        }
+        self.buffer.extend_from_slice(&part[start..]);
     }
 
     pub fn read<'a>(&'a mut self, text: &'a str) -> LogicalLine<'a> {
@@ -239,8 +273,8 @@ impl Lines {
         while !rest.is_empty() {
             let mut i = self.buffer.len();
             while !rest.is_empty() {
-                self.runs.push((self.buffer.len(), self.line));
-                let (end, has_slash) = scan::physical_line(rest.as_bytes());
+                self.runs.push((self.buffer.len(), self.line, 1));
+                let (end, special) = scan::physical_line(rest.as_bytes());
                 let (part, tail) = rest.split_at(end);
                 self.line += 1;
                 rest = if tail.is_empty() {
@@ -249,13 +283,20 @@ impl Lines {
                     tail.strip_prefix("\r\n").unwrap_or(&tail[1..])
                 };
                 self.pos = text.len() - rest.len();
-                if !tail.is_empty() && part.ends_with('\\') {
-                    self.buffer
-                        .extend_from_slice(&part.as_bytes()[..part.len() - 1]);
-                } else if self.runs.len() == 1 && !has_slash {
+                let splice = if tail.is_empty() {
+                    None
+                } else {
+                    part.strip_suffix('\\').or_else(|| part.strip_suffix("??/"))
+                };
+                let part = splice.unwrap_or(part);
+                if special && part.contains("??") {
+                    self.append_translated(part.as_bytes());
+                } else if splice.is_none() && self.runs.len() == 1 && !special {
                     return self.logical(part);
                 } else {
                     self.buffer.extend_from_slice(part.as_bytes());
+                }
+                if splice.is_none() {
                     break;
                 }
             }
@@ -268,6 +309,10 @@ impl Lines {
                 if self.block.is_some() {
                     let Some(end) = scan::block_end(&self.buffer[i..]) else {
                         self.buffer.truncate(i);
+                        // Splices and trigraphs inside the discarded text
+                        // may have started runs beyond the new buffer end.
+                        self.runs
+                            .truncate(self.runs.partition_point(|&(start, ..)| start <= i));
                         break;
                     };
                     self.block = None;

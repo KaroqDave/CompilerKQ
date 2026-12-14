@@ -46,7 +46,7 @@ A test is one C file. No registration is needed; the harness in
 [`tests/suite.rs`](tests/suite.rs) picks up every `.c` file in the two folders.
 
 **A program that must work** goes in `tests/run`. It is compiled with kqcc and
-with `gcc -O0`, both executables are run, and their exit status and standard
+with `gcc -O0 -trigraphs`, both executables are run, and their exit status and standard
 output must match. The program therefore needs defined behaviour: if gcc is
 free to do something else, the test proves nothing.
 

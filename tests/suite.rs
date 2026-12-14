@@ -66,7 +66,7 @@ fn programs_behave_as_with_gcc() {
             continue;
         }
         let reference = run(Command::new("gcc")
-            .args(["-O0", "-w", "-o"])
+            .args(["-O0", "-w", "-trigraphs", "-o"])
             .arg(&theirs)
             .arg(&src));
         assert!(

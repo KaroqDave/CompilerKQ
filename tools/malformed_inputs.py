@@ -50,6 +50,7 @@ TOKENS = [
     b"#warning Don't", b"#pragma pack(1)", b'_Pragma("pack")', b"(void *)0", b"extern inline",
     b"#line", b"#pragma once", b"_Pragma", b"##", b"__VA_ARGS__", b"__LINE__", b"__FILE__",
     b"\\\n", b"...", b"extern", b"%:", b"F(", b"#define A B\n#define B A\n",
+    b"??=", b"??/", b"??'", b"??(", b"??)", b"??!", b"??<", b"??>", b"??-",
     b"/*", b"*/", b"//", b"\n", b" ", b"#", b'"', b"'", b"\xff", b"\x00",
 ]  # fmt: skip
 

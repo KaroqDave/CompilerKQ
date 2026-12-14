@@ -30,6 +30,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Translate C11 trigraphs before splicing lines and scanning comments.
+
 - Recognise help and version flags only in option position.
 
 - Report a command-line error for non-UTF-8 arguments instead of panicking.
