@@ -1832,6 +1832,26 @@ fn archives_follow_link_order_and_extract_only_needed_members() {
         ),
         (&["main.o", "first.a", "second.a", "first.a"], Ok(42)),
         (
+            &[
+                "main.o",
+                "-Wl,--start-group",
+                "first.a",
+                "second.a",
+                "-Wl,--end-group",
+            ],
+            Ok(42),
+        ),
+        (
+            &[
+                "main.o",
+                "-Wl,--start-group",
+                "first.a",
+                "-Wl,--end-group",
+                "second.a",
+            ],
+            Err("undefined reference to 'tail'"),
+        ),
+        (
             &["main.o", "all.a", "other.o"],
             Err("multiple definition of 'value' (also in all.a(value.o))"),
         ),
@@ -1867,6 +1887,18 @@ fn archives_follow_link_order_and_extract_only_needed_members() {
         }
     }
 
+    for (args, message) in [
+        (&["--end-group", "main.o"][..], "unmatched --end-group"),
+        (&["--start-group", "main.o"], "missing --end-group"),
+        (
+            &["--start-group", "--start-group", "main.o"],
+            "nested archive group",
+        ),
+    ] {
+        let out = driver(&dir, args);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(text(&out.stderr).contains(message));
+    }
     // Some versions of GNU ld require an index.
     let out = driver(
         &dir,

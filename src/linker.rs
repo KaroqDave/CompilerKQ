@@ -93,13 +93,15 @@ struct Linker<'a> {
 }
 
 pub fn link<'a>(
-    inputs: impl Iterator<Item = (&'a str, &'a [u8])>,
+    inputs: &[(&'a str, &'a [u8])],
     libraries: &[&'static str],
+    groups: &[std::ops::Range<usize>],
 ) -> Result<Vec<u8>, String> {
     let mut linker = Linker::default();
     // The startup code calls main even when no object refers to it.
     linker.undefined.insert("main");
-    for (path, bytes) in inputs {
+    let mut groups = groups.iter().peekable();
+    for (index, &(path, bytes)) in inputs.iter().enumerate() {
         if path.ends_with(".a") {
             linker.archive(path, bytes)?;
         } else {
@@ -107,6 +109,21 @@ pub fn link<'a>(
             linker
                 .add(file, bytes)
                 .map_err(|e| format!("{file}: {e}"))?;
+        }
+        // Ordinary objects enter once, at their original position. A
+        // later member may introduce a reference to an earlier archive.
+        if let Some(group) = groups.next_if(|range| range.end == index + 1) {
+            loop {
+                let before = linker.definitions.len();
+                for &(path, bytes) in &inputs[group.clone()] {
+                    if path.ends_with(".a") {
+                        linker.archive(path, bytes)?;
+                    }
+                }
+                if before == linker.definitions.len() {
+                    break;
+                }
+            }
         }
     }
     linker.finish(libraries)

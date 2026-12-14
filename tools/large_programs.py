@@ -190,22 +190,41 @@ def verify_archive(root, archive):
     return members
 
 
-def verify_busybox(root, built):
+def link_busybox(root, kqcc, built):
     argv = (root / "busybox.argv").read_bytes().decode().rstrip("\0").split("\0")
+    inputs = []
     linked = set()
     for arg in argv:
         if arg.endswith(".a"):
-            linked.update(verify_archive(root, Path(arg)))
+            archive = Path(arg)
+            names = subprocess.check_output(["ar", "t", archive], cwd=root, text=True).splitlines()
+            members = [archive.parent / name for name in names]
+            (root / archive).unlink()
+            subprocess.run(["ar", "rcs", archive, *members], cwd=root, check=True)
+            if verify_archive(root, archive) != members:
+                raise SystemExit(f"changed member order in {archive}")
+            for obj in members:
+                if obj not in built and not (root / obj.with_suffix(".S")).is_file():
+                    raise SystemExit(f"unexpected archive member {obj}")
+            linked.update(members)
+            inputs.append(arg)
         elif arg == "applets/built-in.o":
-            # This is Kbuild's only nonempty partial link in this config.
-            subprocess.run(
-                ["gcc", "-no-pie", "-nostdlib", "-r", "-o", "verify.o", "applets/applets.o"],
-                cwd=root, check=True)
-            if (root / "verify.o").read_bytes() != (root / arg).read_bytes():
-                raise SystemExit("stale applet table")
+            # The only nonempty partial link contains just applets.o.
             linked.add(Path("applets/applets.o"))
+            inputs.append("applets/applets.o")
+        elif arg.endswith(".o"):
+            if (root / arg).read_bytes() != b"!<arch>\n":
+                raise SystemExit(f"unexpected BusyBox object {arg}")
+        elif arg in ("-Wl,--start-group", "-Wl,--end-group") or (
+                arg.startswith("-l") and arg != "-lrt"):
+            inputs.append(arg)
     if missing := built - linked:
         raise SystemExit(f"missing BusyBox link inputs: {sorted(missing)}")
+    if "-Wl,--start-group" not in inputs:
+        raise SystemExit("missing BusyBox archive group")
+    subprocess.run([kqcc, *inputs, "-o", "busybox"], cwd=root, env={"PATH": ""},
+                   check=True, timeout=60)
+    print("  kqcc linked BusyBox with", " ".join(a for a in inputs if a.startswith("-l")))
 
 
 def link_redis(root, kqcc, built):
@@ -526,23 +545,19 @@ def check(name, src, jobs, kqcc):
         if name == "redis-server":
             reference = Path(work) / "redis-gcc"
             shutil.copy(exe, reference)
-        if name == "busybox":
-            (root / "busybox.argv").unlink()
-            (root / "applets/built-in.o").unlink()
         exe.unlink()
         if name == "git":
             link_git(root, args[:-1], kqcc, built)
         elif name == "redis-server":
             link_redis(root, kqcc, built)
         else:
-            make(root, *args)
+            link_busybox(root, kqcc, built)
         for obj in built:
             if (root / obj).with_suffix(".o.argv").exists():
                 raise SystemExit(f"gcc recompiled {obj} during linking")
         if name == "redis-server":
             check_redis(reference, exe)
         if name == "busybox":
-            verify_busybox(root, built)
             print(f"  verified {len(built)} C link inputs and {len(expected[0][2].splitlines())} applets")
         actual = smoke(exe)
         if actual != expected:

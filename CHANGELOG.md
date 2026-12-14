@@ -123,6 +123,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Search static archives in groups and import resolver symbols with
+  `-lresolv`. Link BusyBox using kqcc with an empty PATH.
+
 - Link redis-server with kqcc using the upstream object and archive order,
   then test commands, scripting and persistence.
 

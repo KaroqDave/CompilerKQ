@@ -6,7 +6,7 @@ and what a change needs before it can be merged.
 ## Setup
 
 You need x86-64 Linux, glibc development headers and Rust 1.85 or newer.
-The tests need zlib development files and glibc 2.34 or newer for pthread
+The tests need zlib and glibc resolver development files and glibc 2.34 or newer for pthread
 functions in libc. They use gcc as the reference
 compiler, GNU `ar` to build static archives, GNU `timeout` to bound program
 execution, and `sh` to simulate a failed write.
@@ -158,7 +158,7 @@ named target, excluding host tools, assembly and Redis's bundled libraries.
 recording the arguments for each object. It runs `kqcc -c` with the
 project's include paths and macro definitions, then replaces each object
 that compiled successfully. The upstream build tools recreate archives.
-kqcc links Git and Redis. BusyBox still uses `gcc -no-pie`.
+kqcc links all three executables with an empty `PATH`.
 
 The script reports the first error per rejected source, grouping identical
 diagnostics and listing the affected files for errors in headers.
@@ -441,6 +441,17 @@ objects precede the hiredis, Lua, hdr_histogram and fpconv archives,
 followed by `-lm`. glibc supplies the thread, clock and loading symbols.
 The six upstream tests, threaded clients, Lua scripts, command replies
 and four snapshot reloads matched the gcc reference.
+
+#### Step 48
+
+All three final links ran with an empty `PATH`. The BusyBox test reads
+the final group and library order chosen by Kbuild. It recreates the
+archives with the original member order and verifies their payloads.
+It passes `applets/applets.o` directly for the single-object partial
+link and skips empty placeholders. The final libraries were `-lm` and
+`-lresolv`. The 402 names and command and file comparisons matched.
+The [linker tests](tests/suite.rs) also compare cyclic archive references
+with gcc and verify that searches stop at the group boundary.
 
 ### Compilation benchmarks
 

@@ -39,6 +39,8 @@ options:
   -j <jobs>      maximum concurrent compilations (default: available CPUs)
   -lm            link the system math library
   -lz            link the system zlib compression library
+  -lresolv       link the system resolver library
+  --start-group, --end-group  search enclosed archives until resolved
   -I <dir>       search <dir> before system headers
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
@@ -63,6 +65,7 @@ enum Mode {
 struct Options {
     inputs: Vec<String>,
     jobs: usize,
+    groups: Vec<std::ops::Range<usize>>,
     libraries: Vec<&'static str>,
     stats: bool,
     incremental: Option<PathBuf>,
@@ -149,9 +152,10 @@ fn build(opts: &Options) -> Result<(), String> {
             .inputs
             .iter()
             .zip(&products)
-            .map(|(name, product)| (name.as_str(), product.bytes()));
+            .map(|(name, product)| (name.as_str(), product.bytes()))
+            .collect::<Vec<_>>();
         let bytes = Metric::Link
-            .time(|| linker::link(objects, &opts.libraries))
+            .time(|| linker::link(&objects, &opts.libraries, &opts.groups))
             .map_err(|e| format!("kqcc: error: link failed: {e}"))?;
         return write(path, &bytes);
     }
@@ -335,6 +339,8 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
     let mut inputs = Vec::new();
     let mut jobs = None;
     let mut libraries = Vec::new();
+    let mut groups = Vec::new();
+    let mut group = None;
     let mut stats = false;
     let mut incremental = None;
     let mut output = None;
@@ -360,10 +366,20 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
                 return Err("cannot combine '-c' and '-E'".into());
             }
             mode = next;
+        } else if matches!(arg.as_str(), "--start-group" | "-Wl,--start-group") {
+            if group.replace(inputs.len()).is_some() {
+                return Err("nested archive group".into());
+            }
+        } else if matches!(arg.as_str(), "--end-group" | "-Wl,--end-group") {
+            let start = group.take().ok_or("unmatched --end-group")?;
+            if start != inputs.len() {
+                groups.push(start..inputs.len());
+            }
         } else if arg.starts_with("-l") {
             let library = match arg.as_str() {
                 "-lm" => "libm.so.6",
                 "-lz" => "libz.so.1",
+                "-lresolv" => "libresolv.so.2",
                 _ => return Err(format!("unknown option '{arg}'")),
             };
             if !libraries.contains(&library) {
@@ -410,12 +426,15 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
             inputs.push(arg);
         }
     }
+    if group.is_some() {
+        return Err("missing --end-group".into());
+    }
     if inputs.is_empty() {
         return Err("no input file".into());
     }
     if mode != Mode::Executable {
-        if !libraries.is_empty() || inputs.iter().any(|s| link_input(s)) {
-            return Err("object files, archives, '-lm' and '-lz' require linking".into());
+        if !groups.is_empty() || !libraries.is_empty() || inputs.iter().any(|s| link_input(s)) {
+            return Err("object files, archives and library options require linking".into());
         }
         if inputs.len() > 1 && output.is_some() {
             return Err("cannot use '-o' with multiple inputs and '-c' or '-E'".into());
@@ -446,6 +465,7 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
         inputs,
         jobs,
         libraries,
+        groups,
         stats,
         incremental,
         output,

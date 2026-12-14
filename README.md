@@ -232,9 +232,8 @@ syscall
   matched gcc, including packing and reading back a tree and blob.
   kqcc compiles all 93 Redis server files and 44 bundled library files.
   kqcc links the server with its own linker. Threaded I/O, Lua scripts,
-  commands and four database
-  reloads matched gcc over a private Unix socket.
-  kqcc compiles all 571 BusyBox C files. All 402 applet names, files
+  commands and four database reloads matched gcc over a private Unix socket.
+  kqcc compiles all 571 BusyBox C files and links the executable. All 402 applet names, files
   extracted from compressed archives, exit status,
   output and diagnostics matched gcc on successful and failing commands.
   [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
@@ -252,7 +251,8 @@ syscall
   code when the resolved trees match. `--stats` reports all three counts.
 - **Built-in linker** for x86-64 ELF objects and static archives. Combine
   C sources, object files and `.a` archives into a static executable or
-  import functions and data from glibc, libm (`-lm`) and zlib (`-lz`). Use `-c` to
+  import functions and data from glibc, libm (`-lm`), libresolv (`-lresolv`)
+  and zlib (`-lz`). Use `-c` to
   keep the relocatable objects.
 
 Other differences from C11:
@@ -305,6 +305,8 @@ kqcc [options] <file.c|file.o|file.a> ...
   -j <jobs>      maximum concurrent compilations (default: available CPUs)
   -lm            link the system math library
   -lz            link the system zlib compression library
+  -lresolv       link the system resolver library
+  --start-group, --end-group  search enclosed archives until resolved
   -I <dir>       search <dir> before system headers
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
@@ -363,6 +365,8 @@ At each `.a` argument, kqcc extracts members that define unresolved
 symbols, including `main`. It keeps searching that archive for dependencies
 of those members. If a later input needs another member, repeat the archive
 on the command line, as in `kqcc main.o first.a second.a first.a`.
+For circular references, `kqcc main.o --start-group first.a second.a --end-group`
+searches the group until no new members are needed. Groups cannot nest.
 With no archive index, kqcc reads each member's ELF symbol table.
 
 The linker accepts kqcc objects and ordinary x86-64 gcc objects with
@@ -469,7 +473,7 @@ headers, macro expansion and native multi-file builds separately.
 ## Roadmap
 
 Next up is [building and linking without gcc target objects](#building-and-linking-without-gcc-target-objects),
-starting with step 48.
+starting with step 49.
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
 - [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
@@ -668,7 +672,7 @@ runs. A file can expose another error once its first one is fixed.
 - [x] **47. Link Redis with kqcc.** Replay the server link with the
       built-in linker, including the bundled archives and required system
       libraries. Run the Redis tests with the resulting executable.
-- [ ] **48. Link BusyBox with kqcc.** Resolve dependencies across archive
+- [x] **48. Link BusyBox with kqcc.** Resolve dependencies across archive
       groups in the upstream link order and support the required system
       libraries. Repeat the applet and file comparisons. For both targets,
       run the final link with an empty `PATH` as for Git.
