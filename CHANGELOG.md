@@ -123,6 +123,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Support the five GNU integer atomic builtins used by Redis with relaxed
+  and sequentially consistent ordering. The Redis build now requires
+  `zmalloc.o` from kqcc and compares allocator statistics with gcc.
+
 - Compile BusyBox's `test` and `sort` applets. Support array alignment
   attributes up to 16 bytes, the empty asm memory barrier and the
   statement expressions used by BusyBox's character predicates.

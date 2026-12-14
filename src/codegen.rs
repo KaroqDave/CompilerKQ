@@ -9,8 +9,8 @@
 use std::ops::Range;
 
 use crate::ast::{
-    Abi, Ast, BinaryOp, Data, DataRef, Expr, ExprId, FuncId, Function, REGISTER_ARGS, ResultValue,
-    Slot, Stmt, StmtId, UnaryOp, Width,
+    Abi, Ast, AtomicOp, BinaryOp, Data, DataRef, Expr, ExprId, FuncId, Function, REGISTER_ARGS,
+    ResultValue, Slot, Stmt, StmtId, UnaryOp, Width,
 };
 use crate::diag::Error;
 
@@ -381,9 +381,15 @@ impl Codegen {
                 }
                 self.expr(ast, value);
             }
-            Expr::Deref(address, width) => {
+            // Aligned integer loads are atomic on x86-64, including for
+            // seq_cst when all seq_cst stores use a locked instruction.
+            Expr::Deref(address, width) | Expr::AtomicLoad(address, width) => {
                 self.expr(ast, address);
                 self.asm.load(Reg::Rax, Mem::Indirect(Reg::Rax), width);
+            }
+            Expr::AtomicUpdate(op, address, value, width) => {
+                self.operands(ast, value, address);
+                self.asm.atomic_update(op, width);
             }
             Expr::Address(target) => {
                 let (mem, _) = self.target(ast, target, Reg::Rax);
@@ -969,6 +975,39 @@ impl Asm {
             Width::Void => unreachable!("void objects have no storage"),
             _ => self.op_mem(0x89, reg, mem, width.wide()),
         }
+    }
+
+    // RAX holds the value, RCX the address. A memory xchg is implicitly
+    // locked and orders the store before subsequent loads.
+    fn atomic_update(&mut self, op: AtomicOp, width: Width) {
+        let wide = width.wide();
+        let mem = Mem::Indirect(Reg::Rcx);
+        match op {
+            AtomicOp::Store { seq_cst: false } => self.store(mem, width, Reg::Rax),
+            AtomicOp::Store { seq_cst: true } => self.xchg(mem, wide),
+            AtomicOp::FetchAdd => self.lock_xadd(wide),
+            AtomicOp::AddFetch | AtomicOp::SubFetch => {
+                // Derive the new value from the old value returned by xadd.
+                // A second load could observe another thread's update.
+                if op == AtomicOp::SubFetch {
+                    self.neg(wide);
+                }
+                self.mov64(Reg::Rdx, Reg::Rax);
+                self.lock_xadd(wide);
+                self.add(Reg::Rax, Reg::Rdx, wide);
+            }
+        }
+    }
+
+    fn xchg(&mut self, mem: Mem, wide: bool) {
+        self.op_mem(0x87, Reg::Rax, mem, wide);
+    }
+
+    /// `lock xadd [rcx], eax/rax`
+    fn lock_xadd(&mut self, wide: bool) {
+        self.code.push(0xF0);
+        self.rex_w(wide);
+        self.code.extend([0x0F, 0xC1, 0x01]);
     }
 
     fn rep_stosb(&mut self) {

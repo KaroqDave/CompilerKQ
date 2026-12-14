@@ -456,6 +456,9 @@ impl<'a> Preprocessor<'a> {
             "__LONG_MAX__ 9223372036854775807L",
             "__LONG_LONG_MAX__ 9223372036854775807LL",
             "__STDC_NO_ATOMICS__ 1",
+            // Redis can use GNU integer builtins without C11 _Atomic.
+            "__ATOMIC_RELAXED 0",
+            "__ATOMIC_SEQ_CST 5",
             "__STDC_NO_COMPLEX__ 1",
             "__STDC_NO_THREADS__ 1",
             "__STDC_NO_VLA__ 1",

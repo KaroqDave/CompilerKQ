@@ -1,6 +1,7 @@
-//! Operations whose operands include type names rather than just values.
+//! Builtins with special argument and result types.
 
 use super::*;
+use crate::ast::AtomicOp;
 
 impl Parser<'_, '_> {
     pub(super) fn generic(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
@@ -95,6 +96,77 @@ impl Parser<'_, '_> {
         }
         self.expect(RParen, "')'")?;
         self.node(ast, Expr::Number(offset, Width::ULong), Ty::ULONG, 0)
+    }
+
+    pub(super) fn atomic_builtin(
+        &mut self,
+        ast: &mut Ast,
+        token: Token,
+    ) -> Result<ParsedExpr, Error> {
+        use TokenKind::*;
+        let name = self.text(token);
+        self.bump()?;
+        let pos = self.tok.start;
+        let address = self.assignment(ast)?;
+        let pointer = self.types.decay(address.ty);
+        let ty = match self.types[pointer].kind {
+            Kind::Pointer(ty) if ty.integer() && self.types[ty].size >= 4 => ty,
+            _ => {
+                return Err(Error::at(
+                    pos,
+                    "expected a pointer to a 32-bit or 64-bit integer",
+                ));
+            }
+        };
+        let width = self.types[ty].width();
+        self.expect(Comma, "','")?;
+        if name == "__atomic_load_n" {
+            self.atomic_order(ast)?;
+            return self.node(
+                ast,
+                Expr::AtomicLoad(address.id, width),
+                ty,
+                address.height + 1,
+            );
+        }
+
+        let pos = self.tok.start;
+        let value = self.assignment(ast)?;
+        let value = self.convert(ast, ty, value, pos)?;
+        self.expect(Comma, "','")?;
+        let seq_cst = self.atomic_order(ast)?;
+        let (op, result) = match name {
+            "__atomic_store_n" => (AtomicOp::Store { seq_cst }, Ty::VOID),
+            "__atomic_fetch_add" => (AtomicOp::FetchAdd, ty),
+            "__atomic_add_fetch" => (AtomicOp::AddFetch, ty),
+            "__atomic_sub_fetch" => (AtomicOp::SubFetch, ty),
+            _ => {
+                return Err(Error::at(
+                    token.start,
+                    format!("unsupported atomic operation '{name}'"),
+                ));
+            }
+        };
+        self.node(
+            ast,
+            Expr::AtomicUpdate(op, address.id, value.id, width),
+            result,
+            1 + address.height.max(value.height),
+        )
+    }
+
+    fn atomic_order(&mut self, ast: &mut Ast) -> Result<bool, Error> {
+        let pos = self.tok.start;
+        let order = self.assignment(ast)?;
+        self.expect(TokenKind::RParen, "')'")?;
+        match constants::integer(ast, order.id) {
+            Some(0) if order.ty.integer() => Ok(false),
+            Some(5) if order.ty.integer() => Ok(true),
+            _ => Err(Error::at(
+                pos,
+                "expected __ATOMIC_RELAXED or __ATOMIC_SEQ_CST",
+            )),
+        }
     }
 
     fn va_list(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {

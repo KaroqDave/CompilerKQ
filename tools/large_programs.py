@@ -21,7 +21,7 @@ from real_programs import REPO, require_sources
 # A run with gcc providing the objects under test would tell us nothing.
 REQUIRED = {
     "git": {"git.o", "builtin/add.o", "builtin/diff.o", "dir.o", "packfile.o", "builtin/gc.o"},
-    "redis-server": {"sha1.o", "crc64.o", "endianconv.o", "zipmap.o"},
+    "redis-server": {"sha1.o", "crc64.o", "endianconv.o", "zipmap.o", "zmalloc.o"},
     "busybox": {"coreutils/test.o", "coreutils/sort.o", "coreutils/test_ptr_hack.o",
                 "libbb/makedev.o", "libbb/ptr_to_globals.o",
                 "libbb/lineedit_ptr_hack.o", "shell/ash_ptr_hack.o"},
@@ -171,7 +171,8 @@ def smoke(exe):
                 raise SystemExit("packed blob differs from loose blob")
             return [*results, tree, pack, run("ls-tree", tree), packed]
         if exe.name == "redis-server":
-            return [run("test", name) for name in ("sha1test", "crc64", "endianconv", "zipmap")]
+            return [run("test", name) for name in
+                    ("sha1test", "crc64", "endianconv", "zipmap", "zmalloc")]
         (Path(work) / "input").write_bytes(b"c\na\nb\n")
         (Path(work) / "keys").write_bytes(b"pear  12\nplum 3\napple  5\n")
         results = []

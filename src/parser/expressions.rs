@@ -774,6 +774,9 @@ impl Parser<'_, '_> {
                 if is_call && name == "__builtin_offsetof" {
                     return self.offsetof(ast, tok.start);
                 }
+                if is_call && name.starts_with("__atomic_") {
+                    return self.atomic_builtin(ast, tok);
+                }
                 if is_call
                     && matches!(
                         name,

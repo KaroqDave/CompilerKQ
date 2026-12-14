@@ -96,6 +96,12 @@ syscall
   Typedefs and enumerators share a
   [scoped name index](CONTRIBUTING.md#identifier-lookup) that restores
   shadowed declarations when a block ends.
+- **Atomic counters** on naturally aligned 32-bit and 64-bit integers.
+  kqcc supports the GNU builtins `__atomic_load_n`, `__atomic_store_n`,
+  `__atomic_fetch_add`, `__atomic_add_fetch` and `__atomic_sub_fetch`.
+  The memory order must be a constant equal to `__ATOMIC_RELAXED` or
+  `__ATOMIC_SEQ_CST`. [Threaded tests](tests/run/atomic_threads.c) check
+  concurrent updates and the values they return.
 - **Functions** with scalar or record parameters, scalar, record or `void`
   results, recursion, prototypes, array parameters, function pointers and
   variadic definitions using `<stdarg.h>`. A parameter declaration can
@@ -188,7 +194,8 @@ syscall
   executable with its built-in linker and `-lz`. Repository operations
   matched gcc, including packing and reading back a tree and blob.
   Mixed builds of Redis and BusyBox passed smoke tests with the system linker.
-  kqcc builds BusyBox's `test` and `sort` implementations. Exit status,
+  kqcc builds Redis's allocator, including its memory usage counter,
+  and BusyBox's `test` and `sort` implementations. BusyBox exit status,
   output and diagnostics matched gcc on successful and failing commands.
   [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
 - [Compilation benchmarks](#compilation-benchmarks) compare kqcc with
@@ -211,7 +218,7 @@ syscall
 Other differences from C11:
 
 - This is not a conforming C11 implementation. In particular, `long double`,
-  complex numbers, variable-length arrays, atomics and thread-local storage
+  complex numbers, variable-length arrays, `_Atomic` and thread-local storage
   are unsupported. Type qualifiers are accepted but not enforced.
 - Layout pragmas such as `#pragma pack` are rejected.
 
@@ -523,9 +530,10 @@ rejected file and which objects the smoke tests exercise.
       `sort` with kqcc. Require those objects in the mixed build and
       compare exit status and output on successful and failing commands.
       [Build results](CONTRIBUTING.md#git-redis-and-busybox).
-- [ ] **33. Redis atomics.** Implement the integer atomic operations and
+- [x] **33. Redis atomics.** Implement the integer atomic operations and
       memory orders used by `atomicvar.h`. Test with multiple threads
       and reject unsupported atomic types and operations.
+      [Build results](CONTRIBUTING.md#git-redis-and-busybox).
 - [ ] **34. Extended precision.** Support x86-64 `long double` arithmetic,
       conversions and the System V ABI. Check fixed and variadic calls
       with gcc in both directions and retry the files blocked by `util.h`.

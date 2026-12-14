@@ -6,7 +6,8 @@ and what a change needs before it can be merged.
 ## Setup
 
 You need x86-64 Linux, glibc development headers and Rust 1.85 or newer.
-The tests need zlib development files. They use gcc as the reference
+The tests need zlib development files and glibc 2.34 or newer for pthread
+functions in libc. They use gcc as the reference
 compiler, GNU `ar` to build static archives, GNU `timeout` to bound program
 execution, and `sh` to simulate a failed write.
 
@@ -144,13 +145,13 @@ tools/large_programs.py -j16 git-2.49.0 redis-7.2.7 busybox-1.37.0
 ```
 
 On x86-64 Linux with gcc 16.2.1, glibc 2.44 and Linux 7.1 headers,
-all three step 32 runs matched the gcc reference. Counts cover C files for the
+all three step 33 runs matched the gcc reference. Counts cover C files for the
 named target, excluding host tools, assembly and Redis's bundled libraries.
 
 | Target | Compiled by kqcc | Kept from gcc | Smoke tests |
 |---|---:|---:|---|
 | Git | 406/406 | 0 | Initialise a repository, stage a file, write a tree, diff, status, pack and read back a tree and blob |
-| Redis server | 23/93 | 70 | Upstream SHA-1, CRC64, byte order and zipmap tests |
+| Redis server | 24/93 | 69 | Upstream SHA-1, CRC64, byte order, zipmap and zmalloc tests |
 | BusyBox | 433/571 | 138 | `ash` arithmetic, successful and failing `test` and `sort` commands |
 
 [`large_programs.py`](tools/large_programs.py) builds with gcc first,
@@ -218,6 +219,28 @@ exercise only a subset of each project.
   external functions confirmed that the four tests called code in
   `sha1.o`, `crc64.o`, `endianconv.o` and `zipmap.o`. The CRC64 test
   also called the table initialisation and checksum functions in `crcspeed.o`.
+
+  Step 33 selects the GNU builtins in `atomicvar.h` by defining
+  `__ATOMIC_RELAXED` and `__ATOMIC_SEQ_CST`. kqcc keeps
+  `__STDC_NO_ATOMICS__` defined because it lacks C11 atomic types.
+  The [counter tests](tests/run/atomic_counters.c) cover all five
+  builtins. A [four-thread test](tests/run/atomic_threads.c) checks
+  the sums of old and new counter values. In the [ordering test](tests/run/atomic_seq_cst.c),
+  two threads each set a flag and read the other flag. Sequential
+  consistency requires at least one thread to see the other's store.
+
+  The mixed build now requires `zmalloc.o` from kqcc. GDB breakpoints
+  confirmed the same calls into the five objects above. Both `zipmap`
+  and `zmalloc` also called `zmalloc`, `zrealloc` and `zfree` in
+  `zmalloc.o`. The allocator test called `zmalloc_used_memory` and
+  reported the same byte counts as gcc, from zero to 136 after allocation,
+  456 after resizing and zero after freeing.
+
+  Of the 69 sources still built by gcc, 66 first fail on the packed
+  record at `sds.h:47:8`. The other three are `ae.c` (incomplete
+  `struct epoll_event` at `ae_epoll.c:43:29`), `dict.c` (undeclared
+  `__builtin_clzl` at 1435:29) and `setcpuaffinity.c` (unsigned long
+  statement expression at 129:13).
 - **BusyBox** uses `defconfig` with signed `char` and the `tc` applet
   disabled. Even gcc failed to build `tc` because these Linux headers
   lack its CBQ definitions. A temporary C file includes the generated

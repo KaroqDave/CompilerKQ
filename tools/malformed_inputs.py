@@ -39,6 +39,8 @@ TOKENS = [
     b"restrict", b"register", b"volatile", b"inline", b"auto", b"(*f)(int)", b": 3", b"[1] =",
     b"__builtin_va_list", b"__builtin_va_start(", b"__builtin_va_arg(", b"__builtin_va_copy(",
     b"__builtin_va_end(", b"__builtin_offsetof(", b"#include <stdarg.h>", b"(int[]){1,2}",
+    b"__atomic_load_n(", b"__atomic_store_n(", b"__atomic_fetch_add(", b"__atomic_add_fetch(",
+    b"__atomic_sub_fetch(", b"__ATOMIC_RELAXED", b"__ATOMIC_SEQ_CST", b"_Atomic",
     b"(", b")", b"{", b"}", b"[", b"]", b".", b"->", b";", b",", b"?", b":",
     b"'a'", b"'\\n'", b"''", b'"abc"', b'"\\x41"', b'"\\x"', b"\\", b"\\777",
     b"__func__", b"struct S { int n; char a[]; };", b"union { int a; long b; };",

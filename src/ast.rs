@@ -238,6 +238,8 @@ pub enum Expr {
     },
     /// Function designator, arguments, result location and variadic flag.
     Call(ExprId, ExprList, ResultValue, bool),
+    AtomicLoad(ExprId, Width),
+    AtomicUpdate(AtomicOp, ExprId, ExprId, Width),
     VaStart(ExprId),
     VaArg(ExprId, ResultValue),
     VaCopy(ExprId, ExprId),
@@ -245,6 +247,14 @@ pub enum Expr {
     Sequence(StmtList, ExprId),
     /// `a, b`
     Comma(ExprId, ExprId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AtomicOp {
+    Store { seq_cst: bool },
+    FetchAdd,
+    AddFetch,
+    SubFetch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

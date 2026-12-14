@@ -64,6 +64,9 @@ class Generator:
         scale = rng.choice([".5f", "1.25", "0x1.8p+0"])
         flag = rng.choice(["1u << 31", "(-2147483647 - 1)", f"1ULL << {wide}"])
         align = rng.choice([1, 2, 4, 8, 16])
+        counter_type = rng.choice(["unsigned", "unsigned long", "Word"])
+        operation = rng.choice(["fetch_add", "add_fetch", "sub_fetch"])
+        order = rng.choice(["__ATOMIC_RELAXED", "__ATOMIC_SEQ_CST"])
         return f"""
 #include <stdarg.h>
 #ifndef __GNUC__
@@ -110,6 +113,10 @@ done:
     n += 64 * (flags > 2147483648L);
     n += 128 * ((flags & 1) != 0);
     n += ({{ unsigned char byte = word >> {shift}; byte & 31; }});
+    {counter_type} counter;
+    __atomic_store_n(&counter, word, {order});
+    Word result = __atomic_{operation}(&counter, {rng.randrange(-1000, 1001)}, {order});
+    n += (result + 3 * __atomic_load_n(&counter, {order})) & 255;
     return ((int)b.low + b.high + v[{index}] + n) & 1023;
 }}
 """
