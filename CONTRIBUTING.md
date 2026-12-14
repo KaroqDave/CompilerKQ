@@ -158,7 +158,7 @@ named target, excluding host tools, assembly and Redis's bundled libraries.
 recording the arguments for each object. It runs `kqcc -c` with the
 project's include paths and macro definitions, then replaces each object
 that compiled successfully. The upstream build tools recreate archives.
-kqcc links Git. Redis and BusyBox still use `gcc -no-pie`.
+kqcc links Git and Redis. BusyBox still uses `gcc -no-pie`.
 
 The script reports the first error per rejected source, grouping identical
 diagnostics and listing the affected files for errors in headers.
@@ -433,6 +433,14 @@ definition of `LUA_ANSI` in luaconf.h. The histogram implementation uses
 also checks replacement of the expected value on failure. Redis ran
 Lua SET and GET scripts plus bit operations and JSON encoding. The reads
 matched before saving and in all four reloads.
+
+#### Step 47
+
+The test replays the Redis link with an empty `PATH`. All 93 server
+objects precede the hiredis, Lua, hdr_histogram and fpconv archives,
+followed by `-lm`. glibc supplies the thread, clock and loading symbols.
+The six upstream tests, threaded clients, Lua scripts, command replies
+and four snapshot reloads matched the gcc reference.
 
 ### Compilation benchmarks
 

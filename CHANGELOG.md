@@ -123,6 +123,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Link redis-server with kqcc using the upstream object and archive order,
+  then test commands, scripting and persistence.
+
 - Build all 44 C members of the four Redis dependency archives. Add
   __builtin_clzll and integer __atomic_compare_exchange_n.
 

@@ -76,6 +76,7 @@ case " $* " in
             esac
         fi ;;
     *" -o busybox_unstripped "*) printf '%s\0' "$@" > busybox.argv || exit 1 ;;
+    *" -o redis-server "*) printf '%s\0' "$@" > redis-server.argv || exit 1 ;;
     *" -o git "*) printf '%s\0' "$@" > git.argv || exit 1 ;;
 esac
 exec gcc "$@"
@@ -205,6 +206,20 @@ def verify_busybox(root, built):
             linked.add(Path("applets/applets.o"))
     if missing := built - linked:
         raise SystemExit(f"missing BusyBox link inputs: {sorted(missing)}")
+
+
+def link_redis(root, kqcc, built):
+    argv = (root / "redis-server.argv").read_bytes().decode().rstrip("\0").split("\0")
+    # glibc 2.34 provides dlopen, pthreads and clock_gettime in libc.
+    inputs = [a for a in argv if a.endswith((".o", ".a")) or
+              (a.startswith("-l") and a not in ("-ldl", "-lpthread", "-lrt"))]
+    if ({Path(a) for a in inputs if a.endswith(".o")} != built or
+            [a for a in inputs if a.endswith(".a")] != ["../deps/" + p for p in REDIS_ARCHIVES]
+            or "-lm" not in inputs):
+        raise SystemExit(f"unexpected Redis link command: {argv}")
+    subprocess.run([kqcc, *inputs, "-o", "redis-server"], cwd=root, env={"PATH": ""},
+                   check=True, timeout=60)
+    print("  kqcc linked redis-server with four bundled archives and -lm")
 
 
 def link_git(root, args, kqcc, built):
@@ -517,6 +532,8 @@ def check(name, src, jobs, kqcc):
         exe.unlink()
         if name == "git":
             link_git(root, args[:-1], kqcc, built)
+        elif name == "redis-server":
+            link_redis(root, kqcc, built)
         else:
             make(root, *args)
         for obj in built:

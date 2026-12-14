@@ -231,7 +231,8 @@ syscall
   executable with its built-in linker and `-lz`. Repository operations
   matched gcc, including packing and reading back a tree and blob.
   kqcc compiles all 93 Redis server files and 44 bundled library files.
-  The final link still uses gcc. Threaded I/O, commands and four database
+  kqcc links the server with its own linker. Threaded I/O, Lua scripts,
+  commands and four database
   reloads matched gcc over a private Unix socket.
   kqcc compiles all 571 BusyBox C files. All 402 applet names, files
   extracted from compressed archives, exit status,
@@ -468,7 +469,7 @@ headers, macro expansion and native multi-file builds separately.
 ## Roadmap
 
 Next up is [building and linking without gcc target objects](#building-and-linking-without-gcc-target-objects),
-starting with step 47.
+starting with step 48.
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
 - [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
@@ -664,7 +665,7 @@ runs. A file can expose another error once its first one is fixed.
       Lua, hdr_histogram and fpconv used by `redis-server`. Rebuild their
       archives with kqcc and require every C member from kqcc. Add Lua
       scripts to the socket tests and repeat the database reloads.
-- [ ] **47. Link Redis with kqcc.** Replay the server link with the
+- [x] **47. Link Redis with kqcc.** Replay the server link with the
       built-in linker, including the bundled archives and required system
       libraries. Run the Redis tests with the resulting executable.
 - [ ] **48. Link BusyBox with kqcc.** Resolve dependencies across archive
