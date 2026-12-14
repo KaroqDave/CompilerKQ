@@ -144,14 +144,14 @@ tools/large_programs.py -j16 git-2.49.0 redis-7.2.7 busybox-1.37.0
 ```
 
 On x86-64 Linux with gcc 16.2.1, glibc 2.44 and Linux 7.1 headers,
-all three step 31 runs matched the gcc reference. Counts cover C files for the
+all three step 32 runs matched the gcc reference. Counts cover C files for the
 named target, excluding host tools, assembly and Redis's bundled libraries.
 
 | Target | Compiled by kqcc | Kept from gcc | Smoke tests |
 |---|---:|---:|---|
 | Git | 406/406 | 0 | Initialise a repository, stage a file, write a tree, diff, status, pack and read back a tree and blob |
 | Redis server | 23/93 | 70 | Upstream SHA-1, CRC64, byte order and zipmap tests |
-| BusyBox | 5/571 | 566 | `ash` arithmetic, `test` and `sort` |
+| BusyBox | 433/571 | 138 | `ash` arithmetic, successful and failing `test` and `sort` commands |
 
 [`large_programs.py`](tools/large_programs.py) builds with gcc first,
 recording the arguments for each object. It runs `kqcc -c` with the
@@ -160,7 +160,8 @@ that compiled successfully. The upstream build tools recreate archives.
 kqcc links Git. Redis and BusyBox still use `gcc -no-pie`.
 
 The script reports the first error per rejected source, grouping identical
-diagnostics. For Git the script requires every target object from kqcc.
+diagnostics and listing the affected files for errors in headers.
+For Git the script requires every target object from kqcc.
 For Redis and BusyBox a normal rejection leaves the gcc object in place. A crash,
 timeout, missing required kqcc object, unexpected recompilation by gcc,
 failed command or difference in output fails the check. The smoke tests
@@ -203,12 +204,13 @@ exercise only a subset of each project.
   The other three needed the `EPOLLIN` enum from `<sys/epoll.h>`,
   `__builtin_clzl` and a GNU statement expression in `CPU_SET`.
 
-  In steps 30 and 31 the first error in 66 files is the packed record at
+  In steps 30–32 the first error in 66 files is the packed record at
   `sds.h:47:8`. The old fallback macro erased the attribute. This accounts
   for one fewer kqcc object, `syscheck.o`. The other four first errors
   are missing atomics at `atomicvar.h:155:1`, incomplete `struct epoll_event`
   at `ae_epoll.c:43:29`, undeclared `__builtin_clzl` at `dict.c:1435:29`
-  and the statement expression at `setcpuaffinity.c:129:13`.
+  and the statement expression at `setcpuaffinity.c:129:13`. The latter
+  returns an unsigned long, outside the `int` subset used by BusyBox.
 
   Step 31 imports [the event flags](tests/run/enum_epoll.c) from
   `<sys/epoll.h>`, including `EPOLLET = 1u << 31`. The packed event
@@ -231,18 +233,65 @@ exercise only a subset of each project.
   All 566 rejected sources stopped at `include/libbb.h:507:2` on
   `FILEUTILS_IGNORE_CHMOD_ERR = 1 << 31`.
 
-  Step 31 accepts [the signed flag](tests/run/enum_signed_flag.c) as
-  `-2147483648`. All 566 files now reach `include/libbb.h:2157:41`,
-  where `ALIGN1` on `bb_uuenc_tbl_base64` expands to the unsupported
-  `__attribute__((aligned(1)))`. gcc still compiles the applets.
+  Step 31 accepted [the signed flag](tests/run/enum_signed_flag.c) as
+  `-2147483648`. All 566 files then stopped at `include/libbb.h:2157:41`,
+  where `ALIGN1` on `bb_uuenc_tbl_base64` expands to `__attribute__((aligned(1)))`.
+
+  Step 32 supports [aligned arrays](tests/run/array_alignment_attribute.c),
+  the [compiler barrier](tests/run/asm_memory_barrier.c) in `INIT_S` and
+  the [statement expression](tests/run/statement_expression.c) in `isspace`.
+  The width checks in `xatonum.h` and `STORE_LE` need no link-time
+  definition of the [unreachable fallback](tests/run/constant_branch_linkage.c).
+  Removing the temporary C files before linking keeps Kbuild from
+  regenerating `NUM_APPLETS.h` and recompiling objects with gcc.
+
+  The script requires both `coreutils/test.o` and `coreutils/sort.o`
+  from kqcc. It compares exit status, stdout and stderr for nine commands.
+  The four `test` cases check true and false comparisons, an existing file
+  and an invalid number. The four `sort` cases check alphabetical order,
+  numeric order by the second field, unsorted input with `-c` and a missing
+  file. The `ash` command runs `test` before printing an arithmetic result.
 
   GDB access watchpoints on the mixed `busybox_unstripped` showed that
-  all three commands use `bb_errno` from `libbb/ptr_to_globals.o`.
+  all nine commands use `bb_errno` from `libbb/ptr_to_globals.o`.
   Both `test` and `ash` access `coreutils/test_ptr_hack.o`, and `ash`
   accesses all three pointers in `shell/ash_ptr_hack.o`. None accessed
   `libbb/lineedit_ptr_hack.o` or hit a breakpoint at `bb_makedev`.
   The [macro test](tests/run/pp_busybox_macros.c) separately checks
   the device-number round trip through glibc.
+
+  Breakpoints on external functions in kqcc objects hit `test_main` five
+  times across the nine runs and `sort_main` four times. The runs also
+  entered `coreutils/echo.o`, `shell/shell_common.o` and these objects
+  under `libbb/` (names without `.o`).
+
+  ```text
+  compare_string_array  endofname     fclose_nonstdin  fflush_stdout_and_exit
+  full_write            get_last_path_component        get_line_from_file
+  llist                 perror_msg    safe_strncpy     safe_write
+  signals               skip_whitespace                verror_msg
+  wfopen                wfopen_input  xfunc_die        xfuncs
+  xrealloc_vector
+  ```
+
+  The 138 sources still built by gcc break down by first diagnostic as follows.
+
+  | Files | First error |
+  |---:|---|
+  | 34 | Packed records |
+  | 25 | Alignment specified with `sizeof` or `__alignof__` |
+  | 13 | Increased alignment on the external array at `networking/udhcp/common.h:18:40` |
+  | 3 | Alignment attributes on other declarations |
+  | 14 | Incomplete object types |
+  | 13 | Expected an expression at `if` |
+  | 7 | Nonconstant or invalid array bounds |
+  | 6 | Undeclared byte swap functions |
+  | 5 | Macro redefinitions or argument counts |
+  | 4 | Calls to `alloca`, which glibc declares but cannot supply at link time |
+  | 3 | Expected an expression at `:` |
+  | 2 | Unsupported statement expression declarations or results |
+  | 2 | Incompatible conversions |
+  | 7 | One each for `long double`, `typeof`, `prioritynames`, a flexible member initialiser, a return value in a void function, a prefixed literal and a non-ASCII byte |
 
 ### Compilation benchmarks
 

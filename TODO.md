@@ -109,9 +109,10 @@ rejected file and which objects the smoke tests exercise.
       for the flags in BusyBox and `<sys/epoll.h>`. Test promotions,
       comparisons and calls across object files.
       [Build results](CONTRIBUTING.md#git-redis-and-busybox).
-- [ ] **32. BusyBox applets.** Compile the implementations of `test` and
+- [x] **32. BusyBox applets.** Compile the implementations of `test` and
       `sort` with kqcc. Require those objects in the mixed build and
       compare exit status and output on successful and failing commands.
+      [Build results](CONTRIBUTING.md#git-redis-and-busybox).
 - [ ] **33. Redis atomics.** Implement the integer atomic operations and
       memory orders used by `atomicvar.h`. Test with multiple threads
       and reject unsupported atomic types and operations.
@@ -132,16 +133,15 @@ Not planned: optimisation, other operating systems or processors, and C++.
 This is a copy of the [roadmap in the README](README.md#roadmap). Tick a step
 in both places when it is finished.
 
-## Next up — step 32
+## Next up — step 33
 
-In the [step 31 BusyBox build](CONTRIBUTING.md#git-redis-and-busybox),
-all 566 rejected sources stopped at `ALIGN1` on `bb_uuenc_tbl_base64`
-in `include/libbb.h`. gcc still supplies both applet implementations.
+In the [step 32 Redis build](CONTRIBUTING.md#git-redis-and-busybox),
+`zmalloc.c` stops at `atomicvar.h:155:1`. The packed record in `sds.h`
+is still the first error in 66 files.
 
-- [ ] Compile `coreutils/test.o` and `coreutils/sort.o` with kqcc and
-      require both objects in the mixed build.
-- [ ] Compare exit status and output with gcc for successful and failing commands.
-- [ ] Rebuild BusyBox, group the first error per rejected source
+- [ ] Implement the integer atomic operations and memory orders in `atomicvar.h`.
+- [ ] Test with multiple threads and reject unsupported types and operations.
+- [ ] Rebuild Redis, group the first error per rejected source
       and record which objects the smoke tests exercise.
 
 ## Review findings

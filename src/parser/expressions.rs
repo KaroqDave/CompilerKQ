@@ -230,12 +230,18 @@ impl Parser<'_, '_> {
         };
         let then = self.cast(ast, ty, then)?;
         let other = self.cast(ast, ty, other)?;
-        let result = self.node(
-            ast,
-            Expr::Conditional(cond.id, then.id, other.id),
-            ty,
-            1 + cond.height.max(then.height).max(other.height),
-        )?;
+        // Both arms determine the type, but a compile-time width check
+        // must not introduce a relocation for the unused fallback.
+        let result = match constants::integer(ast, cond.id) {
+            Some(0) => other,
+            Some(_) => then,
+            None => self.node(
+                ast,
+                Expr::Conditional(cond.id, then.id, other.id),
+                ty,
+                1 + cond.height.max(then.height).max(other.height),
+            )?,
+        };
         self.field_result(ast, result, field)
     }
 
@@ -417,12 +423,59 @@ impl Parser<'_, '_> {
         result
     }
 
+    // BusyBox's character predicates evaluate their argument once in a
+    // local integer, then yield an int predicate. Keep control flow
+    // and jumps out of the expression tree.
+    fn statement_expression(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
+        use TokenKind::*;
+        let pos = self.bump()?.start;
+        if self.function_name.is_none() {
+            return Err(Error::at(pos, "statement expression outside a function"));
+        }
+        self.push_scope();
+        let bottom = self.pending_stmts.len();
+        let base = self.specifier(ast)?;
+        let (name, ty) = self.named(ast, base)?;
+        if !ty.integer() || self.tok.kind != Assign {
+            return Err(Error::at(
+                name.start,
+                "expected an initialized integer in statement expression",
+            ));
+        }
+        let (_, _, height) = self.object(ast, Some(name), ty, name.start, false, 1)?;
+        self.expect(Semi, "';'")?;
+        let result_pos = self.tok.start;
+        let value = self.expr(ast)?;
+        if value.ty != Ty::INT || value.bitfield.is_some() {
+            return Err(Error::at(
+                result_pos,
+                "only int results are supported in statement expressions",
+            ));
+        }
+        self.expect(Semi, "';'")?;
+        self.expect(RBrace, "'}'")?;
+        self.expect(RParen, "')'")?;
+        self.pop_scope();
+        let list = ast.add_stmt_list(&self.pending_stmts[bottom..]);
+        self.pending_stmts.truncate(bottom);
+        self.node(
+            ast,
+            Expr::Sequence(list, value.id),
+            Ty::INT,
+            height.max(value.height) + 2,
+        )
+    }
+
     fn unary(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         use TokenKind::*;
         // Casts, compound literals and grouped expressions all consume
         // the opening parenthesis. Decide between them on the next token.
         if self.tok.kind == LParen {
             let pos = self.bump()?.start;
+            if self.tok.kind == LBrace {
+                let value = self.statement_expression(ast)?;
+                return self.postfix(ast, value);
+            }
             if !self.is_type_token() {
                 let value = self.finish_paren_expr(ast)?;
                 return self.postfix(ast, value);
@@ -475,6 +528,9 @@ impl Parser<'_, '_> {
                     parser.postfix(ast, value)?
                 } else if tok.kind == KwAlignof {
                     return Err(parser.unexpected_at(start, "a parenthesized type"));
+                } else if paren && parser.tok.kind == LBrace {
+                    let value = parser.statement_expression(ast)?;
+                    parser.postfix(ast, value)?
                 } else if paren {
                     let value = parser.finish_paren_expr(ast)?;
                     parser.postfix(ast, value)?

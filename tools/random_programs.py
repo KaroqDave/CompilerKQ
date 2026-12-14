@@ -63,8 +63,12 @@ class Generator:
         index = rng.randrange(4)
         scale = rng.choice([".5f", "1.25", "0x1.8p+0"])
         flag = rng.choice(["1u << 31", "(-2147483647 - 1)", f"1ULL << {wide}"])
+        align = rng.choice([1, 2, 4, 8, 16])
         return f"""
 #include <stdarg.h>
+#ifndef __GNUC__
+#define __attribute__(x)
+#endif
 _Noreturn void exit(int);
 typedef unsigned long long Word;
 union Choice {{ Word wide; double real; }};
@@ -85,7 +89,9 @@ static int fold(int n, ...) {{
     Word (*op)(Word) = mode ? scramble : (void *)0;
     if (!op) op = scramble;
     struct Parts b = {{ .low = (unsigned)op(u.wide), .high = {rng.randrange(-64, 64)} }};
-    int v[4] = {{ [{index}] = (int)(f * {scale}) }};
+    int v[4] __attribute__((aligned({align}))) = {{ [{index}] = (int)(f * {scale}) }};
+    asm volatile ("" ::: "memory");
+    if ((unsigned long)v % {align}) exit(1);
     switch (n & 3) {{
     case 0: b.low ^= n; break;
     case 1: goto done;
@@ -103,6 +109,7 @@ done:
     n += 32 * (flags < 0);
     n += 64 * (flags > 2147483648L);
     n += 128 * ((flags & 1) != 0);
+    n += ({{ unsigned char byte = word >> {shift}; byte & 31; }});
     return ((int)b.low + b.high + v[{index}] + n) & 1023;
 }}
 """

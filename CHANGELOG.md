@@ -55,6 +55,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Avoid linking calls in disabled `if` and `?:` branches and after
+  unconditional returns. Skip glibc's declaration of `alloca`, which
+  needs compiler support.
+
 - Match gcc 16's types and values for high-bit enum flags, including
   BusyBox's signed `1 << 31` and glibc's unsigned `EPOLLET`. Check shift
   counts without truncating them to the left operand's width.
@@ -118,6 +122,10 @@ All notable changes to this project are documented here. The format follows
 - Join backslash-continued lines before recognizing comments and literals.
 
 ### Added
+
+- Compile BusyBox's `test` and `sort` applets. Support array alignment
+  attributes up to 16 bytes, the empty asm memory barrier and the
+  statement expressions used by BusyBox's character predicates.
 
 - Link the system zlib with `-lz`. kqcc now compiles and links Git 2.49.0.
   The [Git smoke tests](CONTRIBUTING.md#git-redis-and-busybox) compare

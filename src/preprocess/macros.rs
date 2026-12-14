@@ -586,8 +586,26 @@ impl Expansion<'_> {
         {
             // An empty fallback must not erase a change to the ABI.
             // Expand aliases and token pastes before checking the list.
-            let attributes = self.rescan(args.pop().unwrap().raw.into_iter(), depth + 1)?;
-            if !ignorable_attributes(&attributes) {
+            let attributes: Vec<Token> =
+                self.rescan(args.pop().unwrap().raw.into_iter(), depth + 1)?;
+            if matches!(attributes.as_slice(), [outer, name, open, n, close, end]
+                if matches!(name.text.as_ref(), "aligned" | "__aligned__")
+                    && outer.kind == TokenKind::LParen && open.kind == TokenKind::LParen
+                    && n.kind == TokenKind::Number
+                    && close.kind == TokenKind::RParen && end.kind == TokenKind::RParen)
+            {
+                // Leave a single alignment request for the declarator
+                // parser, which knows which object it applies to.
+                out.push(call.clone());
+                let open = Token::new(TokenKind::LParen, "(", false, loc);
+                let close = Token::new(TokenKind::RParen, ")", false, loc);
+                for token in std::iter::once(open).chain(attributes).chain([close]) {
+                    out.push(Item {
+                        token,
+                        hidden: call.hidden.clone(),
+                    });
+                }
+            } else if !ignorable_attributes(&attributes) {
                 // Keep unsupported attributes for -E. The declaration probe
                 // drops the whole system declaration, while the parser
                 // diagnoses the same token in user code.

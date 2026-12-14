@@ -84,6 +84,15 @@ impl Declarations {
     }
 
     fn candidate(&self) -> bool {
+        // glibc declares alloca but provides no callable function. It
+        // requires a compiler builtin that allocates in the caller's frame.
+        if matches!(self.current.as_slice(), [storage, result, star, name, open, ..]
+            if name.text.as_ref() == "alloca" && open.kind == TokenKind::LParen
+                && storage.text.as_ref() == "extern" && result.text.as_ref() == "void"
+                && star.kind == TokenKind::Star)
+        {
+            return false;
+        }
         matches!(
             self.current[0].text.as_bytes(),
             b"typedef" | b"struct" | b"union" | b"enum" | b"extern"

@@ -55,6 +55,8 @@ TOKENS = [
     b"#define F(x, args...) args", b"args...", b"int f(register int x)",
     b"#define __attribute__(x)\n", b"#define __attribute__(xyz)\n", b"__restrict",
     b"__attribute__((", b"__attribute__((unused, packed))", b"__aligned__(8)", b"__packed__",
+    b"__attribute__((aligned(2)))", b"asm volatile", b'("" ::: "memory")', b"asm",
+    b"({ unsigned char tmp = 9; tmp < 32; })", b"({", b"; })", b"#include <alloca.h>\n",
     b"#define _FILE_OFFSET_BITS 64\n", b"#include <dirent.h>\n", b"#include <sys/resource.h>\n",
     b"__REDIRECT(", b"__REDIRECT_NTH(", b'__asm__("readdir64")', b"struct rlimit",
     b"#if", b"#ifdef", b"#ifndef", b"#elif", b"#else", b"#endif", b"defined", b"#error",

@@ -113,6 +113,9 @@ syscall
   null pointer constants. Pointer differences have type `long`.
 - **Arrays** with positive constant bounds, including multidimensional arrays,
   arrays of pointers and pointers to arrays. Indexing uses `a[i]`.
+  An array declaration can end in `__attribute__((aligned(N)))` with
+  `N` equal to 1, 2, 4, 8 or 16. Raising the storage alignment above
+  the usual value requires an initialiser. Element layout stays the same.
   The last member of a struct with a preceding member can also have a
   zero bound, as in Linux's `struct sysinfo`. It keeps its element
   alignment and has size zero. Its elements need extra storage.
@@ -130,6 +133,10 @@ syscall
   such as `+=`, `++`/`--`, casts, `sizeof`, `_Alignof` and `_Generic`.
 - **Statements:** `if`/`else`, `while`, `do`/`while`, `for`, `switch` with
   `case` and `default`, `break`, `continue`, `goto`, labels, `return`, blocks.
+  BusyBox's character predicates can use a GNU statement expression
+  with one initialised local integer and a final `int` expression.
+  The only inline assembly supported is the empty compiler barrier
+  `asm volatile ("" ::: "memory");`.
 - **Constants:** decimal, hex and octal integers with `U`, `L` and `LL`
   suffixes, decimal and hex floating constants, and `_Static_assert`.
 - `//` and `/* */` comments.
@@ -152,9 +159,9 @@ syscall
   Both `__linux` and `__linux__` expand to 1. `__restrict` expands to `restrict`.
   BusyBox and glibc can use different parameter names for their empty
   single-parameter `__attribute__` macros. With these fallbacks kqcc ignores
-  known hints such as `unused` and `format`. It preserves other attributes
-  such as `packed` and `aligned` in `-E` output, rejects them in user code
-  and skips affected system declarations.
+  known hints such as `unused` and `format`. It preserves layout attributes
+  in `-E` output, checks array alignment requests and rejects unsupported
+  attributes such as `packed` in user code. It skips affected system declarations.
   Within one translation unit, kqcc skips rereading a header enclosed by a matching
   `#ifndef`, `#define` and `#endif` while the guard macro remains defined.
   When one invocation processes several C files, they share scanned header
@@ -181,6 +188,8 @@ syscall
   executable with its built-in linker and `-lz`. Repository operations
   matched gcc, including packing and reading back a tree and blob.
   Mixed builds of Redis and BusyBox passed smoke tests with the system linker.
+  kqcc builds BusyBox's `test` and `sort` implementations. Exit status,
+  output and diagnostics matched gcc on successful and failing commands.
   [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
 - [Compilation benchmarks](#compilation-benchmarks) compare kqcc with
   gcc, clang and tcc on small files, generated C, Lua and SQLite.
@@ -510,9 +519,10 @@ rejected file and which objects the smoke tests exercise.
       for the flags in BusyBox and `<sys/epoll.h>`. Test promotions,
       comparisons and calls across object files.
       [Build results](CONTRIBUTING.md#git-redis-and-busybox).
-- [ ] **32. BusyBox applets.** Compile the implementations of `test` and
+- [x] **32. BusyBox applets.** Compile the implementations of `test` and
       `sort` with kqcc. Require those objects in the mixed build and
       compare exit status and output on successful and failing commands.
+      [Build results](CONTRIBUTING.md#git-redis-and-busybox).
 - [ ] **33. Redis atomics.** Implement the integer atomic operations and
       memory orders used by `atomicvar.h`. Test with multiple threads
       and reject unsupported atomic types and operations.

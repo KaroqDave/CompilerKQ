@@ -72,6 +72,8 @@ pub struct Parser<'a, 'input> {
     /// Each switch is identified by the source position of its keyword.
     case_values: std::collections::HashSet<(u32, u64)>,
     labels: HashMap<&'a str, NamedLabel>,
+    // A forward goto can allocate a label ID before its definition.
+    label_definitions: usize,
     /// Current nesting, checked against `MAX_DEPTH`.
     depth: u32,
 
@@ -182,6 +184,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             switch: None,
             case_values: Default::default(),
             labels: HashMap::new(),
+            label_definitions: 0,
             depth: 0,
             declarators: Default::default(),
             pending_exprs: Vec::new(),
@@ -349,6 +352,7 @@ impl<'a, 'input> Parser<'a, 'input> {
 
     fn begin_labels(&mut self) {
         self.labels.clear();
+        self.label_definitions = 0;
         self.case_values.clear();
     }
 
@@ -376,6 +380,7 @@ impl<'a, 'input> Parser<'a, 'input> {
                 return Err(Error::at(tok.start, format!("duplicate label '{name}'")));
             }
             label.defined = true;
+            self.label_definitions += 1;
         }
         Ok(label.id)
     }
@@ -421,6 +426,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             ));
         };
         let label = ast.new_label();
+        self.label_definitions += 1;
         if tok.kind == TokenKind::KwDefault {
             if switch.default.replace(label).is_some() {
                 return Err(Error::at(tok.start, "duplicate 'default' label"));
@@ -461,7 +467,9 @@ impl<'a, 'input> Parser<'a, 'input> {
     /// the body before we read the first token of the next declaration.
     fn block_items(&mut self, ast: &mut Ast) -> Result<StmtList, Error> {
         let base = self.pending_stmts.len();
+        let mut returned = false;
         while self.tok.kind != TokenKind::RBrace {
+            let labels = self.label_definitions;
             let kind = self.tok.kind;
             let item = match kind {
                 TokenKind::Eof => return Err(self.unexpected("'}'")),
@@ -482,6 +490,14 @@ impl<'a, 'input> Parser<'a, 'input> {
                 }
                 _ => self.stmt(ast)?,
             };
+            // Width dispatchers in headers can end in a call to a missing
+            // symbol. Parse the fallback for diagnostics, but don't emit a
+            // reference after a guaranteed return. A label (including a
+            // switch case) can make a later statement reachable again.
+            if returned && labels == self.label_definitions {
+                continue;
+            }
+            returned = matches!(ast.stmt(item), Stmt::Return(_));
             self.pending_stmts.push(item);
         }
         let list = ast.add_stmt_list(&self.pending_stmts[base..]);
@@ -551,12 +567,21 @@ impl<'a, 'input> Parser<'a, 'input> {
             TokenKind::KwIf => {
                 self.bump()?;
                 let cond = self.condition(ast)?;
+                let labels = self.label_definitions;
                 let then = self.substatement(ast)?;
                 let otherwise = match self.eat(TokenKind::KwElse)? {
                     true => Some(self.substatement(ast)?),
                     false => None,
                 };
-                Stmt::If(cond.id, then, otherwise)
+                // Disabled features need no link-time definitions. A goto
+                // or case can still enter either arm past the condition.
+                match constants::integer(ast, cond.id) {
+                    Some(0) if labels == self.label_definitions => {
+                        otherwise.map_or(Stmt::Empty, |id| ast.stmt(id))
+                    }
+                    Some(_) if labels == self.label_definitions => ast.stmt(then),
+                    _ => Stmt::If(cond.id, then, otherwise),
+                }
             }
             TokenKind::KwWhile => {
                 self.bump()?;
@@ -586,6 +611,14 @@ impl<'a, 'input> Parser<'a, 'input> {
                 self.bump()?;
                 let label = self.named_label(ast, tok, true)?;
                 Stmt::Label(label, self.stmt(ast)?)
+            }
+            TokenKind::Ident
+                if self.text(tok) == "asm" && self.peek_kind()? == TokenKind::KwVolatile =>
+            {
+                self.memory_barrier()?;
+                // Loads and stores are emitted in statement order. An empty
+                // compiler barrier needs no machine instruction.
+                Stmt::Empty
             }
             TokenKind::KwBreak | TokenKind::KwContinue => {
                 if self.loop_depth == 0 {
@@ -620,6 +653,22 @@ impl<'a, 'input> Parser<'a, 'input> {
         }
         self.depth -= 1;
         Ok(ast.add_stmt(stmt))
+    }
+
+    fn memory_barrier(&mut self) -> Result<(), Error> {
+        let pos = self.bump()?.start;
+        self.bump()?;
+        for expected in ["(", "\"\"", ":", ":", ":", "\"memory\"", ")"] {
+            if self.text(self.tok) != expected {
+                return Err(Error::at(
+                    pos,
+                    "only an empty asm memory barrier is supported",
+                ));
+            }
+            self.bump()?;
+        }
+        self.expect(TokenKind::Semi, "';'")?;
+        Ok(())
     }
 
     /// Parses a `for` statement, starting at the `for`.

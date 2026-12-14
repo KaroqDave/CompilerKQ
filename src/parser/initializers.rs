@@ -49,7 +49,7 @@ impl Parser<'_, '_> {
         pos: u32,
     ) -> Result<ParsedExpr, Error> {
         let bottom = self.pending_stmts.len();
-        let (object, ty, height) = self.object(ast, None, ty, pos, self.scopes.is_empty())?;
+        let (object, ty, height) = self.object(ast, None, ty, pos, self.scopes.is_empty(), 1)?;
         if matches!(object, Expr::Global(..)) {
             return self.node(ast, object, ty, 0);
         }
@@ -70,6 +70,7 @@ impl Parser<'_, '_> {
         mut ty: Ty,
         pos: u32,
         persistent: bool,
+        align: u32,
     ) -> Result<(Expr, Ty, u32), Error> {
         let init = name.is_none() || self.eat(TokenKind::Assign)?;
         if init && self.tok.kind == TokenKind::StringLiteral && self.char_array(ty) {
@@ -78,10 +79,15 @@ impl Parser<'_, '_> {
                 unreachable!()
             };
             // Inferred bounds are unknown until the string has been read.
-            if persistent && count.is_none_or(|n| n >= 16) {
+            if persistent {
+                let align = if count.is_none_or(|n| n >= 16) {
+                    16
+                } else {
+                    align as usize
+                };
                 self.data
                     .bytes
-                    .resize(self.data.bytes.len().next_multiple_of(16), 0);
+                    .resize(self.data.bytes.len().next_multiple_of(align), 0);
             }
             let (data, size) = self.string(count)?;
             if count.is_none() {
@@ -91,7 +97,7 @@ impl Parser<'_, '_> {
             let object = if persistent {
                 Expr::Global(data, width)
             } else {
-                let slot = self.new_slot(ty, pos)?;
+                let slot = self.reserve(size, self.types[ty].object_align().max(align), pos)?;
                 let source = ast.add_expr(Expr::Global(data, width));
                 self.local_store(ast, slot, width, source);
                 Expr::Local(slot, width)
@@ -110,7 +116,7 @@ impl Parser<'_, '_> {
                 Expr::Local(Slot::MIN, Width::Block(0))
             }
         } else {
-            self.allocate_object(ty, pos, persistent, init)?
+            self.allocate_object(ty, pos, persistent, init, align)?
         };
         let local = self.locals.len();
         self.bind_object(name, ty, object)?;
@@ -142,7 +148,7 @@ impl Parser<'_, '_> {
                 return Err(Error::at(pos, "incomplete object type"));
             }
             ty = self.types.array(element, Some(list.bound), pos)?;
-            object = self.allocate_object(ty, pos, persistent, true)?;
+            object = self.allocate_object(ty, pos, persistent, true, align)?;
             if let Some(token) = name {
                 if self.scopes.is_empty() {
                     self.bind_object(Some(token), ty, object)?;
@@ -210,18 +216,20 @@ impl Parser<'_, '_> {
         pos: u32,
         persistent: bool,
         initialized: bool,
+        align: u32,
     ) -> Result<Expr, Error> {
         let layout = self.types[ty];
-        if !persistent {
-            return Ok(Expr::Local(self.new_slot(ty, pos)?, layout.width()));
-        }
         let size = layout.complete_size(pos)?;
+        let align = layout.object_align().max(align);
+        if !persistent {
+            return Ok(Expr::Local(self.reserve(size, align, pos)?, layout.width()));
+        }
         let start = if initialized {
             self.data.bytes.len() as u32
         } else {
             self.data.bss
         };
-        let offset = start.next_multiple_of(layout.object_align());
+        let offset = start.next_multiple_of(align);
         let end = offset
             .checked_add(size)
             .filter(|&n| n <= i32::MAX as u32)

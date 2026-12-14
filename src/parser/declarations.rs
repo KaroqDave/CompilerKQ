@@ -187,15 +187,21 @@ impl<'a> Parser<'a, '_> {
                     if first && !matches!(self.tok.kind, TokenKind::Semi | TokenKind::Comma) {
                         return Err(self.unexpected("'{' or ';'"));
                     }
-                } else if self.tok.kind != TokenKind::Assign {
-                    self.declare_object(token, ty, storage != Some(TokenKind::KwExtern))?;
                 } else {
-                    let name = self.text(token);
-                    let ty = self.object_type(token, ty)?;
-                    if let Some((_, DataRef::Bytes(_))) = self.globals.get(name) {
-                        return Err(Error::at(token.start, format!("redefinition of '{name}'")));
+                    let align = self.array_alignment(ty)?;
+                    if self.tok.kind == TokenKind::Assign {
+                        let name = self.text(token);
+                        let ty = self.object_type(token, ty)?;
+                        if let Some((_, DataRef::Bytes(_))) = self.globals.get(name) {
+                            return Err(Error::at(
+                                token.start,
+                                format!("redefinition of '{name}'"),
+                            ));
+                        }
+                        self.object(ast, Some(token), ty, token.start, true, align)?;
+                    } else {
+                        self.declare_object(token, ty, storage != Some(TokenKind::KwExtern))?;
                     }
-                    self.object(ast, Some(token), ty, token.start, true)?;
                 }
                 if !self.eat(TokenKind::Comma)? {
                     self.expect(TokenKind::Semi, "';'")?;
@@ -204,6 +210,50 @@ impl<'a> Parser<'a, '_> {
                 first = false;
             }
         }
+    }
+
+    fn array_alignment(&mut self, ty: Ty) -> Result<u32, Error> {
+        use TokenKind::*;
+        if self.tok.kind != Ident
+            || self.text(self.tok) != "__attribute__"
+            || !matches!(self.types[ty].kind, Kind::Array(..))
+        {
+            return Ok(1);
+        }
+        let pos = self.bump()?.start;
+        self.expect(LParen, "'('")?;
+        self.expect(LParen, "'('")?;
+        if !matches!(self.text(self.tok), "aligned" | "__aligned__") {
+            return Err(self.unexpected("an array alignment attribute"));
+        }
+        self.bump()?;
+        self.expect(LParen, "'('")?;
+        let number = self.expect(Number, "an array alignment")?;
+        let align = match self.text(number) {
+            "1" => 1,
+            "2" => 2,
+            "4" => 4,
+            "8" => 8,
+            "16" => 16,
+            _ => {
+                return Err(Error::at(
+                    number.start,
+                    "expected array alignment of 1, 2, 4, 8 or 16",
+                ));
+            }
+        };
+        self.expect(RParen, "')'")?;
+        self.expect(RParen, "')'")?;
+        self.expect(RParen, "')'")?;
+        // A tentative or external declaration may get its storage from
+        // another declaration. Only accept guarantees already met there.
+        if self.tok.kind != Assign && align > self.types[ty].object_align() {
+            return Err(Error::at(
+                pos,
+                "increased array alignment requires an initializer",
+            ));
+        }
+        Ok(align)
     }
 
     fn file_name(&mut self, token: Token, internal: bool) -> Result<(), Error> {
@@ -282,7 +332,7 @@ impl<'a> Parser<'a, '_> {
             if let Kind::Array(element, None) = self.types[ty].kind {
                 ty = self.types.array(element, Some(1), pos)?;
             }
-            let Expr::Global(data, _) = self.allocate_object(ty, pos, true, false)? else {
+            let Expr::Global(data, _) = self.allocate_object(ty, pos, true, false, 1)? else {
                 unreachable!()
             };
             self.globals.insert(name, (ty, data));
@@ -764,7 +814,8 @@ impl<'a> Parser<'a, '_> {
                 let (ty, data) = self.globals[name];
                 self.bind_external(token, data, ty)?;
             } else {
-                self.object(ast, Some(token), ty, token.start, persistent)?;
+                let align = self.array_alignment(ty)?;
+                self.object(ast, Some(token), ty, token.start, persistent, align)?;
             }
             if !self.eat(TokenKind::Comma)? {
                 break;

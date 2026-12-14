@@ -12,7 +12,7 @@ import os
 import shutil
 import subprocess
 import tempfile
-from collections import Counter
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -22,9 +22,22 @@ from real_programs import REPO, require_sources
 REQUIRED = {
     "git": {"git.o", "builtin/add.o", "builtin/diff.o", "dir.o", "packfile.o", "builtin/gc.o"},
     "redis-server": {"sha1.o", "crc64.o", "endianconv.o", "zipmap.o"},
-    "busybox": {"coreutils/test_ptr_hack.o", "libbb/makedev.o", "libbb/ptr_to_globals.o",
+    "busybox": {"coreutils/test.o", "coreutils/sort.o", "coreutils/test_ptr_hack.o",
+                "libbb/makedev.o", "libbb/ptr_to_globals.o",
                 "libbb/lineedit_ptr_hack.o", "shell/ash_ptr_hack.o"},
 }
+
+BUSYBOX_CASES = [
+    (0, ["test", "1", "-eq", "1"]),
+    (1, ["test", "1", "-eq", "2"]),
+    (0, ["test", "-f", "input"]),
+    (2, ["test", "bad", "-gt", "3"]),
+    (0, ["ash", "-c", 'x=40; test "$x" -gt 0 && echo $((x+2))']),
+    (0, ["sort", "input"]),
+    (0, ["sort", "-k2,2n", "keys"]),
+    (1, ["sort", "-c", "input"]),
+    (2, ["sort", "missing"]),
+]
 
 # Record argv beside each object so parallel jobs never share a log. The
 # projects use gcc for probes, host tools, dependency generation and linking
@@ -95,11 +108,16 @@ def compile_objects(root, jobs, kqcc, inputs):
 
     with ThreadPoolExecutor(jobs) as pool:
         results = dict(pool.map(compile_one, inputs))
-    errors = Counter(error for error in results.values() if error)
+    errors = defaultdict(list)
+    for obj, error in results.items():
+        if error:
+            errors[error].append(str(obj.with_suffix(".c")))
     built = {obj for obj, error in results.items() if not error}
     print(f"  kqcc compiled {len(built)}/{len(results)} target files")
-    for error, count in errors.most_common():
-        print(f"  {count:3}  {error}")
+    for error, sources in sorted(errors.items(), key=lambda item: -len(item[1])):
+        print(f"  {len(sources):3}  {error}")
+        if len(sources) > 1 or not error.startswith(sources[0] + ":"):
+            print("       " + ", ".join(sources))
     return built
 
 
@@ -155,9 +173,19 @@ def smoke(exe):
         if exe.name == "redis-server":
             return [run("test", name) for name in ("sha1test", "crc64", "endianconv", "zipmap")]
         (Path(work) / "input").write_bytes(b"c\na\nb\n")
-        run("test", "1", "-eq", "1")
-        return [run("ash", "-c", 'x=40; test "$x" -gt 0 && echo $((x+2))'),
-                run("sort", "input")]
+        (Path(work) / "keys").write_bytes(b"pear  12\nplum 3\napple  5\n")
+        results = []
+        for status, args in BUSYBOX_CASES:
+            result = subprocess.run([exe, *args], cwd=work, env=env, capture_output=True,
+                                    timeout=30)
+            if result.returncode != status:
+                raise SystemExit(f"busybox {args}: expected exit {status}, got {result}")
+            if status == 0 and args[0] != "test" and not result.stdout:
+                raise SystemExit(f"busybox {args}: missing output")
+            if (status == 2 or (status and args[0] == "sort")) and not result.stderr:
+                raise SystemExit(f"busybox {args}: missing diagnostic")
+            results.append((args, result.returncode, result.stdout, result.stderr))
+        return results
 
 
 def check(name, src, jobs, kqcc):
@@ -196,6 +224,13 @@ def check(name, src, jobs, kqcc):
         inputs = list(commands(root))
 
         built = compile_objects(root, jobs, kqcc, inputs)
+        if name == "busybox":
+            # Kbuild scans *.c when deciding whether to regenerate autoconf.h.
+            # Leaving our wrappers there would rebuild applet tables and
+            # replace some of the kqcc objects with fresh gcc output.
+            for _, flags in inputs:
+                if flags[-1].endswith(".kq.c"):
+                    (root / flags[-1]).unlink()
         required = REQUIRED[name]
         if name == "git":
             if not any(obj == Path("builtin/gc.o") and "-DHAVE_SYSINFO" in flags
