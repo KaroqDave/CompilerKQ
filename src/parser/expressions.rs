@@ -49,9 +49,7 @@ impl Parser<'_, '_> {
         let (Kind::Pointer(x), Kind::Pointer(y)) = (self.types[a].kind, self.types[b].kind) else {
             return false;
         };
-        self.types.composite(x, y).is_some()
-            || (x == Ty::VOID && !matches!(self.types[y].kind, Kind::Function(_)))
-            || (y == Ty::VOID && !matches!(self.types[x].kind, Kind::Function(_)))
+        x == Ty::VOID || y == Ty::VOID || self.types.composite(x, y).is_some()
     }
 
     pub(super) fn convert(
@@ -335,6 +333,9 @@ impl Parser<'_, '_> {
         pos: u32,
     ) -> Result<u32, Error> {
         *offset = self.cast(ast, Ty::LONG, *offset)?;
+        if element == Ty::VOID {
+            return Ok(1);
+        }
         if let Kind::Vla(_, slot) = self.types[element].kind {
             let size = ast.add_expr(Expr::Local(slot, Width::Long));
             *offset = self.node(
@@ -412,6 +413,7 @@ impl Parser<'_, '_> {
                     && !matches!(self.types[target].kind, Kind::Function(_)) =>
             {
                 let op = match op {
+                    Sub if target == Ty::VOID => PtrDiff(1),
                     Sub => {
                         if let Kind::Vla(_, slot) = self.types[target].kind {
                             let bytes = ast.add_expr(Expr::Binary(
@@ -827,6 +829,7 @@ impl Parser<'_, '_> {
             ));
         }
         let (step, stride) = match self.types[operand.ty].kind {
+            Kind::Pointer(Ty::VOID) => (1, None),
             Kind::Pointer(element) => match self.types[element].kind {
                 Kind::Vla(_, slot) => (1, Some(slot)),
                 _ => (self.types[element].stride(op.start)? as i32, None),
@@ -864,8 +867,7 @@ impl Parser<'_, '_> {
             }
             TokenKind::CharLiteral => {
                 self.bump()?;
-                let mut value = 0;
-                decode_literal(self.lexer.bytes(tok), tok, |byte| value = byte as i8 as i32)?;
+                let value = crate::lexer::character(self.lexer.bytes(tok), tok)?;
                 self.node(ast, Expr::Int(value), Ty::INT, 0)
             }
             TokenKind::StringLiteral => {

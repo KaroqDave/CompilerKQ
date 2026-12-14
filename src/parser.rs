@@ -591,13 +591,19 @@ impl<'a, 'input> Parser<'a, 'input> {
             TokenKind::KwReturn => {
                 self.bump()?;
                 if self.return_ty == Ty::VOID {
-                    if !self.eat(TokenKind::Semi)? {
-                        return Err(Error::at(
-                            tok.start,
-                            "'return' with a value in a void function",
-                        ));
+                    if self.eat(TokenKind::Semi)? {
+                        Stmt::Return(ast.add_expr(Expr::Int(0)))
+                    } else {
+                        let value = self.expr(ast)?;
+                        if value.ty != Ty::VOID {
+                            return Err(Error::at(
+                                tok.start,
+                                "'return' with a value in a void function",
+                            ));
+                        }
+                        self.expect(TokenKind::Semi, "';'")?;
+                        Stmt::Return(value.id)
                     }
-                    Stmt::Return(ast.add_expr(Expr::Int(0)))
                 } else {
                     if self.tok.kind == TokenKind::Semi {
                         return Err(Error::at(

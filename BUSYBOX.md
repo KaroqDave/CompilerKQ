@@ -182,3 +182,17 @@ entered `arith` in `shell/math.o` and both option parsers in
 | Source | First error |
 |---|---|
 | `networking/httpd.c` | `1177:3 'return' with a value in a void function` |
+
+## Step 44 (571/571)
+
+`coreutils/md5_sha1_sum.c`, `libbb/hash_md5_sha.c`, `libbb/pw_encrypt.c`,
+`libbb/unicode.c`, `miscutils/hdparm.c`, `networking/httpd.c`,
+`networking/libiproute/iplink.c`, `networking/wget.c`, `procps/top.c`, `shell/ash.c`,
+`util-linux/hwclock.c`.
+
+GDB reached `ash_main`, `md5_sha1_sum_main` and the MD5 and SHA code
+in `libbb/hash_md5_sha.o`. The unmodified hash source guards a prototype
+with `__GNUC__` but references the assembly symbol outside that guard.
+The forced-include wrapper supplies only its external declaration.
+kqcc takes the portable C hashing path. Kbuild supplies the original
+assembly objects.

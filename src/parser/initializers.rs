@@ -25,6 +25,7 @@ struct Initializer {
     unions: HashMap<(Ty, u32), u32>,
     stores: Vec<Store>,
     bound: u32,
+    flexible: bool,
     height: u32,
     end: u32,
 }
@@ -110,7 +111,14 @@ impl Parser<'_, '_> {
         }
 
         let inferred = init && matches!(self.types[ty].kind, Kind::Array(_, None));
-        let mut object = if inferred {
+        // GNU permits extra tail storage only on a top-level static
+        // definition. Its declared type (and sizeof) stays unchanged.
+        let flexible = init
+            && persistent
+            && name.is_some()
+            && self.types.flexible(ty)
+            && !self.types.is_union(ty);
+        let mut object = if inferred || flexible {
             // The name is already in scope, even when the initializer will
             // determine the size. Neither sentinel is a legal object address.
             if persistent {
@@ -135,7 +143,10 @@ impl Parser<'_, '_> {
         let first_expr = ast.exprs_mut().len();
         let first_pointer = self.data.pointers.len();
         let first_byte = self.data.bytes.len();
-        let mut list = Initializer::default();
+        let mut list = Initializer {
+            flexible,
+            ..Initializer::default()
+        };
         // The common scalar declaration needs no temporary vector allocation.
         let single = if self.tok.kind == TokenKind::LBrace {
             self.braces(ast, &mut list, root)?;
@@ -151,7 +162,17 @@ impl Parser<'_, '_> {
                 return Err(Error::at(pos, "incomplete object type"));
             }
             ty = self.types.array(element, Some(list.bound), pos)?;
-            object = self.allocate_object(ty, pos, persistent, true, align)?;
+        }
+        if inferred || flexible {
+            object = if flexible {
+                let layout = self.types[ty];
+                let size = list.end.max(layout.size);
+                let data =
+                    self.allocate_static(size, layout.object_align().max(align), true, pos)?;
+                Expr::Global(data, layout.width())
+            } else {
+                self.allocate_object(ty, pos, persistent, true, align)?
+            };
             if let Some(token) = name {
                 if self.scopes.is_empty() {
                     self.bind_object(Some(token), ty, object)?;
@@ -227,6 +248,17 @@ impl Parser<'_, '_> {
         if !persistent {
             return Ok(Expr::Local(self.reserve(size, align, pos)?, layout.width()));
         }
+        let data = self.allocate_static(size, align, initialized, pos)?;
+        Ok(Expr::Global(data, layout.width()))
+    }
+
+    fn allocate_static(
+        &mut self,
+        size: u32,
+        align: u32,
+        initialized: bool,
+        pos: u32,
+    ) -> Result<DataRef, Error> {
         self.data.align = self.data.align.max(align);
         let start = if initialized {
             self.data.bytes.len() as u32
@@ -250,7 +282,7 @@ impl Parser<'_, '_> {
             self.data.bss = end;
             DataRef::Zero(offset)
         };
-        Ok(Expr::Global(data, layout.width()))
+        Ok(data)
     }
 
     fn bind_object(&mut self, name: Option<Token>, ty: Ty, object: Expr) -> Result<(), Error> {
@@ -543,7 +575,7 @@ impl Parser<'_, '_> {
                         return Ok(None);
                     }
                 } else {
-                    if index >= i32::MAX as u32 / layout.size {
+                    if index >= (i32::MAX as u32 - parent.offset) / layout.size {
                         return Err(Error::at(pos, "array is too large"));
                     }
                     list.bound = list.bound.max(index + 1);
@@ -559,7 +591,7 @@ impl Parser<'_, '_> {
                     return Ok(None);
                 };
                 match self.types[field.ty].kind {
-                    Kind::Array(_, None) => {
+                    Kind::Array(_, None) if !list.flexible || !list.path.is_empty() => {
                         return Err(Error::at(pos, "cannot initialize a flexible array member"));
                     }
                     Kind::Array(_, Some(0)) => {

@@ -35,9 +35,7 @@ REQUIRED = {
 }
 
 BUSYBOX_REMAINING = set("""
-coreutils/md5_sha1_sum.o libbb/hash_md5_sha.o libbb/pw_encrypt.o libbb/unicode.o
-miscutils/hdparm.o networking/httpd.o networking/libiproute/iplink.o networking/wget.o
-procps/top.o shell/ash.o util-linux/hwclock.o
+
 """.split())
 
 BUSYBOX_CASES = [
@@ -109,7 +107,13 @@ def commands(root):
             header = args[args.index("-include") + 1]
             wrapper = obj.with_suffix(".kq.c")
             config = os.path.relpath(header, wrapper.parent)
-            (root / wrapper).write_text(f'#include "{config}"\n#include "{Path(source).name}"\n')
+            prelude = f'#include "{config}"\n'
+            if source == "libbb/hash_md5_sha.c":
+                # BusyBox guards the prototype for this assembly routine
+                # with __GNUC__, but compares its address outside the guard.
+                prelude += ("struct md5_ctx_t;\n"
+                            "extern void sha1_process_block64_shaNI(struct md5_ctx_t *);\n")
+            (root / wrapper).write_text(prelude + f'#include "{Path(source).name}"\n')
             source = str(wrapper)
         yield obj, [*flags, source]
 

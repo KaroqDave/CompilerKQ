@@ -120,7 +120,7 @@ impl Input<'_> {
                     _ => arg,
                 }
             }
-            text if text.starts_with('\'') => character(first)?,
+            text if text.starts_with('\'') || text.starts_with("L'") => character(first)?,
             text if text.as_bytes()[0].is_ascii_digit() => {
                 let (bits, suffix) =
                     parser::integer_literal(text).map_err(|msg| Failure::at(first.loc, msg))?;
@@ -189,14 +189,11 @@ fn character(tok: &Token) -> Result<Int, Failure> {
         len: tok.text.len() as u32,
     };
     let mut value = Int::ZERO;
-    lexer::decode_literal(tok.text.as_bytes(), literal, |byte| {
-        value.bits = byte as i8 as u64
-    })
-    .map_err(|error| {
+    value.bits = lexer::character(tok.text.as_bytes(), literal).map_err(|error| {
         let mut loc = tok.loc;
         loc.column = loc.column.saturating_add(error.pos.unwrap_or(0));
         Failure::at(loc, error.msg)
-    })?;
+    })? as u64;
     Ok(value)
 }
 

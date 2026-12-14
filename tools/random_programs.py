@@ -83,6 +83,9 @@ enum Mode {{ OFF, ON }};
 enum Flags {{ TOP = {flag}, NEXT }};
 static enum Mode mode;
 static enum Mode mode = {rng.choice(["OFF", "ON"])};
+#define TAIL(a, ...) (int[]){{a, ##__VA_ARGS__}}
+static struct Mask {{ int n; int values[]; }} mask = {{ 2, {{ 1, 2 }} }};
+static void checked(int ok) {{ if (!ok) return exit(1); }}
 static Word inline scramble(Word x) {{ return (x << {shift}) ^ (x >> {64 - shift}); }}
 static int fold(int n, ...) {{
     va_list ap;
@@ -98,6 +101,10 @@ static int fold(int n, ...) {{
     struct Parts b = {{ .low = (unsigned)op(u.wide), .high = {rng.randrange(-64, 64)} }};
     int v[4] __attribute__((aligned({align}))) = {{ [{index}] = (int)(f * {scale}) }};
     asm volatile ("" ::: "memory");
+    void *raw = scramble;
+    Word (*again)(Word) = raw;
+    checked(again(word) == scramble(word) && L'x' == 120);
+    checked(TAIL(1)[0] + TAIL(2, 3)[1] == mask.values[1] + 2);
     Word *dynamic = __builtin_alloca(sizeof(Word));
     *dynamic = word;
     if (*dynamic != word) exit(1);

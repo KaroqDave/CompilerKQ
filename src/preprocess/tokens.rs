@@ -175,7 +175,7 @@ fn tokenize_into(line: &str, loc: Loc, out: &mut Vec<Token>) -> Result<(), Failu
             }
             TokenKind::Number
         } else if matches!(c, b'\'' | b'"') {
-            let unsupported_prefix = i == start + 1;
+            let unsupported_prefix = i == start + 1 && !(b[start] == b'L' && c == b'\'');
             i += 1;
             loop {
                 if i >= b.len() {

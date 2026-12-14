@@ -123,6 +123,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Support wide character constants, static flexible member initializers,
+  void expression returns, void pointer arithmetic and function pointer
+  conversions through void pointers. Handle GNU variadic comma pasting.
+
 - Allocate function-lifetime stack space with alloca, including during
   argument evaluation and inside blocks containing variable-length arrays.
 

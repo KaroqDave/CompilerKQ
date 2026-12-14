@@ -336,6 +336,7 @@ impl From<Item> for Token {
 
 #[derive(Default)]
 struct Argument {
+    omitted: bool,
     raw: Vec<Item>,
     expanded: Option<Vec<Item>>,
 }
@@ -555,7 +556,10 @@ impl Expansion<'_> {
                         args.push(current);
                     }
                     if params.variadic && args.len() + 1 == count {
-                        args.push(Argument::default());
+                        args.push(Argument {
+                            omitted: true,
+                            ..Argument::default()
+                        });
                     }
                     if args.len() != count {
                         let count = count - usize::from(params.variadic);
@@ -662,6 +666,20 @@ impl Expansion<'_> {
                     hidden: call.hidden.clone(),
                 });
             } else if let Some(index) = part.parameter {
+                // GNU ", ## pack" distinguishes a missing argument from
+                // an explicitly empty one and never pastes a nonempty pack.
+                if paste
+                    && mid == group + 1
+                    && out[group].token.kind == TokenKind::Comma
+                    && index + 1 == args.len()
+                    && def.parameters.as_ref().is_some_and(|p| p.variadic)
+                {
+                    if args[index].omitted {
+                        out.pop();
+                        continue;
+                    }
+                    group = mid;
+                }
                 let arg = &mut args[index];
                 let value = if paste
                     || parts.peek().is_some_and(|next| is_paste(&next.text))

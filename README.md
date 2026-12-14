@@ -143,7 +143,8 @@ syscall
   whole-object assignment, `.` and `->`. Functions can take and return
   fixed-size records by value, including records with floating-point
   fields. Variadic functions can read them with `va_arg`. Pass records
-  containing flexible array members by pointer.
+  containing flexible array members by pointer. Static objects can
+  initialize their final flexible member without changing `sizeof`.
   Members can specify `packed` or `aligned` individually. Scalar and record
   objects also accept `aligned` through 16 bytes.
   A record definition without bit-fields can use `__attribute__((packed))`
@@ -154,8 +155,9 @@ syscall
   through 64 bytes. Above 16, use static storage and pass by pointer.
 - **Strings and character constants** with simple, octal and hexadecimal
   escapes. Ordinary and `u8` strings accept UTF-8 text and `\u` and `\U`
-  escapes. Adjacent strings concatenate. Character constants must fit
-  in one byte. `char s[] = "abc";` includes the terminating zero.
+  escapes. Adjacent strings concatenate. Ordinary character constants must fit
+  in one byte. `L` character constants accept a Unicode scalar or an
+  integer escape. `char s[] = "abc";` includes the terminating zero.
   A larger array permits up to 64 MiB of zero padding.
 - **Operators:** `+ - * / %`, `<< >>`, `& | ^ ~`, `< <= > >= == !=`,
   `! && ||`, `?:`, the comma operator, `=` and the compound assignments
@@ -165,7 +167,9 @@ syscall
   GNU statement expressions support declarations, assignments, `if`
   and a final non-bit-field integer expression. `typeof` accepts types
   and unevaluated expressions without variable bounds. In `a ?: b`,
-  kqcc evaluates `a` once.
+  kqcc evaluates `a` once. Void functions can return a void expression.
+  Arithmetic on `void *` counts bytes. Function pointers can convert
+  to and from `void *`.
   The only inline assembly supported is the empty compiler barrier
   `asm volatile ("" ::: "memory");`.
 - [`__builtin_clzl`](tests/run/builtin_clzl.c) counts leading zeros in a
@@ -190,7 +194,7 @@ syscall
   time and total build time.
 - **Preprocessing:** quoted and angle-bracket includes, `#pragma once`,
   `#define`, `#undef`, object-like, function-like and variadic macros
-  (including omitted variadic arguments and the GNU `args...` spelling),
+  (including omitted arguments, GNU `args...` and `, ##__VA_ARGS__`),
   `#` and `##`, conditional groups, `defined`, `#error`, `#warning`, `#line`, line
   continuations, C11 trigraphs, `__FILE__`, `__LINE__`, `__DATE__` and `__TIME__`.
   Both `__linux` and `__linux__` expand to 1. `__restrict` expands to `restrict`.
@@ -228,7 +232,7 @@ syscall
   kqcc compiles all 93 Redis server files. The bundled libraries and
   final link still use gcc. Threaded I/O, commands and four database
   reloads matched gcc over a private Unix socket.
-  kqcc compiles 560 of 571 BusyBox files,
+  kqcc compiles 571 of 571 BusyBox files,
   including the `test`, `sort` and `od` implementations. BusyBox exit status,
   output and diagnostics matched gcc on successful and failing commands.
   [Build results and blockers](CONTRIBUTING.md#git-redis-and-busybox).
@@ -463,7 +467,7 @@ headers, macro expansion and native multi-file builds separately.
 ## Roadmap
 
 Next up is [compiling all of Redis and BusyBox](#compiling-all-of-redis-and-busybox),
-starting with step 44.
+starting with step 45.
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
 - [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
@@ -643,7 +647,7 @@ runs. A file can expose another error once its first one is fixed.
       `shell/math.c` and the other callers. Check that allocations survive
       block exits alongside variable-length arrays and that calls stay
       aligned. Compare `ash` arithmetic and error handling with gcc.
-- [ ] **44. Remaining BusyBox C extensions.** Cover wide character
+- [x] **44. Remaining BusyBox C extensions.** Cover wide character
       constants, flexible member initialisers, function pointer conversions
       and returning a void expression. Reduce any newly exposed failures
       to tests and check each fix against gcc.

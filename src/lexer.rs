@@ -261,7 +261,7 @@ impl<'a, 'input> Lexer<'a, 'input> {
             }
             TokenKind::StringLiteral | TokenKind::CharLiteral => {
                 let bytes = self.bytes(token);
-                let end = literal_end(bytes, utf8_prefix(bytes)).map_err(|mut e| {
+                let end = literal_end(bytes, literal_prefix(bytes)).map_err(|mut e| {
                     e.pos = e.pos.map(|p| p + token.start);
                     e
                 })?;
@@ -286,7 +286,11 @@ impl<'a, 'input> Lexer<'a, 'input> {
                 self.pos = literal_end(self.src, start)?;
                 literal_kind(c)
             }
-            b'u' if utf8_prefix(&self.src[start..]) != 0 => {
+            b'L' if self.src.get(start + 1) == Some(&b'\'') => {
+                self.pos = literal_end(self.src, start + 1)?;
+                TokenKind::CharLiteral
+            }
+            b'u' if literal_prefix(&self.src[start..]) != 0 => {
                 self.pos = literal_end(self.src, start + 2)?;
                 TokenKind::StringLiteral
             }
@@ -426,7 +430,10 @@ impl<'a, 'input> Lexer<'a, 'input> {
     }
 }
 
-fn utf8_prefix(bytes: &[u8]) -> usize {
+fn literal_prefix(bytes: &[u8]) -> usize {
+    if bytes.starts_with(b"L'") {
+        return 1;
+    }
     if bytes.starts_with(b"u8\"") { 2 } else { 0 }
 }
 
@@ -464,6 +471,45 @@ fn unexpected(pos: u32, c: u8) -> Error {
     }
 }
 
+pub fn character(bytes: &[u8], token: Token) -> Result<i32, Error> {
+    if !bytes.starts_with(b"L'") {
+        let mut value = 0;
+        decode_literal(bytes, token, |byte| value = byte as i8 as i32)?;
+        return Ok(value);
+    }
+    let body = &bytes[2..bytes.len() - 1];
+    let invalid = || Error::at(token.start, "expected a single wide character");
+    if let Some(hex) = body.strip_prefix(b"\\x") {
+        return u32::from_str_radix(std::str::from_utf8(hex).map_err(|_| invalid())?, 16)
+            .map(|n| n as i32)
+            .map_err(|_| invalid());
+    }
+    if let [b'\\', b'0'..=b'7', ..] = body {
+        if body.len() > 4 {
+            return Err(invalid());
+        }
+        return i32::from_str_radix(std::str::from_utf8(&body[1..]).map_err(|_| invalid())?, 8)
+            .map_err(|_| invalid());
+    }
+    let mut decoded = Vec::new();
+    decode_literal(
+        bytes,
+        Token {
+            kind: TokenKind::StringLiteral,
+            ..token
+        },
+        |b| decoded.push(b),
+    )?;
+    let mut chars = std::str::from_utf8(&decoded)
+        .map_err(|_| invalid())?
+        .chars();
+    let value = chars.next().ok_or_else(invalid)?;
+    if chars.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(value as i32)
+}
+
 /// Decode one quoted token. Adjacent strings share a single terminator,
 /// which the parser adds after concatenation.
 pub fn decode_literal(
@@ -471,7 +517,7 @@ pub fn decode_literal(
     token: Token,
     mut emit: impl FnMut(u8),
 ) -> Result<(), Error> {
-    let prefix = utf8_prefix(spelling);
+    let prefix = literal_prefix(spelling);
     let start = token.start as usize + prefix;
     let body = &spelling[prefix + 1..spelling.len() - 1];
     let mut count = 0;
