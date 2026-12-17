@@ -18,6 +18,22 @@ gcc and clang.
 > initialisers. Only system declarations using supported types are available.
 > See [what works today](#what-works-today) and the [roadmap](#roadmap).
 
+## KQ features
+
+| Feature | Status | How it works |
+|---|---|---|
+| [**KQ Atoms**](CONTRIBUTING.md#identifier-lookup) | Available | Looks up typedefs and enum constants by scope and uses numeric IDs to track macros disabled during expansion. |
+| [**KQ Flow**](CONTRIBUTING.md#streaming-preprocessing) | Available | Feeds the parser tokens in batches. An early syntax error can stop preprocessing before it reaches the rest of the file. |
+| [**KQ Header Tape**](CONTRIBUTING.md#shared-header-scanning) | Available | Shares scanned header tokens across source files while each file applies its own macros and conditional directives. |
+| [**KQ Ripple**](#tracking-and-reusing-work-across-edits) | Planned · 59 | Traces a change in a macro or declaration to the functions rebuilt and the objects that changed. |
+| [**KQ Capsule**](#tracking-and-reusing-work-across-edits) | Planned · 60 | Reuses a compiled function when its body and dependencies still match, even if an unrelated declaration changed. |
+| [**KQ Replay**](#tracking-and-reusing-work-across-edits) | Planned · 61 | Restores a header's macro definitions and declarations when its inputs match, skipping repeated preprocessing and parsing. |
+
+For example, the [Redis rebuild test](CONTRIBUTING.md#step-49-measurements)
+changed one macro in `server.h`. Only 4 of 137 object files changed.
+KQ Ripple would show which functions kqcc revisited and why. KQ Capsule
+and KQ Replay would help it skip work on unaffected functions and headers.
+
 ## Examples
 
 ```console
@@ -474,7 +490,9 @@ headers, macro expansion and native multi-file builds separately.
 ## Roadmap
 
 Steps 1–49 are complete. [Steps 50–58](#faster-clean-and-incremental-builds)
-cover clean builds and incremental rebuilds. See the
+cover clean builds and incremental rebuilds.
+[Steps 59–61](#tracking-and-reusing-work-across-edits) build on those
+measurements with KQ Ripple, KQ Capsule and KQ Replay. See the
 [build results](CONTRIBUTING.md#git-redis-and-busybox)
 and [rebuild measurements](CONTRIBUTING.md#step-49-measurements).
 
@@ -748,6 +766,34 @@ Preserve warnings, errors and source locations.
       population time, disk use and peak memory. Run `cargo test`, the
       five program checks and the Git, Redis and BusyBox comparisons.
       Publish the results and list any missed targets.
+
+### Tracking and reusing work across edits
+
+Use the step 58 results as the baseline. After each step, repeat the
+Git, Redis and BusyBox edits. Compare objects byte for byte with clean
+builds and check diagnostics and source locations. Report wall time,
+peak memory and cache size, including the cost on a clean build.
+
+- [ ] **59. KQ Ripple.** Trace changes in macros, declarations and record
+      layouts to the functions that depend on them. Add an opt-in report
+      that distinguishes bodies parsed again, machine code regenerated
+      and objects whose bytes changed. Check the report against the
+      [source and header edits](tools/rebuilds.py), including the Redis
+      macro change. Measure the overhead with tracing on and off.
+- [ ] **60. KQ Capsule.** Extend the [function cache](src/codegen/cache.rs)
+      to store each function's dependencies with its machine code and
+      relocations. Use Ripple to identify candidates after a whole-file
+      cache miss. Validate the body and dependencies, then bind references
+      to the current symbols. Recompile if any check fails. Test an
+      unrelated declaration inserted before a function, a changed field
+      offset and a changed calling convention.
+- [ ] **61. KQ Replay.** Start with a header whose tokens are already on
+      [KQ Header Tape](src/preprocess/tape.rs). Record the effects of
+      preprocessing and parsing it, including macro changes and declarations.
+      Replay them only when the header, include resolutions and relevant
+      compiler state still match. Otherwise process the header normally.
+      Test different macro definitions, include order, shadowed names
+      and warnings. Compare the time saved with the cost of validation.
 
 ### Not planned
 
