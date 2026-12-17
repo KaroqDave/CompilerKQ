@@ -473,7 +473,9 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-All 49 steps are complete. See the [build results](CONTRIBUTING.md#git-redis-and-busybox)
+Steps 1–49 are complete. [Steps 50–58](#faster-clean-and-incremental-builds)
+cover clean builds and incremental rebuilds. See the
+[build results](CONTRIBUTING.md#git-redis-and-busybox)
 and [rebuild measurements](CONTRIBUTING.md#step-49-measurements).
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
@@ -681,6 +683,71 @@ runs. A file can expose another error once its first one is fixed.
       rebuilds and rebuilds after editing one source or a shared header
       for Git, Redis and BusyBox. Compare results with clean builds, report
       time and peak memory, and refresh the [five serial benchmarks](#compilation-benchmarks).
+
+### Faster clean and incremental builds
+
+Beat tcc on at least three of the [five serial benchmarks](#compilation-benchmarks)
+with caching off. Keep the wins on Return 42 and the 3,000-function input
+and stay ahead of `gcc -O0` and `clang -O0` on all five inputs.
+Start with stdio. At step 49 it took 1.412 ms against tcc's 0.923 ms.
+Closing that 0.489 ms gap takes more than the entire scan time measured
+in [step 29](CONTRIBUTING.md#faster-clean-builds).
+
+For Git, Redis and BusyBox, aim to cut median time by at least 25% on
+unchanged rebuilds and 20% after editing one source, compared with a
+clean build of the same inputs on each project. After a shared-header
+edit, take at most 5% longer than a clean build. In
+[step 49](CONTRIBUTING.md#step-49-measurements), a header edit changed
+406 of 406 Git objects but only 4 of 137 Redis objects.
+
+Keep one process per source, the built-in linker and no dependencies.
+Check every incremental object against a clean build byte for byte.
+Preserve warnings, errors and source locations.
+
+- [ ] **50. Repeatable measurements.** Rerun the five serial benchmarks.
+      Extend [rebuilds.py](tools/rebuilds.py) to time clean builds, cache
+      population, unchanged builds and both edits without `--stats`.
+      Restore the original warm cache before each edit. Use one warm-up
+      and eight timed rounds, rotate the order and publish medians and
+      ranges. Collect peak memory, cache sizes and reuse counts separately.
+- [ ] **51. Account for the stdio gap.** Profile startup, header lookup
+      and reads, scanning, directives, macro expansion, declaration
+      handling and object writing. Check which costs also show up on
+      Lua and SQLite. Rank them by time saved in trial builds.
+- [ ] **52. Reduce header processing time.** Tackle the largest measured
+      cost first. Test whether ordinary header lines can reach the parser
+      with fewer copies or repeated checks. Compare preprocessed output,
+      diagnostics and objects before and after each change.
+- [ ] **53. Check progress against tcc.** Rerun all five inputs after
+      each improvement. Profile the largest remaining cost and try a
+      second independent change. Publish the win count, remaining gaps
+      and any regressions. Use the same headers and flags throughout.
+- [ ] **54. Find the cost of a cache hit.** Measure input validation,
+      cache reads and writes, preprocessing, parsing and object emission
+      on the three large projects. Explain where time goes even when
+      most functions are reused. Break down misses by reason.
+- [ ] **55. Validate whole-file reuse.** Record the compiler version
+      and build identity, effective options, source and header contents
+      and include resolutions for each object. Check reuse decisions
+      against clean builds before enabling them. Test same-size edits
+      with unchanged timestamps, new headers earlier in the search path,
+      changed macros and time-dependent builtins.
+- [ ] **56. Skip unchanged files.** Restore the complete object when
+      all inputs match. Replay diagnostics exactly or recompile. Fall
+      back to the existing compiler on a miss or damaged entry. Test
+      missing output files, interrupted writes and concurrent workers.
+      Measure unchanged and one-source rebuilds on all three projects.
+- [ ] **57. Reduce the cost of header edits.** For files that miss the
+      whole-object cache, use the step 54 profile to cut repeated work.
+      Compare files recompiled with objects that actually changed.
+      Test edits to macros, record layouts and inline functions. Report
+      the cost of checking and replacing entries when almost all change.
+- [ ] **58. Verify both speed goals.** Repeat step 50 twice on the same
+      machine. Count a tcc win only if kqcc has a lower median in both
+      runs. Report each rebuild target separately, including cache
+      population time, disk use and peak memory. Run `cargo test`, the
+      five program checks and the Git, Redis and BusyBox comparisons.
+      Publish the results and list any missed targets.
 
 ### Not planned
 
