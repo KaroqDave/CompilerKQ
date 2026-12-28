@@ -578,7 +578,8 @@ def main():
     parser.add_argument("busybox", type=Path)
     parser.add_argument("--kqcc", type=Path, default=REPO / "target/release/kqcc")
     parser.add_argument("--measure", action="store_true",
-                        help="compare serial incremental builds with fresh objects")
+                        help="compare five serial builds (one warm-up, eight timed rounds, "
+                             "then a separate --stats pass)")
     parser.add_argument("-j", type=int, default=8)
     args = parser.parse_args()
     if args.j < 1:

@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Give each of the five build scenarios in `tools/large_programs.py --measure`
+  one warm-up and eight timed runs. Rotate the order, restore the same warm
+  cache before each rebuild and report medians and ranges. Collect peak
+  memory, cache sizes and function reuse in a separate pass.
+
 - Refresh the five serial compilation benchmarks. Add `--measure` to
   `tools/large_programs.py` to time clean and incremental builds of Git,
   Redis and BusyBox, report peak memory and compare every object with

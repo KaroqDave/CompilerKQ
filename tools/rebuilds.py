@@ -2,10 +2,12 @@
 
 import os
 import re
+import shutil
+import statistics
 import subprocess
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 # Use actual function bodies or macro replacements so stale code is visible
@@ -44,54 +46,89 @@ def edited(path, old, new):
         os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
 
 
-def build(kqcc, sources, output, cache=None):
+def build(kqcc, sources, output, cache=None, *, stats=False):
     elapsed = peak = reused = 0
     flags = ["--incremental", cache] if cache else []
+    if stats:
+        flags.append("--stats")
     objects = {}
     for directory, obj, args in sources:
         output.unlink(missing_ok=True)
+        command = [kqcc, *flags, "-c", *args, "-o", output]
         start = time.perf_counter_ns()
-        result = subprocess.run([kqcc, "--stats", *flags, "-c", *args, "-o", output],
-                                cwd=directory, capture_output=True, text=True)
+        result = subprocess.run(command, cwd=directory, capture_output=True, text=True)
         elapsed += time.perf_counter_ns() - start
         if result.returncode:
             raise SystemExit(f"{obj}: {result.stderr}")
-        rss = re.search(r"peak RSS:\s+(\d+) kB", result.stderr)
-        peak = max(peak, int(rss[1]))
-        reused += int(re.search(r"functions reused: (\d+)", result.stderr)[1])
+        if stats:
+            rss = re.search(r"peak RSS:\s+(\d+) kB", result.stderr)
+            peak = max(peak, int(rss[1]))
+            reused += int(re.search(r"functions reused: (\d+)", result.stderr)[1])
         objects[directory / obj] = output.read_bytes()
     return objects, elapsed / 1e9, peak / 1024, reused
 
 
 def measure(name, root, kqcc, sources):
+    rounds = 8
+    edits = dict(zip(("source edit", "header edit"), EDITS[name]))
+    labels = ["clean", "populate cache", "unchanged", *edits]
+    samples = {label: [] for label in labels}
+    baseline = {directory / obj: (directory / obj).read_bytes() for directory, obj, _ in sources}
+    references = {}
     with tempfile.TemporaryDirectory(prefix="kqcc-measure-") as work:
         output = Path(work) / "test.o"
         cache = Path(work) / "cache"
+        snapshot = Path(work) / "warm"
 
-        def run(label, expected=None, incremental=True):
-            objects, seconds, mib, reused = build(kqcc, sources, output,
-                                                   cache if incremental else None)
+        def run(label, *, stats=False):
+            # Never let one edit or a cache write affect another sample.
+            if cache.exists():
+                shutil.rmtree(cache)
+            if label not in ("clean", "populate cache"):
+                shutil.copytree(snapshot, cache)
+            change = nullcontext()
+            if label in edits:
+                file, old, new = edits[label]
+                change = edited(root / file, old, new)
+            with change:
+                if label in edits and label not in references:
+                    reference, *_ = build(kqcc, sources, output)
+                    changed = sum(data != baseline[path] for path, data in reference.items())
+                    if ((label == "source edit" and changed != 1)
+                            or (label == "header edit" and changed < 2)):
+                        raise SystemExit(f"{file}: unexpected number of changed objects: {changed}")
+                    print(f"    {file}: {changed} changed objects", flush=True)
+                    references[label] = reference
+                objects, seconds, mib, reused = build(
+                    kqcc, sources, output, None if label == "clean" else cache, stats=stats)
+            expected = references.get(label, baseline)
             for path, data in objects.items():
-                reference = expected[path] if expected is not None else path.read_bytes()
-                if not data or data != reference:
+                if not data or data != expected[path]:
                     raise SystemExit(f"{name} {label}: {path} differs from clean build")
-            print(f"  {label:18} {seconds:7.3f} s  {mib:6.2f} MiB  {reused} functions reused",
-                  flush=True)
-            return objects
+            if stats:
+                size = sum(p.stat().st_size for p in cache.rglob("*") if p.is_file())
+                print(f"  {label:18} {mib:8.2f} {size:14} {reused:10}", flush=True)
+            return seconds
 
-        print(f"  measuring {len(sources)} serial compilations per build", flush=True)
-        baseline = run("clean", incremental=False)
-        run("populate cache", baseline)
-        run("unchanged", baseline)
-        for label, (file, old, new) in zip(("source", "header"), EDITS[name]):
-            with edited(root / file, old, new):
-                reference, *_ = build(kqcc, sources, output)
-                changed = sum(data != baseline[path] for path, data in reference.items())
-                if (label == "source" and changed != 1) or (label == "header" and changed < 2):
-                    raise SystemExit(f"{file}: unexpected number of changed objects: {changed}")
-                run(label + " edit", reference)
-                print(f"    {file}: {changed} changed objects", flush=True)
-            if label == "source":
-                # Both experiments must start with the original inputs cached.
-                build(kqcc, [s for s in sources if s[0] / s[1] == (root / file).with_suffix(".o")],
-                      output, cache)
+        print(f"  {len(sources)} serial compilations per build, 1 warm-up, {rounds} timed rounds",
+              flush=True)
+        for label in labels:
+            run(label)
+            if label == "populate cache":
+                cache.rename(snapshot)
+
+        order = labels
+        for i in range(rounds):
+            for label in order:
+                samples[label].append(run(label))
+            print(f"  finished timed round {i + 1}/{rounds}", flush=True)
+            order = order[1:] + order[:1]
+
+        print("  build                median s      min s      max s")
+        for label, times in samples.items():
+            print(f"  {label:18} {statistics.median(times):10.3f} {min(times):10.3f}"
+                  f" {max(times):10.3f}")
+        print("  separate --stats pass (peak RSS per process)")
+        print("  build               RSS MiB    cache bytes     reused")
+        for label in labels:
+            run(label, stats=True)

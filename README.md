@@ -265,9 +265,9 @@ syscall
   system headers across builds and skip parsing unchanged function bodies
   when their dependencies match. For bodies parsed again, reuse machine
   code when the resolved trees match. `--stats` reports all three counts.
-  In [tests on Git, Redis and BusyBox](CONTRIBUTING.md#step-49-measurements),
+  In [tests on Git, Redis and BusyBox](CONTRIBUTING.md#step-50-measurements),
   each object matched a clean build byte for byte, including after edits.
-  Unchanged rebuilds took slightly longer than clean builds on this machine.
+  None of the three reached the goal of 25% faster unchanged rebuilds.
 - **Built-in linker** for x86-64 ELF objects and static archives. Combine
   C sources, object files and `.a` archives into a static executable or
   import functions and data from glibc, libm (`-lm`), libresolv (`-lresolv`)
@@ -484,17 +484,22 @@ gcc and clang used `-std=c11 -O0`. The three reference compilers used
 [Reproduce the measurements](CONTRIBUTING.md#compilation-benchmarks) or see
 the [step 49 ranges and rebuilds](CONTRIBUTING.md#step-49-measurements).
 
+The [step 50 rerun](CONTRIBUTING.md#step-50-measurements) on a shared
+EPYC VM put kqcc ahead of tcc on the generated program and ahead of
+gcc and clang on all five inputs. The machines and compiler versions
+differ, so compare compilers within each run.
+
 Use `tools/benchmark.py --extended` to measure startup, repeated system
 headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–49 are complete. [Steps 50–58](#faster-clean-and-incremental-builds)
+Steps 1–50 are complete. [Steps 51–58](#faster-clean-and-incremental-builds)
 cover clean builds and incremental rebuilds.
 [Steps 59–61](#tracking-and-reusing-work-across-edits) build on those
 measurements with KQ Ripple, KQ Capsule and KQ Replay. See the
 [build results](CONTRIBUTING.md#git-redis-and-busybox)
-and [rebuild measurements](CONTRIBUTING.md#step-49-measurements).
+and [rebuild measurements](CONTRIBUTING.md#step-50-measurements).
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
 - [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
@@ -722,12 +727,13 @@ Keep one process per source, the built-in linker and no dependencies.
 Check every incremental object against a clean build byte for byte.
 Preserve warnings, errors and source locations.
 
-- [ ] **50. Repeatable measurements.** Rerun the five serial benchmarks.
+- [x] **50. Repeatable measurements.** Rerun the five serial benchmarks.
       Extend [rebuilds.py](tools/rebuilds.py) to time clean builds, cache
       population, unchanged builds and both edits without `--stats`.
       Restore the original warm cache before each edit. Use one warm-up
       and eight timed rounds, rotate the order and publish medians and
       ranges. Collect peak memory, cache sizes and reuse counts separately.
+      [Measurements](CONTRIBUTING.md#step-50-measurements).
 - [ ] **51. Account for the stdio gap.** Profile startup, header lookup
       and reads, scanning, directives, macro expansion, declaration
       handling and object writing. Check which costs also show up on

@@ -2,6 +2,7 @@
 """Check the benchmark without depending on the machine's speed."""
 
 import io
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -33,10 +34,73 @@ class BenchmarkTests(unittest.TestCase):
     def test_stale_rebuild(self):
         obj = self.root / "git.o"
         obj.write_bytes(b"clean")
-        results = [({obj: data}, 1, 2, 0) for data in (b"clean", b"clean", b"stale")]
-        with patch.object(rebuilds, "build", side_effect=results), redirect_stdout(io.StringIO()):
+
+        def stale(kqcc, sources, output, cache=None, **kwargs):
+            if cache and cache.exists():
+                return {obj: b"stale"}, 1, 2, 0
+            if cache:
+                cache.mkdir()
+            return {obj: b"clean"}, 1, 2, 0
+
+        with patch.object(rebuilds, "build", stale), redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(SystemExit, "unchanged.*differs from clean"):
-                rebuilds.measure("git", self.root, "kqcc", [])
+                rebuilds.measure("git", self.root, "kqcc", [(self.root, obj.name, [])])
+
+    def test_rebuild_rounds(self):
+        for file, old, _ in rebuilds.EDITS["git"]:
+            (self.root / file).write_bytes(old)
+        sources = [(self.root, Path(name), []) for name in ("git.o", "other.o")]
+        for directory, obj, _ in sources:
+            (directory / obj).write_bytes(b"original")
+        calls = []
+
+        def simulate(kqcc, inputs, output, cache=None, *, stats=False):
+            objects = {d / obj: b"original" for d, obj, _ in inputs}
+            if cache is None:
+                label = "clean"
+            elif not cache.exists():
+                label = "populate cache"
+                cache.mkdir()
+                (cache / "entry").write_bytes(b"warm")
+            else:
+                self.assertEqual((cache / "entry").read_bytes(), b"warm")
+                (cache / "entry").write_bytes(b"changed")
+                label = "unchanged"
+            for kind, (file, _, new) in zip(("source edit", "header edit"), rebuilds.EDITS["git"]):
+                if (self.root / file).read_bytes() == new:
+                    for path in objects:
+                        if kind == "header edit" or path.name == "git.o":
+                            objects[path] = new
+                    if cache is None:  # Untimed clean reference for this edit.
+                        return objects, 99, 0, 0
+                    label = kind
+            calls.append((label, stats))
+            return objects, (len(calls) - 1) // 5, 2, 3
+
+        output = io.StringIO()
+        with patch.object(rebuilds, "build", simulate), redirect_stdout(output):
+            rebuilds.measure("git", self.root, "kqcc", sources)
+        labels = ["clean", "populate cache", "unchanged", "source edit", "header edit"]
+        expected = [(label, False) for label in labels]
+        for i in range(8):
+            expected.extend((labels[(i + j) % 5], False) for j in range(5))
+        self.assertEqual(calls, expected + [(label, True) for label in labels])
+        rows = [line.split() for line in output.getvalue().splitlines()]
+        self.assertIn(["clean", "4.500", "1.000", "8.000"], rows)
+        self.assertIn(["unchanged", "2.00", "7", "3"], rows)
+
+    def test_rebuild_stats_are_opt_in(self):
+        def compile_one(command, **kwargs):
+            command[-1].write_bytes(b"object")
+            stats = "peak RSS: 2048 kB\nfunctions reused: 7" if "--stats" in command else ""
+            return subprocess.CompletedProcess(command, 0, stderr=stats)
+
+        sources = [(self.root, Path("a.o"), ["a.c"]), (self.root, Path("b.o"), ["b.c"])]
+        with patch.object(subprocess, "run", side_effect=compile_one) as run:
+            args = ("kqcc", sources, self.root / "test.o")
+            self.assertEqual(rebuilds.build(*args)[2:], (0, 0))
+            self.assertNotIn("--stats", run.call_args.args[0])
+            self.assertEqual(rebuilds.build(*args, stats=True)[2:], (2, 14))
 
     def test_rounds(self):
         source = benchmark.REPO / "tests/run/return_42.c"

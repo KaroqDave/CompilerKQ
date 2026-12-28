@@ -457,8 +457,8 @@ with gcc and verify that searches stop at the group boundary.
 
 #### Step 49 measurements
 
-Run the [large program checks](#git-redis-and-busybox) with `--measure`
-on fresh copies of the same releases.
+Step 49 used a single pass with `--stats` enabled. For the current
+protocol see [step 50](#step-50-measurements).
 
 ```sh
 cargo build --release
@@ -507,6 +507,87 @@ runs in milliseconds. All output and cross-build checks passed.
 | Generated 3,000 | 102.885 (102.299–103.705) | 5994.817 (5983.644–6030.872) | 1301.087 (1297.625–1308.050) | 105.701 (105.206–106.477) |
 | Lua | 170.249 (170.087–171.298) | 765.826 (764.867–767.079) | 456.284 (454.176–457.796) | 72.082 (71.974–72.174) |
 | SQLite | 107.737 (107.299–107.923) | 1883.303 (1878.957–1890.072) | 496.144 (494.183–497.197) | 52.080 (51.708–52.349) |
+
+#### Step 50 measurements
+
+Use fresh copies of the [three releases](#git-redis-and-busybox).
+Choose an available CPU for the serial runs. On an otherwise idle machine,
+run the following commands in order.
+
+```sh
+cargo build --release
+taskset -c 4 tools/benchmark.py --runs 8 \
+    --lua-src lua-5.4.8/src --sqlite-src sqlite-amalgamation-3500400
+taskset -c 4 tools/large_programs.py -j2 --measure git-2.49.0 redis-7.2.7 busybox-1.37.0
+```
+
+For each project, [rebuilds.py](tools/rebuilds.py) warms up all five
+cases once, then rotates the starting case by one position in each of
+eight timed rounds. Each sample sums the wall times of serial `kqcc -c`
+invocations, one per source, including startup and object writes.
+The timer excludes configuration, edits, cache setup, object comparisons,
+linking and smoke tests. The `-j` setting applies only to initial builds.
+
+- **Clean** disables incremental compilation.
+- **Populate** starts with no cache. The warm-up saves a snapshot.
+- **Unchanged**, **source edit** and **header edit** each start from a
+  fresh copy of that snapshot. The script restores the original contents
+  and timestamps after each edit.
+
+The script checks every object byte for byte against a clean build of
+the same inputs, including the two edited versions. A separate pass with
+`--stats` reports the highest peak RSS of any one compiler process,
+the sum of cache file sizes after the build and the total number of
+functions reused. The timed commands omit `--stats`.
+
+The step 50 run used a shared AMD EPYC 9V74 Linux 6.18.64 VM with
+Python 3.12.14, rustc 1.85.1, gcc 14.2.0, clang 19.1.7 and tcc 0.9.27.
+The serial benchmark ran on logical CPU 4. A temporary copy of the
+benchmark pointed tcc at its local headers with `-B` and linked its
+local `libtcc1.a`. The three project checks ran concurrently on CPUs
+1 (Git), 2 (Redis) and 3 (BusyBox), each with two initial build jobs.
+The runs overlapped and some ranges are wide. Use these as a baseline
+for this environment. Step 49 used different hardware and toolchains.
+
+**Serial compilation.** Median (minimum–maximum) in milliseconds.
+All five output checks passed, including the Lua and SQLite cross-checks.
+
+| Input | kqcc | gcc -O0 | clang -O0 | tcc |
+|---|---:|---:|---:|---:|
+| Return 42 | 2.434 (1.714–11.086) | 26.721 (17.254–153.856) | 63.936 (40.745–88.447) | 2.053 (1.399–7.899) |
+| stdio | 4.794 (4.492–27.785) | 26.504 (23.224–75.067) | 49.784 (43.246–91.062) | 3.628 (3.038–15.850) |
+| Generated 3,000 | 297.265 (281.625–397.203) | 34391.820 (28462.097–42751.751) | 8847.183 (6997.906–12050.477) | 308.172 (268.849–714.162) |
+| Lua | 799.849 (535.257–1626.360) | 3524.637 (2941.906–4017.677) | 3604.739 (2726.414–4631.967) | 294.319 (244.492–609.667) |
+| SQLite | 488.974 (308.405–673.490) | 10614.426 (7931.051–12726.179) | 4296.482 (2827.646–6395.911) | 263.704 (148.182–929.030) |
+
+kqcc had lower medians than gcc and clang on all five inputs. It beat
+tcc on the generated program only. For stdio the gap was 1.166 ms.
+
+**Rebuilds.** Median (minimum–maximum) in seconds. Each source edit
+changed one object. The shared header edits changed 406 Git objects,
+4 Redis objects and 566 BusyBox objects, as in step 49. All object
+comparisons and smoke tests passed. The Redis smoke tests ran separately
+because the first environment blocked its local Unix socket.
+
+| Project | Clean | Populate | Unchanged | One source | Shared header |
+|---|---:|---:|---:|---:|---:|
+| Git (406) | 21.498 (18.528–24.838) | 24.285 (21.204–33.362) | 20.930 (19.813–27.190) | 22.647 (18.741–31.221) | 22.221 (20.521–35.379) |
+| Redis (137) | 5.135 (4.608–7.169) | 6.318 (4.944–8.824) | 4.787 (4.062–13.170) | 4.808 (4.158–7.481) | 5.169 (4.868–7.164) |
+| BusyBox (571) | 31.608 (27.748–37.789) | 32.881 (30.328–41.770) | 34.029 (29.094–35.529) | 30.206 (28.191–37.700) | 33.611 (29.413–50.935) |
+
+The median unchanged rebuild took 2.6% less time for Git, 6.8% less
+for Redis and 7.7% more for BusyBox than a clean build. All three
+missed the 25% reduction target. The clean and unchanged ranges overlap
+on each project.
+
+**Resource use.** Each cell gives peak RSS in MiB / cache bytes /
+functions reused in the separate instrumented pass.
+
+| Project | Clean | Populate | Unchanged | One source | Shared header |
+|---|---:|---:|---:|---:|---:|
+| Git (406) | 9.76 / 0 / 0 | 12.90 / 150938190 / 0 | 13.31 / 150938190 / 67001 | 13.35 / 150938195 / 67000 | 13.73 / 150967016 / 66189 |
+| Redis (137) | 10.95 / 0 / 0 | 12.85 / 36016826 / 0 | 13.06 / 36016826 / 7957 | 13.20 / 36016829 / 7956 | 13.07 / 36016826 / 7950 |
+| BusyBox (571) | 25.15 / 0 / 0 | 26.89 / 105450844 / 0 | 27.88 / 105450844 / 18439 | 27.84 / 105450853 / 18438 | 27.83 / 106569048 / 17873 |
 
 ### Compilation benchmarks
 
