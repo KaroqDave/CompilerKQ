@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import benchmark
+import profile_stdio
 import real_programs
 import rebuilds
 
@@ -101,6 +102,30 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(rebuilds.build(*args)[2:], (0, 0))
             self.assertNotIn("--stats", run.call_args.args[0])
             self.assertEqual(rebuilds.build(*args, stats=True)[2:], (2, 14))
+
+    def test_profile_sums_files_before_taking_medians(self):
+        def report(value):
+            return "\n".join(f"  {stage}: {value:.3f}" for stage in profile_stdio.STAGES)
+
+        # The warm-up is excluded. File-wise medians would incorrectly sum to 3.
+        times = [99, 99, 1, 10, 2, 1, 10, 1]
+        reports = [subprocess.CompletedProcess([], 0, stderr=report(t)) for t in times]
+        sources = [(Path(name), []) for name in ("left.c", "right.c")]
+        with patch.object(subprocess, "run", side_effect=reports):
+            profile = profile_stdio.profile("kqcc", sources, self.root, 3)
+        self.assertEqual(profile["directives"], 11)
+        with self.assertRaisesRegex(SystemExit, "missing --stats stage: directives"):
+            profile_stdio.stage_totals([report(1).replace("directives:", "unknown:")])
+
+    def test_profile_rejects_mismatched_trials(self):
+        def compile_one(command, **kwargs):
+            if "-c" in command:
+                command[-1].write_bytes(command[0].encode())
+            return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+
+        with patch.object(subprocess, "run", side_effect=compile_one), redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(SystemExit, "trial: .*differs from kqcc"):
+                profile_stdio.compare(self.root, "kqcc", [("trial", "other")], 1)
 
     def test_rounds(self):
         source = benchmark.REPO / "tests/run/return_42.c"

@@ -630,7 +630,7 @@ impl<'a> Preprocessor<'a> {
         let mut frame = self.stack.pop().unwrap();
         let input = &mut frame.input;
         if !input.line.is_empty() {
-            let include = self.directive(&mut frame)?;
+            let include = crate::stats::time_directive(|| self.directive(&mut frame))?;
             frame.input.line.clear();
             frame.input.boundary = false;
             self.stack.push(frame);

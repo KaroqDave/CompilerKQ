@@ -656,9 +656,12 @@ perf stat -e cycles,instructions,branches,branch-misses,cache-misses -- \
 with `-E`. Wall time runs from argument parsing's end through output writing.
 Stage times sum elapsed work across threads, so can exceed wall time. The
 indented stages are **part of** preprocessing, not extra time. Other work
-there includes deciding whether to preprocess, handling directives and
-preparing parser input. Time spent refilling the parser's token buffer
-counts towards preprocessing and is excluded from parsing. Macro expansion
+there includes deciding whether to preprocess and preparing parser input.
+The directives timer covers processing a scanned directive, including
+conditional evaluation and macro definitions. It excludes nested macro
+expansion, header lookup and header reads. Time spent refilling the
+parser's token buffer counts towards preprocessing and is excluded
+from parsing. Macro expansion
 covers substitutions and argument prescans, which can include scanning
 further lines of a call. System declarations include collecting candidates
 and trial parsing. Files that bypass preprocessing are lexed on demand
@@ -690,6 +693,95 @@ cache I/O, resolved tree comparisons and machine code replay.
 Use `--stats` to locate work, not to compare compiler speeds: instrumentation
 adds overhead, particularly on short lines. Run the benchmark and `perf stat`
 without it. Hardware counters require permission to use Linux perf events.
+
+#### Step 51 profiles
+
+[profile_stdio.py](tools/profile_stdio.py) needs a release build, gcc and
+tcc. The optional Lua and SQLite paths select the same files and flags
+as the [serial benchmarks](#compilation-benchmarks).
+
+```sh
+cargo build --release
+taskset -c 4 tools/profile_stdio.py --stdio-runs 100 --runs 8 \
+    --lua-src lua-5.4.8/src --sqlite-src sqlite-amalgamation-3500400
+```
+
+The first two tables time fresh processes without `--stats`. A version
+query estimates the cost of starting the compiler and exiting. It does
+not start kqcc's compilation worker. The stdio test includes startup,
+preprocessing, compilation and object writing. Each case gets one
+warm-up, then the starting compiler rotates each round. The script links
+the objects with gcc and compares program output and exit status.
+
+Pass `--trial NAME PATH` once per experimental kqcc binary to include it
+in the stdio comparison. The script checks preprocessed output,
+diagnostics and object bytes against kqcc before timing. A positive
+saving means the trial finished sooner. The ranking uses the median
+of the differences within each round, which can differ from subtracting
+the medians of the two series.
+
+The last table uses separate `--stats` builds. After one warm-up, sum each
+stage across the files in a round, then take the median across rounds.
+
+On the [step 50 VM](#step-50-measurements), the step 51 release build
+on CPU 4 took 5.763 ms for stdio against tcc's 3.891 ms (medians of
+100 rounds). The version queries took 1.212 and 0.995 ms respectively.
+The 0.217 ms difference there accounts for little of the 1.872 ms
+compile gap. Both compilers used the same system headers as in step 50.
+Here tcc found its own headers through `C_INCLUDE_PATH`.
+
+| Stage (ms) | stdio | Lua (34 files) | SQLite (2 files) |
+|---|---:|---:|---:|
+| Preprocessing, total | 4.226 | 431.764 | 183.740 |
+| Header lookup | 0.308 | 32.491 | 4.921 |
+| Header read | 0.386 | 38.239 | 5.776 |
+| Line scanning and tokenisation | 0.657 | 103.943 | 61.874 |
+| Directives | 0.510 | 63.410 | 10.681 |
+| Macro expansion | 0.101 | 67.082 | 22.282 |
+| System declarations | 0.232 | 26.469 | 4.914 |
+| Parsing | 0.141 | 73.782 | 125.406 |
+| Machine code | 0.009 | 4.409 | 15.050 |
+| Object generation | 0.007 | 2.448 | 3.875 |
+| Output write | 0.408 | 22.528 | 6.729 |
+
+Scanning was the largest individually measured preprocessing cost on
+all three inputs. Lua also spent considerable time looking up and
+reading headers across 34 separate processes. On SQLite, parsing took
+twice as long as scanning. The six rows below preprocessing cover only
+part of that total. The timers add overhead and their medians need not
+sum to the median total. With and without `--stats`, all 37 sources
+matched step 50 byte for byte for `-E`, diagnostics and objects.
+
+**Trial builds.** The comparison used eight disposable release builds
+of `f302691`, each with one experiment, against the unchanged binary
+from that commit. The profile tool's `compare` function ran three times
+on CPU 4 with 300 rotating rounds each. Each trial matched the reference
+for stdio preprocessing, diagnostics, object bytes and program behaviour.
+The table ranks the median of the three paired medians. The range spans
+those three medians. Faster rounds count individual wins across all runs.
+
+| Experiment on stdio | Saved (ms) | Range (ms) | Faster rounds |
+|---|---:|---:|---:|
+| Read the 25 distinct headers from embedded strings, copying each on demand | 0.341 | 0.088 to 0.426 | 512/900 |
+| Create a fresh object directly, skipping the temporary directory and rename | 0.305 | 0.054 to 0.345 | 496/900 |
+| Compile one file on the main thread | 0.270 | 0.230 to 0.439 | 504/900 |
+| Resolve angle includes using the known system paths for this input | 0.262 | 0.125 to 0.309 | 494/900 |
+| Inline tokenisation and trim ASCII whitespace around directive prefixes | 0.062 | 0.001 to 0.293 | 470/900 |
+| Accept common declaration prefixes before searching for prototypes | −0.037 | −0.076 to 0.080 | 448/900 |
+| Compare builtin macro names as bytes before checking their definitions | −0.039 | −0.083 to 0.039 | 449/900 |
+| Reserve 1,024 macro table entries on the first definition | −0.144 | −0.517 to −0.002 | 417/900 |
+
+The top four ranges overlap. The experiments estimate opportunities on
+one fixed input and their savings cannot be added. In particular, the
+embedded headers and fixed paths assume an unchanging installation, the
+direct write lacks atomic replacement and the main thread lacks the
+compiler worker's large stack. None of these shortcuts ships in kqcc.
+
+For step 52, start by measuring how much of the header read cost comes
+from repeated file operations. In this stdio build, 31 reads covered 25
+distinct paths. Keep checking include order and file identity. Measure
+ordinary token handling separately, since the scanning trial changed
+only a small part of the work shared by all three inputs.
 
 #### Step 17 benchmarks
 

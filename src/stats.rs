@@ -14,6 +14,7 @@ pub enum Metric {
     Lookup,
     HeaderRead,
     Tokenize,
+    Directive,
     Expand,
     Filter,
     Parse,
@@ -98,6 +99,28 @@ impl Metric {
     }
 }
 
+// Directives can expand macros and resolve and read headers. Charge that
+// work only to its own timers. A child header is scanned after this returns.
+#[inline]
+pub fn time_directive<T>(work: impl FnOnce() -> T) -> T {
+    if !ENABLED.get() {
+        return work();
+    }
+    let nested = || {
+        LOCAL.with(|local| {
+            local[Lookup as usize].get()
+                + local[HeaderRead as usize].get()
+                + local[Expand as usize].get()
+        })
+    };
+    let before = nested();
+    let start = Instant::now();
+    let result = work();
+    let elapsed = start.elapsed().as_nanos() as u64;
+    Directive.add(elapsed.saturating_sub(nested() - before) as usize);
+    result
+}
+
 pub fn report(start: Instant) {
     let wall = start.elapsed().as_secs_f64() * 1e3;
     eprintln!("kqcc: stats (wall {wall:.3} ms)");
@@ -108,6 +131,7 @@ pub fn report(start: Instant) {
         (Lookup, "  header lookup"),
         (HeaderRead, "  header read"),
         (Tokenize, "  line scanning and tokenisation"),
+        (Directive, "  directives"),
         (Expand, "  macro expansion"),
         (Filter, "  system declarations"),
         (Parse, "parsing (includes on-demand lexing)"),

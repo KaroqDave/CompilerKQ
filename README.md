@@ -259,6 +259,8 @@ syscall
   build times for stdio, Lua and SQLite.
 - [Compilation statistics](CONTRIBUTING.md#profiling-kqcc) with `--stats`:
   stage timings, token and macro counts, allocations and peak resident memory.
+  The [stdio profile](CONTRIBUTING.md#step-51-profiles) separates directive
+  handling from header lookup, reads and macro expansion.
 - **Parallel compilation** of independent source files with a shared job
   limit. Each file has its own preprocessor, parser and code generator.
 - **Incremental compilation** with `--incremental <dir>`. Reuse scanned
@@ -494,7 +496,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–50 are complete. [Steps 51–58](#faster-clean-and-incremental-builds)
+Steps 1–51 are complete. [Steps 52–58](#faster-clean-and-incremental-builds)
 cover clean builds and incremental rebuilds.
 [Steps 59–61](#tracking-and-reusing-work-across-edits) build on those
 measurements with KQ Ripple, KQ Capsule and KQ Replay. See the
@@ -734,10 +736,11 @@ Preserve warnings, errors and source locations.
       and eight timed rounds, rotate the order and publish medians and
       ranges. Collect peak memory, cache sizes and reuse counts separately.
       [Measurements](CONTRIBUTING.md#step-50-measurements).
-- [ ] **51. Account for the stdio gap.** Profile startup, header lookup
+- [x] **51. Account for the stdio gap.** Profile startup, header lookup
       and reads, scanning, directives, macro expansion, declaration
       handling and object writing. Check which costs also show up on
       Lua and SQLite. Rank them by time saved in trial builds.
+      [Profiles and trials](CONTRIBUTING.md#step-51-profiles).
 - [ ] **52. Reduce header processing time.** Tackle the largest measured
       cost first. Test whether ordinary header lines can reach the parser
       with fewer copies or repeated checks. Compare preprocessed output,

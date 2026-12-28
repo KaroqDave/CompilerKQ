@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Report directive handling separately in `--stats`. Add
+  `tools/profile_stdio.py` to compare stdio builds, rank experimental
+  compilers by time saved and profile the same stages on Lua and SQLite.
+
 - Give each of the five build scenarios in `tools/large_programs.py --measure`
   one warm-up and eight timed runs. Rotate the order, restore the same warm
   cache before each rebuild and report medians and ranges. Collect peak

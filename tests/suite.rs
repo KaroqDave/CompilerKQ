@@ -1468,6 +1468,13 @@ fn stats_combine_workers_without_changing_output() {
         assert!(build.status.success(), "{stats}");
         assert!(build.stdout.is_empty());
         assert_eq!(stats.matches("kqcc: stats").count(), 1);
+        let directives = stats
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("directives: "))
+            .unwrap()
+            .parse::<f64>()
+            .unwrap();
+        assert!(directives >= 0.0, "{stats}");
         for counter in [
             "headers read: 1",
             "macro expansions: 1",
