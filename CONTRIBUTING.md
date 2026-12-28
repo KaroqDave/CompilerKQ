@@ -783,6 +783,76 @@ distinct paths. Keep checking include order and file identity. Measure
 ordinary token handling separately, since the scanning trial changed
 only a small part of the work shared by all three inputs.
 
+#### Step 52 header processing
+
+The [step 51 profile](#step-51-profiles) pointed to header reads. In a
+single-source build, [tape.rs](src/preprocess/tape.rs) now retains the
+text of a header by resolved path for the translation unit. Header
+search, include guards and `#pragma once` run before the lookup. A hit
+gets a new scanner, file number, conditional stack and line mappings.
+The compiler still records the original file's device and inode for
+output protection. On stdio, `--stats` reported 25 header reads and six
+hits, down from 31 reads.
+
+For ordinary lines, [macros.rs](src/preprocess/macros.rs) uses a 256-byte
+table indexed by identifier length and first byte. A missing bit rules
+out a user-defined macro without hashing its spelling. Possible matches
+still need a full lookup. Builtins have a separate check. Clearing a bit
+on `#undef` could hide another name, so bits stay set until the end of
+the translation unit.
+
+An earlier trial used a queue to avoid reversing each line of tokens.
+It took longer than text reuse alone on all four inputs in that trial,
+so the compiler keeps the original vector.
+
+**Measurements.** On CPU 4 of the [step 50 VM](#step-50-measurements),
+compare release builds against `22eb435` with the same Rust 1.85.1
+toolchain. Use [benchmark.py](tools/benchmark.py)'s `sample` and
+`measure`, one warm-up, rotating order, fresh objects, one process
+per file and no `--stats` or incremental cache. Use the usual stdio,
+Lua and SQLite inputs and two single-source tests.
+
+- Repeated includes alternate a defined and undefined `V` for 100 pairs
+  of includes of one unguarded header. Its `#if V` selects between
+  `int f(void);` and `int g(void);`.
+- Ordinary declarations include a header with 6,000 prototypes of the
+  form `int fn0(int value, void *data);` through `fn5999`, one per line.
+
+The first comparison gives median milliseconds per build. The last column
+combines text reuse and the macro check.
+
+| Input | Rounds | Step 51 | Text reuse | Both |
+|---|---:|---:|---:|---:|
+| stdio | 300 | 7.364 | 6.923 | 7.040 |
+| Repeated includes | 90 | 5.447 | 4.055 | 4.431 |
+| Ordinary declarations | 90 | 15.383 | 15.610 | 13.862 |
+| Lua | 12 | 672.517 | 663.665 | 656.188 |
+| SQLite | 12 | 453.788 | 507.076 | 498.702 |
+
+A second comparison alternated step 51 and the combined build. Each
+cell gives the median and range in milliseconds.
+
+| Input | Rounds | Step 51 | Step 52 |
+|---|---:|---:|---:|
+| stdio | 300 | 8.030 (3.009–38.867) | 7.623 (3.129–78.314) |
+| Repeated includes | 90 | 6.115 (2.553–19.239) | 4.720 (1.692–16.642) |
+| Ordinary declarations | 90 | 18.959 (10.611–61.695) | 19.152 (8.620–52.252) |
+| Lua | 36 | 755.776 (518.646–1011.905) | 761.866 (490.262–1192.071) |
+| SQLite | 36 | 460.707 (369.448–767.132) | 454.092 (365.554–746.350) |
+
+Repeated includes took 19–23% less time across the two comparisons.
+The stdio medians fell by 4–5%. The other three inputs changed direction
+between runs. The shared VM's wide ranges make small differences uncertain.
+To put more of the work in ordinary header lines, repeat the three-way
+comparison with 60,000 prototypes. Over 90 rounds the medians were
+195.188 ms, 183.107 ms and 172.648 ms respectively. The macro check
+saved 5.7% relative to text reuse alone on that larger input.
+
+For each change, compare `-E` output, diagnostics, exit status and
+`-c` object bytes with step 51. The combined build and the text reuse
+build matched on all 37 stdio, Lua and SQLite sources and 138
+preprocessor cases from `tests/run` and `tests/errors`.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

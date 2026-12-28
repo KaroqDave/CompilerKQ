@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
 type Entry = OnceLock<Result<Arc<Header>, String>>;
@@ -51,7 +52,7 @@ impl Cache {
 }
 
 pub(super) enum Contents {
-    Local(String),
+    Local(Rc<String>),
     Shared(Arc<Header>),
 }
 
@@ -70,9 +71,22 @@ fn read(path: &Path, options: &super::Options) -> Result<String, String> {
 }
 
 impl Contents {
-    pub fn read(path: &Path, system: bool, options: &super::Options) -> Result<Self, String> {
+    pub fn read(
+        path: &Path,
+        system: bool,
+        options: &super::Options,
+        local: &mut HashMap<PathBuf, Rc<String>>,
+    ) -> Result<Self, String> {
         let Some(cache) = options.cache.as_ref().filter(|c| c.shared || system) else {
-            return read(path, options).map(Self::Local);
+            // Only reuse the text. An unguarded header can select different
+            // branches or remap its line numbers on each inclusion.
+            if let Some(text) = local.get(path) {
+                Metric::HeaderHits.add(1);
+                return Ok(Self::Local(text.clone()));
+            }
+            let text = Rc::new(read(path, options)?);
+            local.insert(path.to_owned(), text.clone());
+            return Ok(Self::Local(text));
         };
         // Release the table lock before doing I/O. Unrelated headers can
         // load concurrently and nested includes never hold a cache lock.

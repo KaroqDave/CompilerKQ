@@ -9,6 +9,7 @@ use crate::stats::Metric;
 #[derive(Default)]
 pub(super) struct Macros {
     definitions: HashMap<Spelling, (usize, Definition)>,
+    initials: [u64; 32],
     next_id: usize,
     empty: Hidden,
     undefined_builtins: HashSet<String>,
@@ -122,6 +123,10 @@ impl Macros {
         if self.builtin(&name.text) {
             return Err(redefinition());
         }
+        // An unset bit rules out a macro without hashing the identifier.
+        // Leave bits set on #undef: different names can share a bucket.
+        let (bucket, bit) = Self::initial(&name.text);
+        self.initials[bucket] |= bit;
         match self.definitions.entry(name.text.clone()) {
             // Installed headers can replace a project's fallback (Linux
             // clamps KERNEL_VERSION's patch level). User definitions still
@@ -167,13 +172,19 @@ impl Macros {
         self.builtin(name) || self.definitions.contains_key(name.as_bytes())
     }
 
+    fn initial(name: &Spelling) -> (usize, u64) {
+        let bytes = name.as_bytes();
+        (bytes.len() % 32, 1 << (bytes[0] % 64))
+    }
+
     pub(super) fn expandable(&self, token: &Token) -> bool {
         if token.kind != TokenKind::Ident {
             return false;
         }
         Metric::Lookups.add(1);
         let text = &token.text;
-        self.definitions.contains_key(text)
+        let (bucket, bit) = Self::initial(text);
+        (self.initials[bucket] & bit != 0 && self.definitions.contains_key(text))
             || (text.as_bytes().starts_with(b"__") && self.builtin(text))
     }
 

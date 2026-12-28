@@ -18,6 +18,7 @@ use macros::Macros;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tape::{Contents, Reader};
 use tokens::{Spelling, is_ident, tokenize};
@@ -298,6 +299,7 @@ pub struct Preprocessor<'a> {
     macros: Macros,
     once: HashSet<PathBuf>,
     guards: HashMap<PathBuf, String>,
+    local_headers: HashMap<PathBuf, Rc<String>>,
     headers: headers::Declarations,
     date: String,
     time: String,
@@ -381,6 +383,7 @@ impl<'a> Preprocessor<'a> {
             macros: Macros::default(),
             once: HashSet::new(),
             guards: HashMap::new(),
+            local_headers: HashMap::new(),
             headers: headers::Declarations::default(),
             date,
             time,
@@ -391,7 +394,7 @@ impl<'a> Preprocessor<'a> {
             column: 1,
         })
         .map_err(|e| format!("kqcc: error: {}\n", e.msg))?;
-        let main = pp.open(PathBuf::from(path), Contents::Local(text), false);
+        let main = pp.open(PathBuf::from(path), Contents::Local(Rc::new(text)), false);
         pp.stack.push(main);
         Ok(pp)
     }
@@ -766,7 +769,9 @@ impl<'a> Preprocessor<'a> {
                     return Err(Failure::at(loc, "include nesting exceeds 128 files"));
                 }
                 let included = Metric::HeaderRead
-                    .time(|| Contents::read(&target, installed, self.options))
+                    .time(|| {
+                        Contents::read(&target, installed, self.options, &mut self.local_headers)
+                    })
                     .map_err(|e| {
                         Failure::at(loc, format!("cannot read '{}': {e}", target.display()))
                     })?;

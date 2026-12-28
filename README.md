@@ -221,8 +221,10 @@ syscall
   known hints such as `unused` and `format`. It preserves layout attributes
   in `-E` output and checks array alignment and record packing. kqcc rejects
   unsupported attributes in user code and skips affected system declarations.
-  Within one translation unit, kqcc skips rereading a header enclosed by a matching
-  `#ifndef`, `#define` and `#endif` while the guard macro remains defined.
+  Within one translation unit, kqcc [reuses header text](CONTRIBUTING.md#step-52-header-processing)
+  by resolved path. Each inclusion applies the current macros. A matching
+  `#ifndef`, `#define` and `#endif` lets kqcc skip the header entirely
+  while the guard macro remains defined.
   When one invocation processes several C files, they share scanned header
   tokens. Each file evaluates directives and expands macros independently.
   The parser requests tokens in batches. Macro expansion and inclusion
@@ -496,7 +498,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–51 are complete. [Steps 52–58](#faster-clean-and-incremental-builds)
+Steps 1–52 are complete. [Steps 53–58](#faster-clean-and-incremental-builds)
 cover clean builds and incremental rebuilds.
 [Steps 59–61](#tracking-and-reusing-work-across-edits) build on those
 measurements with KQ Ripple, KQ Capsule and KQ Replay. See the
@@ -741,10 +743,11 @@ Preserve warnings, errors and source locations.
       handling and object writing. Check which costs also show up on
       Lua and SQLite. Rank them by time saved in trial builds.
       [Profiles and trials](CONTRIBUTING.md#step-51-profiles).
-- [ ] **52. Reduce header processing time.** Tackle the largest measured
+- [x] **52. Reduce header processing time.** Tackle the largest measured
       cost first. Test whether ordinary header lines can reach the parser
       with fewer copies or repeated checks. Compare preprocessed output,
       diagnostics and objects before and after each change.
+      [Measurements](CONTRIBUTING.md#step-52-header-processing).
 - [ ] **53. Check progress against tcc.** Rerun all five inputs after
       each improvement. Profile the largest remaining cost and try a
       second independent change. Publish the win count, remaining gaps

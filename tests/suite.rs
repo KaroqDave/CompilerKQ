@@ -1605,6 +1605,28 @@ fn persistent_headers_preserve_diagnostics_and_inputs() {
 }
 
 #[test]
+fn single_source_reuses_header_text_with_fresh_line_state() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("local-reinclude");
+    fs::create_dir_all(dir.join("pp")).unwrap();
+    fs::write(dir.join("main.c"), include_str!("run/pp_local_reinclude.c")).unwrap();
+    let header = dir.join("pp/local_reinclude.h");
+    let original = include_str!("run/pp/local_reinclude.h");
+    fs::write(&header, original).unwrap();
+    for args in [&["--stats", "-E", "main.c"][..], &["--stats", "main.c"]] {
+        let result = driver(&dir, args);
+        let stats = text(&result.stderr);
+        assert!(result.status.success(), "{stats}");
+        assert!(stats.contains("headers read: 1\n"), "{stats}");
+        assert!(stats.contains("header cache hits: 1\n"), "{stats}");
+    }
+    assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(42));
+    fs::write(&header, original.replace("#line 22", "#line 23")).unwrap();
+    let result = driver(&dir, &["main.c"]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(43));
+}
+
+#[test]
 fn shared_headers_expand_macros_per_translation_unit() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("header-tape");
     fs::create_dir_all(dir.join("pp")).unwrap();

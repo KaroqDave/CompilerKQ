@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Reuse header text on repeated includes within one translation unit.
+  Skip macro table searches for identifiers whose initial and length
+  rule out a match.
+
 - Report directive handling separately in `--stats`. Add
   `tools/profile_stdio.py` to compare stdio builds, rank experimental
   compilers by time saved and profile the same stages on Lua and SQLite.
