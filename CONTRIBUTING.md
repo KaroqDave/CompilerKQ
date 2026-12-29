@@ -2034,6 +2034,47 @@ case. kqcc beat gcc and clang at `-O0` on all five inputs twice.
 These are compile times on a shared VM. They say nothing about the
 execution speed of the resulting binaries.
 
+#### Step 72 Makefile compatibility
+
+Use `CC=kqcc` with the upstream Lua 5.4.8 Makefile in a fresh source
+tree. Its default Linux recipe requests unsupported optimisation, gcc
+warning groups and dynamic symbol export. Build the ordinary targets
+with explicit flags instead.
+
+```sh
+make -C lua-5.4.8/src -j2 CC=kqcc \
+  CFLAGS='-std=c11 -O0 -MMD -MP -DLUA_COMPAT_5_3 -DLUA_USE_LINUX' \
+  SYSLIBS=-ldl all
+cd lua-5.4.8/src
+echo 'print(42)' >check.lua
+./luac -o check.luac check.lua
+./lua check.luac
+```
+
+All 34 objects and dependency files were produced. The interpreter
+reported Lua 5.4 and the compiled script printed 42. Lua's Makefile
+already lists prerequisites. Exporting symbols for external Lua modules
+with `-Wl,-E` remains unsupported.
+
+Two more object rules were tested in copies of the configured step 62
+trees, keeping their generated configuration and include flags.
+
+- Git 2.49.0 built `abspath.o` with `COMPUTE_HEADER_DEPENDENCIES=yes`,
+  `-MF ./.depend/abspath.o.d -MQ abspath.o -MMD -MP` and the harness
+  definitions in `ALL_CFLAGS` with `-std=c11 -O0`. Keep `GIT-CFLAGS`
+  fixed with `make -o GIT-CFLAGS`. A second make left the object alone.
+  Touching `git-compat-util.h` triggered a rebuild.
+- Redis 7.2.7 built `adlist.o` with `-MMD` and produced `adlist.d`
+  listing the source, `adlist.h` and `zmalloc.h`. Keep the configured
+  prerequisites with `-o .make-prerequisites -o persist-settings`.
+  Override `FINAL_CFLAGS` with `-O0 -std=c11` and the harness's
+  definitions and include directories.
+
+These two checks cover object rules only. The full builds still use
+the [large-program harness](tools/large_programs.py). Run
+`cargo test make_dependencies` to compare against gcc, including
+spaces, dollar signs, phony rules and mixed raw and quoted targets.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

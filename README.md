@@ -272,6 +272,9 @@ syscall
   stage timings, token and macro counts, allocations and peak resident memory.
   The [stdio profile](CONTRIBUTING.md#step-51-profiles) separates directive
   handling from header lookup, reads and macro expansion.
+- **[Makefile support](CONTRIBUTING.md#step-72-makefile-compatibility)**
+  for compiling single sources with `-MMD` and user-header dependencies.
+  The Lua Makefile builds with adjusted compiler and linker flags.
 - **Parallel compilation** of independent source files with a shared job
   limit. Each file has its own preprocessor, parser and code generator.
   A [single input](CONTRIBUTING.md#step-68-startup-and-output-replacement)
@@ -307,7 +310,7 @@ syscall
   Only Redis met the shared-header limit twice.
 - **Built-in linker** for x86-64 ELF objects and static archives. Combine
   C sources, object files and `.a` archives into a static executable or
-  import functions and data from glibc, libm (`-lm`), libresolv (`-lresolv`)
+  import functions and data from glibc, libdl (`-ldl`), libm (`-lm`), libresolv (`-lresolv`)
   and zlib (`-lz`). Use `-c` to keep the relocatable objects.
 
 Other differences from C11:
@@ -359,6 +362,13 @@ options:
   -o <output>    write to <output> (default: a.out, <file>.o or stdout)
   -E             preprocess only
   -c             write a relocatable ELF object without linking
+  -O0 -std=c11   select the default unoptimised C11 subset
+  -pthread       define _REENTRANT for glibc thread support
+  -MMD           write Make dependencies for one -c input (omit system headers)
+  -MF <path>     choose the dependency file (default: object path with .d)
+  -MT <target>   set a Make target (-MQ quotes special characters)
+  -MP            add empty rules for header dependencies
+  -ldl           link the system dynamic loading library
   -j <jobs>      maximum concurrent compilations (default: available CPUs)
   -lm            link the system math library
   -lz            link the system zlib compression library
@@ -374,6 +384,20 @@ options:
   -h, --help     show this help
   -V, --version  show the version
 ```
+
+Use `kqcc -std=c11 -O0 -MMD -MP -c src/app.c -o app.o` and put
+`-include app.d` in a GNU Makefile. Dependency output requires one
+source and `-c`. It includes user headers in first-seen order and
+omits installed system headers. `-MQ` escapes spaces, tabs, dollars and
+hash signs. `-MT` takes literal Make syntax. Unsupported filename
+characters, including newlines, colons and pattern wildcards, cause
+an error. Dependency builds preprocess again even with `--incremental`
+so the rule reflects the current includes.
+
+`-O0` and `-std=c11` select kqcc's usual C11 subset. Other optimisation
+levels, warning groups like `-Wall`, debugging flags like `-g` and
+`-Wl,-E` are unsupported. `-pthread` defines `_REENTRANT` and uses the
+thread functions in glibc 2.34 or newer. `-ldl` selects `libdl.so.2`.
 
 Quoted includes search the including file's directory first. Both forms then
 search `-I` directories in order, followed by the installed headers. `-E`
@@ -604,7 +628,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–71 are complete. [Step 72](#first-public-release) is next.
+Steps 1–72 are complete. [Step 73](#first-public-release) is next.
 See the [performance goals](TODO.md#open-performance-goals) and
 [build results](CONTRIBUTING.md#git-redis-and-busybox).
 
@@ -982,10 +1006,11 @@ peak memory and cache size, including the cost on a clean build.
 
 ### First public release
 
-- [ ] **72. Improve GCC command-line and Makefile compatibility.**
+- [x] **72. Improve GCC command-line and Makefile compatibility.**
       Try `CC=kqcc` with existing Makefiles. Prioritise options that
       block real builds, test their behaviour against gcc and document
       unsupported flags and any remaining build adjustments.
+      [Results](CONTRIBUTING.md#step-72-makefile-compatibility).
 - [ ] **73. Improve diagnostics and compatibility coverage.** Test
       additional real-world C projects. Reduce failures to regression
       tests and check the messages and source locations for unsupported

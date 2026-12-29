@@ -3169,3 +3169,107 @@ fn repeated_angle_search_keeps_quoted_paths_and_prefix_locations() {
         text(&result.stderr)
     );
 }
+
+#[test]
+fn make_dependencies_match_gcc_and_track_header_edits() {
+    let dir = incremental_dir("make-deps");
+    fs::write(dir.join("input.c"), include_str!("run/make_flags.c")).unwrap();
+    fs::write(dir.join("my header.h"), "#include \"cost$1.h\"\n").unwrap();
+    fs::write(dir.join("cost$1.h"), "#define ANSWER 42\n").unwrap();
+    let args = [
+        "-c",
+        "-std=c11",
+        "-O0",
+        "-pthread",
+        "-DCHECK_MAKE_FLAGS",
+        "-MMD",
+        "-MP",
+        "-MF",
+        "rules.d",
+        "-MQobj name.o",
+        "-MT",
+        "alias",
+        "input.c",
+        "-oout.o",
+    ];
+    let result = run(Command::new("gcc").current_dir(&dir).args(args));
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let expected = fs::read_to_string(dir.join("rules.d")).unwrap();
+    let normal = |s: &str| s.replace("\\\n ", " ").replace("\n\n", "\n");
+    for _ in 0..2 {
+        fs::remove_file(dir.join("rules.d")).unwrap();
+        let result = run(Command::new(KQCC)
+            .current_dir(&dir)
+            .args(args)
+            .args(["--incremental", "cache"]));
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        assert_eq!(
+            normal(&fs::read_to_string(dir.join("rules.d")).unwrap()),
+            normal(&expected)
+        );
+    }
+    let built = driver(
+        &dir,
+        &[
+            "-pthread",
+            "-DCHECK_MAKE_FLAGS",
+            "-MMD",
+            "-c",
+            "input.c",
+            "-oout.o",
+        ],
+    );
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    assert_eq!(
+        fs::read_to_string(dir.join("out.d")).unwrap(),
+        "out.o: input.c my\\ header.h cost$$1.h\n"
+    );
+    assert!(
+        driver(&dir, &["out.o", "-ldl", "-pthread"])
+            .status
+            .success()
+    );
+    assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(42));
+    fs::write(dir.join("my header.h"), "#define ANSWER 21\n").unwrap();
+    let result = run(Command::new(KQCC)
+        .current_dir(&dir)
+        .args(args)
+        .args(["--incremental", "cache"]));
+    assert!(result.status.success());
+    assert!(
+        !fs::read_to_string(dir.join("rules.d"))
+            .unwrap()
+            .contains("cost")
+    );
+    assert!(driver(&dir, &["out.o"]).status.success());
+    assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(21));
+}
+
+#[test]
+fn dependency_options_protect_inputs_and_reject_unsupported_modes() {
+    let dir = incremental_dir("make-errors");
+    let source = include_str!("run/make_flags.c");
+    fs::write(dir.join("input.c"), source).unwrap();
+    for flags in [
+        &["-MMD"][..],
+        &["-MFx.d", "-c"],
+        &["-MQobj", "-c"],
+        &["-MMD", "-c", "-MT"],
+        &["-std=c17"],
+        &["-O2"],
+        &["-Wall"],
+    ] {
+        let result = run(Command::new(KQCC)
+            .current_dir(&dir)
+            .arg("input.c")
+            .args(flags));
+        assert_eq!(result.status.code(), Some(2), "{flags:?}");
+    }
+    for path in ["input.c", "./input.o"] {
+        fs::write(dir.join("input.o"), b"before").unwrap();
+        let result = driver(&dir, &["-MMD", "-MF", path, "-c", "input.c"]);
+        assert_eq!(result.status.code(), Some(1), "{}", text(&result.stderr));
+        assert_eq!(fs::read(dir.join("input.o")).unwrap(), b"before");
+        assert_eq!(fs::read_to_string(dir.join("input.c")).unwrap(), source);
+    }
+}

@@ -3,6 +3,7 @@
 mod ast;
 mod cache;
 mod codegen;
+mod dependencies;
 mod diag;
 mod elf;
 mod extended;
@@ -39,6 +40,13 @@ options:
   -o <output>    write to <output> (default: a.out, <file>.o or stdout)
   -E             preprocess only
   -c             write a relocatable ELF object without linking
+  -O0 -std=c11   select the default unoptimised C11 subset
+  -pthread       define _REENTRANT for glibc thread support
+  -MMD           write Make dependencies for one -c input (omit system headers)
+  -MF <path>     choose the dependency file (default: object path with .d)
+  -MT <target>   set a Make target (-MQ quotes special characters)
+  -MP            add empty rules for header dependencies
+  -ldl           link the system dynamic loading library
   -j <jobs>      maximum concurrent compilations (default: available CPUs)
   -lm            link the system math library
   -lz            link the system zlib compression library
@@ -79,6 +87,7 @@ struct Options {
     output: Option<PathBuf>,
     mode: Mode,
     pp: preprocess::Options,
+    deps: dependencies::Dependencies,
 }
 
 enum Product {
@@ -156,6 +165,20 @@ fn build(opts: &Options) -> Result<(), String> {
             .time(|| write_output(&inputs, path, bytes, opts.mode))
             .map_err(|e| format!("kqcc: error: cannot write '{}': {e}", path.display()))
     };
+    if let Some(headers) = &opts.pp.dependencies {
+        let source = &opts.inputs[0];
+        let object = opts.output.clone().unwrap_or(object_path(source)?);
+        let path = opts.deps.output(&object);
+        let parent = |p: &Path| p.parent().and_then(|dir| dir.join(".").canonicalize().ok());
+        if path.file_name() == object.file_name() && parent(&path) == parent(&object) {
+            return Err("kqcc: error: dependency and object output are the same file".into());
+        }
+        let contents = opts
+            .deps
+            .render(&object, source, &headers.lock().unwrap())
+            .map_err(|e| format!("kqcc: error: {e}"))?;
+        write(&path, &contents)?;
+    }
     if opts.mode == Mode::Executable {
         let path = opts.output.as_deref().unwrap_or(Path::new("a.out"));
         if let [Product::Output(bytes)] = products.as_slice() {
@@ -303,7 +326,10 @@ fn process(
     } else {
         None
     };
-    if let Some(record) = check.as_mut().filter(|_| !opts.verify_objects) {
+    if let Some(record) = check
+        .as_mut()
+        .filter(|_| !opts.verify_objects && !opts.deps.enabled)
+    {
         if let Some(object) = record.restore(&opts.pp, warnings) {
             let mut compiled = Compiled::plain(Product::Object(object));
             if opts.ripple {
@@ -432,6 +458,8 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
     let mut output = None;
     let mut mode = Mode::Executable;
     let mut pp = preprocess::Options::default();
+    let mut deps = dependencies::Dependencies::default();
+    let mut pthread = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         if matches!(arg.as_str(), "-h" | "--help") {
@@ -442,7 +470,32 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
             println!("kqcc {}", env!("CARGO_PKG_VERSION"));
             return Ok(None);
         }
-        if matches!(arg.as_str(), "-E" | "-c") {
+        if matches!(arg.as_str(), "-O0" | "-std=c11") {
+            continue;
+        } else if arg == "-pthread" {
+            pthread = true;
+        } else if arg == "-MMD" {
+            deps.enabled = true;
+        } else if arg == "-MP" {
+            deps.phony = true;
+        } else if matches!(arg.get(..3), Some("-MF" | "-MT" | "-MQ")) {
+            let flag = &arg[..3];
+            let value = if arg.len() > 3 {
+                arg[3..].to_owned()
+            } else {
+                args.next()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| format!("missing argument after '{flag}'"))?
+            };
+            if flag == "-MF" {
+                if value == "-" {
+                    return Err("writing dependencies to stdout is unsupported".into());
+                }
+                deps.file = Some(PathBuf::from(value));
+            } else {
+                deps.target(&value, flag == "-MQ")?;
+            }
+        } else if matches!(arg.as_str(), "-E" | "-c") {
             let next = if arg == "-E" {
                 Mode::Preprocess
             } else {
@@ -464,6 +517,7 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
         } else if arg.starts_with("-l") {
             let library = match arg.as_str() {
                 "-lm" => "libm.so.6",
+                "-ldl" => "libdl.so.2",
                 "-lz" => "libz.so.1",
                 "-lresolv" => "libresolv.so.2",
                 _ => return Err(format!("unknown option '{arg}'")),
@@ -542,6 +596,17 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
     if ripple && (incremental.is_none() || mode == Mode::Preprocess) {
         return Err("--ripple requires --incremental and compilation".into());
     }
+    if pthread {
+        pp.definitions.insert(0, (true, "_REENTRANT=1".into()));
+    }
+    if deps.enabled {
+        if mode != Mode::Object || inputs.len() != 1 {
+            return Err("'-MMD' requires '-c' with one source file".into());
+        }
+        pp.dependencies = Some(Default::default());
+    } else if deps.has_options() {
+        return Err("dependency options require '-MMD'".into());
+    }
     let shared = inputs.iter().filter(|s| !link_input(s)).count() > 1;
     let dir = incremental.as_deref().filter(|_| mode != Mode::Preprocess);
     if shared || dir.is_some() {
@@ -566,6 +631,7 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
         output,
         mode,
         pp,
+        deps,
     }))
 }
 

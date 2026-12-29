@@ -32,6 +32,7 @@ pub struct Options {
     pub cache: Option<Cache>,
     blobs: validation::Blobs,
     pub inputs: std::sync::Mutex<crate::InputFiles>,
+    pub dependencies: Option<std::sync::Mutex<Vec<PathBuf>>>,
 }
 
 impl Options {
@@ -553,6 +554,11 @@ impl<'a> Preprocessor<'a> {
     fn open(&mut self, path: PathBuf, contents: Contents, system: bool) -> Frame {
         let filename = path.to_string_lossy().into_owned();
         let file = self.files.len() as u32;
+        if file != 0 && !system {
+            if let Some(headers) = &self.options.dependencies {
+                headers.lock().unwrap().push(path.clone());
+            }
+        }
         let lines = Reader::new(file);
         self.files.push(Source {
             name: filename.clone(),

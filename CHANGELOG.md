@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Support [GNU Make dependency files](CONTRIBUTING.md#step-72-makefile-compatibility)
+  with `-MMD`, `-MF`, `-MP`, `-MT` and `-MQ`. Accept `-O0`, `-std=c11`,
+  `-pthread` and `-ldl` for compatible builds.
+
 - Publish [two serial runs](CONTRIBUTING.md#step-71-serial-verification).
   kqcc beat gcc and clang at `-O0` on all five workloads twice and
   beat tcc twice on Return 42.
