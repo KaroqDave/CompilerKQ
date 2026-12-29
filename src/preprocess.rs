@@ -313,6 +313,7 @@ pub struct Preprocessor<'a> {
     once: HashSet<PathBuf>,
     guards: HashMap<PathBuf, String>,
     local_headers: HashMap<PathBuf, Rc<String>>,
+    angle_headers: std::cell::RefCell<HashMap<String, (PathBuf, bool)>>,
     headers: headers::Declarations,
     date: String,
     time: String,
@@ -402,6 +403,7 @@ impl<'a> Preprocessor<'a> {
             once: HashSet::new(),
             guards: HashMap::new(),
             local_headers: HashMap::new(),
+            angle_headers: Default::default(),
             headers: headers::Declarations::default(),
             date,
             time,
@@ -955,7 +957,21 @@ impl<'a> Preprocessor<'a> {
             system,
             next,
         };
-        let found = Metric::Lookup.time(|| search.resolve(self.options));
+        let found = Metric::Lookup.time(|| {
+            // Only ordinary angle includes are independent of the
+            // including directory. Keep the search history per source.
+            if quoted || next {
+                return search.resolve(self.options);
+            }
+            if let Some(hit) = self.angle_headers.borrow().get(name) {
+                return Some(hit.clone());
+            }
+            let hit = search.resolve(self.options)?;
+            self.angle_headers
+                .borrow_mut()
+                .insert(name.to_owned(), hit.clone());
+            Some(hit)
+        });
         // Record even negative __has_include probes and guard-skipped headers.
         if let Some(check) = self.validation {
             check.lookup(&search, found.as_ref());

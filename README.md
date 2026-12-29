@@ -222,7 +222,9 @@ syscall
   known hints such as `unused` and `format`. It preserves layout attributes
   in `-E` output and checks array alignment and record packing. kqcc rejects
   unsupported attributes in user code and skips affected system declarations.
-  Within one translation unit, kqcc [reuses header text](CONTRIBUTING.md#step-52-header-processing)
+  Within one translation unit, kqcc [reuses successful angle-bracket
+  searches](CONTRIBUTING.md#step-69-system-header-processing) and
+  [reuses header text](CONTRIBUTING.md#step-52-header-processing)
   by resolved path. Each inclusion applies the current macros. A matching
   `#ifndef`, `#define` and `#endif` lets kqcc skip the header entirely
   while the guard macro remains defined. The
@@ -597,7 +599,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–68 are complete. [Step 69](#competing-with-tcc) is next.
+Steps 1–69 are complete. [Step 70](#competing-with-tcc) is next.
 See the [performance goals](TODO.md#open-performance-goals) and
 [build results](CONTRIBUTING.md#git-redis-and-busybox).
 
@@ -956,10 +958,11 @@ peak memory and cache size, including the cost on a clean build.
       startup, file access and output replacement. Preserve input
       protection and existing outputs on failed writes.
       [Results](CONTRIBUTING.md#step-68-startup-and-output-replacement).
-- [ ] **69. Speed up system headers.** Use the
+- [x] **69. Speed up system headers.** Use the
       [stdio profiler](tools/profile_stdio.py) to locate repeated work
       in header lookup, scanning, macro expansion and declaration
       filtering. Check the effect on stdio, Lua and SQLite.
+      [Results](CONTRIBUTING.md#step-69-system-header-processing).
 - [ ] **70. Speed up parsing and machine-code generation.** Profile
       the generated 3,000-function program and real sources separately.
       Reduce the largest measured costs and check generated programs

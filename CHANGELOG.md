@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Reuse [system header searches and scanning work](CONTRIBUTING.md#step-69-system-header-processing)
+  while retaining include order, source positions and macro expansion.
+
 - Reduce [single-input startup and file operations](CONTRIBUTING.md#step-68-startup-and-output-replacement).
   Track opened input identities and atomically replace outputs using
   unnamed temporary files where available.

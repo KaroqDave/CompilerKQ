@@ -9,6 +9,7 @@ use super::{Failure, Group, Loc, Token};
 use crate::stats::Metric;
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -65,7 +66,12 @@ fn read(path: &Path, options: &super::Options) -> Result<String, String> {
         .lock()
         .unwrap()
         .insert((info.dev(), info.ino()));
-    let text = std::io::read_to_string(file).map_err(|e| e.to_string())?;
+    // Use the size already read for input protection. The extra byte
+    // permits the EOF probe without another allocation or metadata call.
+    let mut text = String::with_capacity(info.len().min(16 << 20) as usize + 1);
+    file.take(u64::MAX)
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
     Metric::Headers.add(1);
     Metric::HeaderBytes.add(text.len());
     Ok(text)

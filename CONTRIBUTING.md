@@ -1935,6 +1935,40 @@ time fell from 0.314 to 0.308 ms and 0.285 to 0.257 ms respectively.
 and no directory creation or removal on the fast path. Small timing
 differences can be obscured by process scheduling.
 
+#### Step 69 system header processing
+
+Use [the stdio profiler](tools/profile_stdio.py) with the step 62 Lua
+and SQLite paths. The initial eight-round profiles on `4314226`
+showed scanning as the largest measured preprocessing substage on all
+three workloads. Reuse directive offsets from line classification,
+the size from the open header's metadata and positive angle-include
+searches within the current translation unit. Quoted and `include_next`
+searches depend on the including directory and still run separately.
+Retain all incremental search checks. Common system declaration prefixes
+go straight to the type probe. Macro expansion still runs in context.
+
+Compare the same commands in alternating order on CPU 4. After a warm-up,
+use 100 pairs for stdio and eight for each real program, one fresh object
+per process. Run again with `--stats` and sum the profiler's stages per
+build. Each cell gives before / after medians in milliseconds.
+
+| Stage | stdio | Lua | SQLite |
+|---|---:|---:|---:|
+| Wall, stats off | 5.718 / 5.752 | 764.097 / 625.139 | 354.238 / 395.983 |
+| Preprocessing | 2.974 / 2.438 | 489.467 / 481.254 | 182.876 / 180.941 |
+| Header lookup | 0.212 / 0.166 | 33.709 / 30.619 | 4.005 / 2.789 |
+| Header read | 0.227 / 0.221 | 37.663 / 35.718 | 4.048 / 3.405 |
+| Scanning | 0.597 / 0.551 | 112.673 / 111.161 | 65.081 / 58.786 |
+| Directives | 0.371 / 0.362 | 74.506 / 77.648 | 11.845 / 10.897 |
+| Macro expansion | 0.100 / 0.099 | 75.833 / 82.244 | 19.562 / 18.744 |
+| System declarations | 0.213 / 0.208 | 30.770 / 30.997 | 5.127 / 6.387 |
+
+Lookup and scanning medians fell on every workload. Wall results were
+mixed, particularly on SQLite. The profiler's separate 120-round stdio
+trial also favoured the previous build in 66 pairs. All 37 sources
+matched for `-E`, diagnostics and object bytes with and without stats.
+[Runtime checks](tools/real_programs.py) passed for Lua and SQLite.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

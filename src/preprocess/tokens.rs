@@ -393,6 +393,7 @@ impl Lines {
                 lines: self,
                 text,
                 kind: LineKind::Other,
+                prefix: None,
                 end: 0,
             };
         };
@@ -405,7 +406,18 @@ impl Lines {
             "error" | "warning" | "pragma" => LineKind::Raw,
             _ => LineKind::Other,
         };
+        // Classification already located both prefix tokens. Preserve
+        // their offsets for the scanner. Unusual spelling and whitespace
+        // still go through the general tokeniser.
+        let mark = text.len() - trimmed.len();
+        let word = text.len() - rest.len();
+        let prefix = (trimmed.starts_with('#')
+            && name.len() > 2
+            && name.as_bytes()[0].is_ascii_alphabetic()
+            && text[..word].is_ascii())
+        .then_some((mark, word));
         LogicalLine {
+            prefix,
             lines: self,
             text,
             kind,
@@ -448,6 +460,7 @@ pub(super) struct LogicalLine<'a> {
     lines: &'a Lines,
     text: &'a str,
     pub kind: LineKind,
+    prefix: Option<(usize, usize)>,
     end: usize,
 }
 
@@ -480,7 +493,22 @@ impl LogicalLine<'_> {
         let start = tokens.len();
         // A skipped conditional may still need the directive prefix even
         // when tokenising the rest of the line failed.
-        let result = tokenize_into(input, base, tokens);
+        let result = if let Some((mark, word)) = self.prefix {
+            let at = |offset| Loc {
+                column: 1 + offset as u32,
+                ..base
+            };
+            tokens.push(Token::new(TokenKind::Invalid, "#", mark != 0, at(mark)));
+            tokens.push(Token::new(
+                TokenKind::Ident,
+                &input[word..self.end],
+                word != mark + 1,
+                at(word),
+            ));
+            tokenize_into(&input[self.end..], at(self.end), tokens)
+        } else {
+            tokenize_into(input, base, tokens)
+        };
         if self.lines.runs.len() > 1 {
             for token in &mut tokens[start..] {
                 token.loc = self.lines.location((token.loc.column - 1) as usize);

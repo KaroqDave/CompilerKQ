@@ -3148,3 +3148,24 @@ fn single_file_stack_fallback_and_atomic_output_modes() {
     assert_eq!(fs::read(&path).unwrap(), b"keep\n");
     fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn repeated_angle_search_keeps_quoted_paths_and_prefix_locations() {
+    let dir = incremental_dir("angle-search");
+    fs::create_dir_all(dir.join("inc")).unwrap();
+    fs::write(dir.join("inc/which.h"), "#define NUMBER 40\n").unwrap();
+    fs::write(dir.join("which.h"), "#define OTHER 2\n").unwrap();
+    let source = "  # include <which.h>\n# include \"which.h\"\n#include <which.h>\nint main(void) { return NUMBER + OTHER; }";
+    fs::write(dir.join("input.c"), source).unwrap();
+    let result = driver(&dir, &["-Iinc", "input.c"]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(42));
+    fs::write(dir.join("input.c"), "  #  def\\\nine 3\n").unwrap();
+    let result = driver(&dir, &["-E", "input.c"]);
+    assert!(!result.status.success());
+    assert!(
+        text(&result.stderr).contains("input.c:2:5:"),
+        "{}",
+        text(&result.stderr)
+    );
+}
