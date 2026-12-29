@@ -2,9 +2,11 @@
 
 ## Roadmap
 
-The [README roadmap](README.md#roadmap) tracks all 61 completed steps.
-Keep the numbered checklist there. This page tracks goals that remain
-open and preserves the earlier code review.
+Steps 1–61 are complete. Start with [step 62](README.md#faster-incremental-compilation)
+to establish fresh baselines before changing the compiler. The
+[README roadmap](README.md#roadmap) tracks steps 62–75 through the
+first public release. This page tracks open goals and preserves the
+earlier code review.
 
 ## Open performance goals
 

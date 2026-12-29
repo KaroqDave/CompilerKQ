@@ -586,9 +586,12 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–61 are complete. See the [open performance goals](TODO.md#open-performance-goals),
-[build results](CONTRIBUTING.md#git-redis-and-busybox) and
-[rebuild measurements](CONTRIBUTING.md#step-58-speed-goals).
+Steps 1–61 are complete. **Next up is step 62**, a fresh baseline for
+[incremental builds](#faster-incremental-compilation) and the
+[comparison with tcc](#competing-with-tcc). Steps 72–75 prepare the
+[first public release](#first-public-release). See the
+[open performance goals](TODO.md#open-performance-goals) and
+[build results](CONTRIBUTING.md#git-redis-and-busybox).
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
 - [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,
@@ -901,9 +904,78 @@ peak memory and cache size, including the cost on a clean build.
       and warnings. Compare the time saved with the cost of validation.
       [Results](CONTRIBUTING.md#step-61-kq-replay).
 
+### Faster incremental compilation
+
+- [ ] **62. Establish reproducible baselines.** Repeat the
+      [step 50 protocol](CONTRIBUTING.md#step-50-measurements) twice
+      on the same machine. Run the five serial benchmarks and the Git,
+      Redis and BusyBox rebuilds separately to limit interference.
+      Record the commit, toolchains, CPU, commands, medians and ranges.
+      Collect peak memory, cache size and reuse counts in separate
+      profiling runs. Compare with [step 58](CONTRIBUTING.md#step-58-speed-goals).
+- [ ] **63. Reduce cache size.** Measure how much space duplicate header
+      contents take in whole-object records. Share identical contents
+      while preserving exact input checks. Test missing and damaged
+      entries and compare disk use, population time and rebuild time.
+- [ ] **64. Extend KQ Capsule.** Handle multiple independent declaration
+      changes before a function. Rebind references to current symbols
+      and fall back to parsing when a dependency cannot be validated.
+      Test insertions, removals, shadowing and changes to record layouts.
+- [ ] **65. Extend KQ Replay.** Support guarded and nested headers.
+      Check include resolution, macro state and scope before replay.
+      Compare warnings and source locations with normal processing
+      across different include orders and worker counts.
+- [ ] **66. Skip unnecessary parsing after header edits.** Use
+      [KQ Ripple](CONTRIBUTING.md#step-59-kq-ripple) to identify
+      functions reparsed after shared-header edits. Reduce that work
+      and measure the cost of checking dependencies on each project.
+- [ ] **67. Verify incremental performance.** Repeat the step 62 rebuilds.
+      On each project, aim for at least 25% less time unchanged and 20%
+      less after a single-source edit. Keep a shared-header rebuild
+      within 5% of clean build time. Report each target in both runs
+      and compare object bytes and diagnostics with clean builds.
+
+### Competing with tcc
+
+- [ ] **68. Reduce startup and filesystem overhead.** Profile Return 42
+      and stdio with caching off. Measure the effect of changes to
+      startup, file access and output replacement. Preserve input
+      protection and existing outputs on failed writes.
+- [ ] **69. Speed up system headers.** Use the
+      [stdio profiler](tools/profile_stdio.py) to locate repeated work
+      in header lookup, scanning, macro expansion and declaration
+      filtering. Check the effect on stdio, Lua and SQLite.
+- [ ] **70. Speed up parsing and machine-code generation.** Profile
+      the generated 3,000-function program and real sources separately.
+      Reduce the largest measured costs and check generated programs
+      against gcc, including mixed-object calling conventions.
+- [ ] **71. Repeat the five serial benchmarks.** Use one process per
+      source with caching off. Count a win only when kqcc beats tcc
+      in both runs. Aim for three wins including Return 42 and the
+      generated program, and stay ahead of gcc and clang at `-O0`
+      on all five inputs. Verify the programs and publish the results.
+
+### First public release
+
+- [ ] **72. Improve GCC command-line and Makefile compatibility.**
+      Try `CC=kqcc` with existing Makefiles. Prioritise options that
+      block real builds, test their behaviour against gcc and document
+      unsupported flags and any remaining build adjustments.
+- [ ] **73. Improve diagnostics and compatibility coverage.** Test
+      additional real-world C projects. Reduce failures to regression
+      tests and check the messages and source locations for unsupported
+      input. Update the compatibility notes with verified build results.
+- [ ] **74. Automate release builds.** Build downloadable x86-64 Linux
+      binaries from a tagged revision. Package the licence and checksums,
+      then test the packaged compiler on a clean system.
+- [ ] **75. Publish v0.1.0.** Run the release checks, publish the
+      binaries and document installation, supported C features, known
+      limitations and measured performance, including any missed goals.
+
 ### Not planned
 
-- Optimisation. kqcc competes with `gcc -O0` on how long compiling takes.
+- Optimising the generated program. kqcc competes with `gcc -O0` on how
+  long compiling takes.
 - Other operating systems or processors.
 - C++.
 

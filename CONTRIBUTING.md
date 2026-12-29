@@ -43,8 +43,8 @@ thing kqcc accepts, and one to `tests/errors` for each new error it reports.
 must produce an error. Accepting it and generating wrong code is the worst
 thing a compiler can do.
 
-**Follow the roadmap.** The [roadmap](README.md#roadmap) records the
-completed steps. See [open performance goals](TODO.md#open-performance-goals)
+**Follow the roadmap.** The [roadmap](README.md#roadmap) tracks completed
+and planned steps. See [open performance goals](TODO.md#open-performance-goals)
 for outstanding work. Discuss new roadmap proposals in an issue first.
 
 ## Adding a test
