@@ -61,7 +61,7 @@ fn read(path: &Path, options: &super::Options) -> Result<String, String> {
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
     let info = file.metadata().map_err(|e| e.to_string())?;
     options
-        .headers
+        .inputs
         .lock()
         .unwrap()
         .insert((info.dev(), info.ino()));
@@ -343,7 +343,7 @@ fn persisted_lines_track_edits_and_deferred_errors() {
             assert_eq!(matches!(header.tape, Tape::Saved(_)), hit);
         }
         if result.is_ok() {
-            cache.save(&options.headers.into_inner().unwrap()).unwrap();
+            cache.save(&options.inputs.into_inner().unwrap()).unwrap();
         }
         result
     };

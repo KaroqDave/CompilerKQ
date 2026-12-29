@@ -1902,6 +1902,39 @@ Compared with step 62, Git's header rebuild improved from 32.784 and
 [reduction in parsing](#step-66-parsing-after-header-edits) left the
 cost of preprocessing affected files and validating and updating caches.
 
+#### Step 68 startup and output replacement
+
+A single input can use the main thread if its Linux stack soft limit
+already permits 256 MiB or can be raised to that value within the hard
+limit. Otherwise use a worker with its own stack. Multi-input builds
+keep their job limit. Record the device and inode of each opened file.
+For output, write an unnamed sibling file, link the finished file to a
+spare name, close it and rename it over the destination. Fall back to
+the private directory on systems without unnamed-file support. Both
+paths honour the umask and check input identities before writing.
+
+Compare `f9b634f` and this step with caching off on CPU 4. Use one
+warm-up and 150 alternating pairs of fresh processes. Time `--version`
+or `kqcc tests/run/NAME.c -o OUTPUT` with and without a previous
+output. Check executable bytes and exit status outside the timer.
+These are wall medians in milliseconds on a shared VM.
+
+| Operation | Before | After |
+|---|---:|---:|
+| Version query | 1.909 | 1.994 |
+| Return 42, fresh | 2.973 | 2.392 |
+| Return 42, replacement | 2.870 | 2.671 |
+| stdio, fresh | 8.724 | 8.506 |
+| stdio, replacement | 8.711 | 8.201 |
+
+In 75 separate replacement pairs with `--stats`, median input read
+time rose from 0.009 to 0.017 ms on Return 42 and 0.010 to 0.019 ms
+on stdio. This now includes identity tracking. Median output write
+time fell from 0.314 to 0.308 ms and 0.285 to 0.257 ms respectively.
+`strace -f` confirmed one source metadata query, no worker creation
+and no directory creation or removal on the fast path. Small timing
+differences can be obscured by process scheduling.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

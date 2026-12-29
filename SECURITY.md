@@ -2,8 +2,10 @@
 
 kqcc reads C sources, included files, object files and archives. It may
 run gcc to locate installed headers. Its built-in linker writes ELF
-executables directly. kqcc stages each output in a private temporary
-directory next to its destination.
+executables directly. kqcc stages each output in an unnamed file or
+a private temporary directory next to its destination. Use a trusted
+output directory. A single-input compiler process can raise its own
+soft stack limit to 256 MiB within the existing hard limit.
 
 Compile untrusted inputs in isolation, without access to sensitive files.
 An include can name an absolute path, and `-E` can print its contents.

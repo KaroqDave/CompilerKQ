@@ -268,6 +268,8 @@ syscall
   handling from header lookup, reads and macro expansion.
 - **Parallel compilation** of independent source files with a shared job
   limit. Each file has its own preprocessor, parser and code generator.
+  A [single input](CONTRIBUTING.md#step-68-startup-and-output-replacement)
+  can use the main thread when the stack limit permits it.
   [KQ Replay](CONTRIBUTING.md#step-61-kq-replay) reuses simple typedefs
   and numeric macro definitions from small shared user headers when
   their inputs match. It also recognises [guarded headers](CONTRIBUTING.md#step-65-guarded-and-nested-headers)
@@ -480,6 +482,9 @@ replaced only after the new one has been written successfully.
 
 ## How it works
 
+The [driver](src/main.rs) uses [Linux stack and file operations](src/linux.rs)
+to start compilation and stage atomic output replacements.
+
 | Stage | File | What it does |
 |-------|------|--------------|
 | Preprocessor | [`src/preprocess.rs`](src/preprocess.rs), [`src/preprocess/`](src/preprocess/) | Expands macros and includes on demand, retaining original source locations. Writes text for `-E`. |
@@ -592,7 +597,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–67 are complete. [Step 68](#competing-with-tcc) is next.
+Steps 1–68 are complete. [Step 69](#competing-with-tcc) is next.
 See the [performance goals](TODO.md#open-performance-goals) and
 [build results](CONTRIBUTING.md#git-redis-and-busybox).
 
@@ -946,10 +951,11 @@ peak memory and cache size, including the cost on a clean build.
 
 ### Competing with tcc
 
-- [ ] **68. Reduce startup and filesystem overhead.** Profile Return 42
+- [x] **68. Reduce startup and filesystem overhead.** Profile Return 42
       and stdio with caching off. Measure the effect of changes to
       startup, file access and output replacement. Preserve input
       protection and existing outputs on failed writes.
+      [Results](CONTRIBUTING.md#step-68-startup-and-output-replacement).
 - [ ] **69. Speed up system headers.** Use the
       [stdio profiler](tools/profile_stdio.py) to locate repeated work
       in header lookup, scanning, macro expansion and declaration

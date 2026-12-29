@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Reduce [single-input startup and file operations](CONTRIBUTING.md#step-68-startup-and-output-replacement).
+  Track opened input identities and atomically replace outputs using
+  unnamed temporary files where available.
+
 - Check diagnostics on every measured rebuild. Record [two isolated
   runs](CONTRIBUTING.md#step-67-incremental-verification) with object
   equality on all projects and outstanding header costs on Git and BusyBox.

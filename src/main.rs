@@ -8,6 +8,7 @@ mod elf;
 mod extended;
 mod lexer;
 mod linker;
+mod linux;
 mod object;
 mod parser;
 mod preprocess;
@@ -18,7 +19,7 @@ mod types;
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -118,22 +119,14 @@ fn main() -> ExitCode {
 type InputFiles = HashSet<(u64, u64)>;
 
 fn build(opts: &Options) -> Result<(), String> {
-    let inputs = opts
-        .inputs
-        .iter()
-        .map(|input| {
-            fs::metadata(input)
-                .map(|file| (file.dev(), file.ino()))
-                .map_err(|e| format!("kqcc: error: cannot read '{input}': {e}"))
-        })
-        .collect::<Result<InputFiles, _>>();
-    // With an incomplete set, skip cache writes and let the workers
-    // report read and compilation errors in command-line order.
-    let compiled = compile_all(opts, inputs.is_ok())?;
-    let mut inputs = inputs?;
-    // Another worker may include the destination of a cache update.
-    // Wait until every translation unit has finished discovering headers.
-    inputs.extend(opts.pp.headers.lock().unwrap().drain());
+    // A missing input must not let an earlier cache read error mask
+    // the source diagnostic. Single-file builds need no preflight walk.
+    let cache_enabled = opts.incremental.is_none()
+        || opts.inputs.len() == 1
+        || opts.inputs.iter().all(|input| fs::metadata(input).is_ok());
+    let compiled = compile_all(opts, cache_enabled)?;
+    // Workers record the identity of each open input, including headers.
+    let inputs = std::mem::take(&mut *opts.pp.inputs.lock().unwrap());
     if let Some(cache) = &opts.pp.cache {
         cache.save(&inputs)?;
         // Publish shared contents before any record that refers to them.
@@ -276,7 +269,18 @@ fn process(
     warnings: &mut Vec<String>,
 ) -> Result<Compiled, String> {
     let src = Metric::Read
-        .time(|| fs::read(input))
+        .time(|| -> io::Result<_> {
+            let file = fs::File::open(input)?;
+            let info = file.metadata()?;
+            opts.pp
+                .inputs
+                .lock()
+                .unwrap()
+                .insert((info.dev(), info.ino()));
+            let mut src = Vec::with_capacity(info.len().min(16 << 20) as usize);
+            file.take(u64::MAX).read_to_end(&mut src)?;
+            Ok(src)
+        })
         .map_err(|e| format!("kqcc: error: cannot read '{input}': {e}"))?;
     Metric::InputBytes.add(src.len());
     if src.len() >= u32::MAX as usize {
@@ -361,6 +365,14 @@ fn translate(
 
 fn compile_all(opts: &Options, cache_enabled: bool) -> Result<Vec<Compiled>, String> {
     let count = opts.inputs.len();
+    if count == 1 && linux::compiler_stack(COMPILE_STACK_SIZE) {
+        let mut warnings = Vec::new();
+        let result = process(&opts.inputs[0], opts, cache_enabled, &mut warnings);
+        for message in warnings {
+            eprintln!("{message}");
+        }
+        return result.map(|product| vec![product]);
+    }
     let next = AtomicUsize::new(0);
     thread::scope(|scope| {
         let mut workers = Vec::new();
@@ -571,8 +583,43 @@ fn write_output(inputs: &InputFiles, output: &Path, bytes: &[u8], mode: Mode) ->
         Err(e) => return Err(e),
     }
 
-    // A private sibling directory lets us create the output without
-    // exposing a partially written executable or replacing the old one.
+    let permissions = if mode == Mode::Executable {
+        0o755
+    } else {
+        0o644
+    };
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    // An unnamed file is invisible until the complete write succeeds.
+    // Close it before the rename so an immediate exec cannot hit ETXTBSY.
+    if let Ok(mut file) = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(linux::O_TMPFILE)
+        .mode(permissions)
+        .open(parent)
+    {
+        file.write_all(bytes)?;
+        for attempt in 0..16 {
+            let temp = output.with_file_name(format!(".kqcc-{}-{attempt}", std::process::id()));
+            if temp == output {
+                continue;
+            }
+            match linux::name_file(&file, &temp) {
+                Ok(()) => {
+                    drop(file);
+                    return fs::rename(&temp, output).inspect_err(|_| {
+                        let _ = fs::remove_file(&temp);
+                    });
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(_) => break,
+            }
+        }
+    }
+
+    // Some kernels and filesystems cannot link unnamed files.
     let mut attempt = 0;
     let dir = loop {
         let dir = output.with_file_name(format!(".kqcc-{}-{attempt}", std::process::id()));
@@ -590,11 +637,7 @@ fn write_output(inputs: &InputFiles, output: &Path, bytes: &[u8], mode: Mode) ->
     let result = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(if mode == Mode::Executable {
-            0o755
-        } else {
-            0o644
-        })
+        .mode(permissions)
         .open(&temp)
         .and_then(|mut file| file.write_all(bytes))
         .and_then(|()| fs::rename(&temp, output));

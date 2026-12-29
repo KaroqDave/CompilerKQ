@@ -3104,3 +3104,47 @@ fn literal_replay_retains_later_bodies_when_line_numbers_change() {
         check_incremental_object(&dir, 3);
     }
 }
+
+#[test]
+fn single_file_stack_fallback_and_atomic_output_modes() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = incremental_dir("output-modes");
+    fs::write(dir.join("input.c"), include_str!("run/output_atomic.c")).unwrap();
+    // With a small hard stack limit, compilation still gets its own stack.
+    for (flag, mode) in [("", 0o750), ("-c", 0o640), ("-E", 0o640)] {
+        let mut cmd = Command::new("sh");
+        cmd.current_dir(&dir).args([
+            "-c",
+            "umask 027 && ulimit -s 2048 && exec \"$@\"",
+            "sh",
+            KQCC,
+        ]);
+        if !flag.is_empty() {
+            cmd.arg(flag);
+        }
+        let result = run(cmd.args(["input.c", "-o", "out"]));
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        let out = dir.join("out");
+        assert_eq!(
+            fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+            mode
+        );
+        if flag.is_empty() {
+            assert_eq!(run_program(&out).status.code(), Some(42));
+        }
+    }
+    let collision = run(Command::new("sh").current_dir(&dir).args([
+        "-c",
+        "echo .kqcc-$$-0 > marker && echo keep > .kqcc-$$-0 && exec \"$@\"",
+        "sh",
+        KQCC,
+        "input.c",
+        "-o",
+        "out",
+    ]));
+    assert!(collision.status.success(), "{}", text(&collision.stderr));
+    let marker = fs::read_to_string(dir.join("marker")).unwrap();
+    let path = dir.join(marker.trim());
+    assert_eq!(fs::read(&path).unwrap(), b"keep\n");
+    fs::remove_file(path).unwrap();
+}

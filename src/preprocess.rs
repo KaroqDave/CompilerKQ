@@ -31,7 +31,7 @@ pub struct Options {
     pub definitions: Vec<(bool, String)>,
     pub cache: Option<Cache>,
     blobs: validation::Blobs,
-    pub headers: std::sync::Mutex<crate::InputFiles>,
+    pub inputs: std::sync::Mutex<crate::InputFiles>,
 }
 
 impl Options {

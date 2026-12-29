@@ -150,7 +150,7 @@ impl Validation {
     pub fn restore(&mut self, options: &Options, warnings: &mut Vec<String>) -> Option<Vec<u8>> {
         let (hit, _) = self.candidate.take()?;
         // A hit still protects every included file against output and cache writes.
-        options.headers.lock().unwrap().extend(hit.headers);
+        options.inputs.lock().unwrap().extend(hit.headers);
         warnings.extend(hit.warnings);
         Metric::ObjectMatch.add(1);
         Metric::ObjectRestored.add(1);
@@ -169,7 +169,7 @@ impl Validation {
     pub(super) fn prior_read(&self, path: &Path, options: &Options) -> Option<String> {
         let (id, bytes) = self.reads.borrow_mut().remove(path)?;
         let text = String::from_utf8(bytes).ok()?;
-        options.headers.lock().unwrap().insert(id);
+        options.inputs.lock().unwrap().insert(id);
         Metric::HeaderReused.add(1);
         Some(text)
     }
