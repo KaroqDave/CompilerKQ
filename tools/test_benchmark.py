@@ -55,7 +55,8 @@ class BenchmarkTests(unittest.TestCase):
             (directory / obj).write_bytes(b"original")
         calls = []
 
-        def simulate(kqcc, inputs, output, cache=None, *, stats=False, totals=None, diagnostics=None):
+        def simulate(kqcc, inputs, output, cache=None, *, stats=False, totals=None,
+                     diagnostics=None, trace=None):
             objects = {d / obj: b"original" for d, obj, _ in inputs}
             if cache is None:
                 label = "clean"
@@ -77,6 +78,12 @@ class BenchmarkTests(unittest.TestCase):
                     label = kind
             if totals is not None:
                 totals["functions reused"] = 3
+            if trace is not None:
+                for path, data in objects.items():
+                    status = "unchanged" if data == b"original" else "changed"
+                    if label == "populate cache":
+                        status = "new"
+                    trace[path] = [f"ripple: input.c output={status} parsed=[a,b] generated=[b]"]
             calls.append((label, stats))
             return objects, (len(calls) - 1) // 5, 2, 3
 
@@ -98,6 +105,10 @@ class BenchmarkTests(unittest.TestCase):
             rebuilds.measure("git", self.root, "kqcc", sources, profile=True)
         self.assertEqual(calls, [(label, True) for label in labels])
         self.assertIn("functions reused", output.getvalue())
+
+        with patch.object(rebuilds, "build", simulate), redirect_stdout(output):
+            rebuilds.measure("git", self.root, "kqcc", sources, profile=True, ripple=True)
+        self.assertIn("Ripple header edit: 4 parsed, 2 generated, 2 changed", output.getvalue())
 
     def test_cache_profile_sums_substages_and_counts(self):
         report = ("warning: functions reused: 9\n  summed stage times (ms):\n"

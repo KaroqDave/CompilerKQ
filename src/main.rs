@@ -11,6 +11,7 @@ mod linker;
 mod object;
 mod parser;
 mod preprocess;
+mod ripple;
 mod scan;
 mod stats;
 mod types;
@@ -46,6 +47,7 @@ options:
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
   --incremental <dir>  reuse objects, system headers and functions
+  --ripple       trace incremental dependencies and output changes
   --verify-objects  recompile and verify whole-object matches
   --stats        report compilation times and counters on stderr
   -h, --help     show this help
@@ -70,6 +72,7 @@ struct Options {
     groups: Vec<std::ops::Range<usize>>,
     libraries: Vec<&'static str>,
     stats: bool,
+    ripple: bool,
     verify_objects: bool,
     incremental: Option<PathBuf>,
     output: Option<PathBuf>,
@@ -138,6 +141,7 @@ fn build(opts: &Options) -> Result<(), String> {
     for Compiled {
         product,
         functions: update,
+        trace,
         validation,
     } in compiled
     {
@@ -146,6 +150,9 @@ fn build(opts: &Options) -> Result<(), String> {
         }
         if let Some((path, bytes)) = validation {
             Metric::ObjectWrite.time(|| cache::write(&inputs, "validation", &path, &bytes))?;
+        }
+        if let Some((path, bytes)) = trace {
+            cache::write(&inputs, "ripple", &path, &bytes)?;
         }
         products.push(product);
     }
@@ -243,6 +250,7 @@ fn compile(
 struct Compiled {
     product: Product,
     functions: Option<(PathBuf, Vec<u8>)>,
+    trace: Option<(PathBuf, Vec<u8>)>,
     validation: Option<(PathBuf, Vec<u8>)>,
 }
 
@@ -251,6 +259,7 @@ impl Compiled {
         Self {
             product,
             functions: None,
+            trace: None,
             validation: None,
         }
     }
@@ -288,19 +297,31 @@ fn process(
     };
     if let Some(record) = check.as_mut().filter(|_| !opts.verify_objects) {
         if let Some(object) = record.restore(&opts.pp, warnings) {
-            return Ok(Compiled::plain(Product::Object(object)));
+            let mut compiled = Compiled::plain(Product::Object(object));
+            if opts.ripple {
+                let path = record.trace_path();
+                let trace = ripple::Ripple::default();
+                compiled.trace = trace.report(input, path, compiled.product.bytes(), warnings);
+            }
+            return Ok(compiled);
         }
     }
     let mut bytes = Default::default();
     let mut cache = Cache::open(dir, input, &mut bytes)
         .map_err(|e| format!("kqcc: error: cannot read function cache for '{input}': {e}"))?;
+    cache.trace = opts.ripple.then(Default::default);
     let product = translate(input, src, opts, warnings, Some(&mut cache), check.as_ref())?;
     let validation = check
         .and_then(|check| Metric::ObjectCheck.time(|| check.finish(product.bytes(), warnings)));
+    let trace = cache.trace.as_ref().and_then(|t| {
+        t.borrow()
+            .report(input, cache.trace_path(), product.bytes(), warnings)
+    });
     let functions = Metric::CachePack.time(|| cache.finish());
     Ok(Compiled {
         product,
         functions,
+        trace,
         validation,
     })
 }
@@ -316,12 +337,17 @@ fn translate(
     let object = opts.mode == Mode::Object || opts.inputs.len() > 1;
     let raw = opts.mode == Mode::Preprocess;
     let timer = Metric::Preprocess.start();
+    let trace = cache.as_deref().and_then(|c| c.trace.clone());
     if !raw && !preprocess::needed(&src, &opts.pp) {
+        if let Some(trace) = trace {
+            trace.borrow_mut().source(&src);
+        }
         drop(timer);
         return compile(lexer::Lexer::new(&src), object, cache).map_err(|e| e.render(input, &src));
     }
     let mut pp = preprocess::Preprocessor::new(input, src, &opts.pp, warnings)?;
     pp.validation = validation;
+    pp.trace(trace);
     if raw {
         return pp.text().map(Product::Output);
     }
@@ -384,6 +410,7 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
     let mut groups = Vec::new();
     let mut group = None;
     let mut stats = false;
+    let mut ripple = false;
     let mut verify_objects = false;
     let mut incremental = None;
     let mut output = None;
@@ -428,6 +455,8 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
             if !libraries.contains(&library) {
                 libraries.push(library);
             }
+        } else if arg == "--ripple" {
+            ripple = true;
         } else if arg == "--incremental" {
             let dir = args
                 .next()
@@ -494,6 +523,9 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
             }
         }
     }
+    if ripple && (incremental.is_none() || mode == Mode::Preprocess) {
+        return Err("--ripple requires --incremental and compilation".into());
+    }
     let shared = inputs.iter().filter(|s| !link_input(s)).count() > 1;
     let dir = incremental.as_deref().filter(|_| mode != Mode::Preprocess);
     if shared || dir.is_some() {
@@ -512,6 +544,7 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
         libraries,
         groups,
         stats,
+        ripple,
         verify_objects,
         incremental,
         output,

@@ -363,6 +363,10 @@ pub fn needed(src: &[u8], options: &Options) -> bool {
 }
 
 impl<'a> Preprocessor<'a> {
+    pub fn trace(&mut self, trace: Option<crate::ripple::Trace>) {
+        self.macros.trace = trace;
+    }
+
     pub fn new(
         path: &str,
         src: Vec<u8>,

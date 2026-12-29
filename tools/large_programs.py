@@ -484,7 +484,7 @@ def smoke(exe):
         return results
 
 
-def check(name, src, jobs, kqcc, measure=False, profile=False):
+def check(name, src, jobs, kqcc, measure=False, profile=False, ripple=False):
     print(name, flush=True)
     if any(src.rglob("*.o")):
         raise SystemExit(f"use a fresh source tree without object files: {src}")
@@ -523,7 +523,7 @@ def check(name, src, jobs, kqcc, measure=False, profile=False):
         built = compile_objects(root, jobs, kqcc, inputs)
         if (measure or profile) and len(built) == len(inputs):
             sources = [(root, obj, flags) for obj, flags in inputs]
-            rebuilds.measure(name, root, kqcc, sources + libraries, profile=profile)
+            rebuilds.measure(name, root, kqcc, sources + libraries, profile=profile, ripple=ripple)
         if name == "busybox":
             # Kbuild scans *.c when deciding whether to regenerate autoconf.h.
             # Leaving our wrappers there would rebuild applet tables and
@@ -583,6 +583,8 @@ def main():
                            "then a separate --stats pass)")
     mode.add_argument("--profile-cache", action="store_true",
                       help="sum stages and cache misses for each of the five builds with --stats")
+    mode.add_argument("--profile-ripple", action="store_true",
+                      help="profile the cache with --ripple and check reported object changes")
     parser.add_argument("-j", type=int, default=8)
     args = parser.parse_args()
     if args.j < 1:
@@ -591,7 +593,8 @@ def main():
     require_sources(args.redis, "src/server.c")
     require_sources(args.busybox, "applets/applets.c")
     for name, src in [("git", args.git), ("redis-server", args.redis), ("busybox", args.busybox)]:
-        check(name, src, args.j, args.kqcc.resolve(), args.measure, args.profile_cache)
+        check(name, src, args.j, args.kqcc.resolve(), args.measure,
+              args.profile_cache or args.profile_ripple, args.profile_ripple)
 
 
 if __name__ == "__main__":

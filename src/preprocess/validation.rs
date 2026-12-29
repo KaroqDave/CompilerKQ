@@ -60,6 +60,10 @@ fn resolution(out: &mut Vec<u8>, found: Option<&(PathBuf, bool)>) {
 }
 
 impl Validation {
+    pub fn trace_path(&self) -> PathBuf {
+        self.path.with_extension("ripple")
+    }
+
     pub fn start(dir: &Path, input: &str, src: &[u8], options: &Options) -> Option<Self> {
         let source = fs::canonicalize(input).ok()?;
         let path = dir.join(format!("{:016x}.check", checksum(path_bytes(&source))));

@@ -219,6 +219,21 @@ impl<'a> Stream<'a> {
             self.pp
                 .headers
                 .filter(&mut self.types, bytes, base, &mut out.tokens);
+            if let Some(trace) = &self.pp.macros.trace {
+                let mut trace = trace.borrow_mut();
+                for &token in &out.tokens {
+                    let i = out
+                        .locations
+                        .partition_point(|&(start, _)| start <= token.start);
+                    let (start, mut loc) = out.locations[i - 1];
+                    loc.column += token.start - start;
+                    trace.word(
+                        token,
+                        &bytes[(token.start - base) as usize..][..token.len as usize],
+                        Some(loc),
+                    );
+                }
+            }
         }
         Ok(())
     }

@@ -25,7 +25,7 @@ gcc and clang.
 | [**KQ Atoms**](CONTRIBUTING.md#identifier-lookup) | Available | Looks up typedefs and enum constants by scope and uses numeric IDs to track macros disabled during expansion. |
 | [**KQ Flow**](CONTRIBUTING.md#streaming-preprocessing) | Available | Feeds the parser tokens in batches. An early syntax error can stop preprocessing before it reaches the rest of the file. |
 | [**KQ Header Tape**](CONTRIBUTING.md#shared-header-scanning) | Available | Shares scanned header tokens across source files while each file applies its own macros and conditional directives. |
-| [**KQ Ripple**](#tracking-and-reusing-work-across-edits) | Planned · 59 | Traces a change in a macro or declaration to the functions rebuilt and the objects that changed. |
+| [**KQ Ripple**](#tracking-and-reusing-work-across-edits) | Available | Traces a change in a macro or declaration to the functions rebuilt and the objects that changed. |
 | [**KQ Capsule**](#tracking-and-reusing-work-across-edits) | Planned · 60 | Reuses a compiled function when its body and dependencies still match, even if an unrelated declaration changed. |
 | [**KQ Replay**](#tracking-and-reusing-work-across-edits) | Planned · 61 | Restores a header's macro definitions and declarations when its inputs match, skipping repeated preprocessing and parsing. |
 
@@ -274,6 +274,9 @@ syscall
   time spent validating inputs and reasons for cache misses. The
   [cache profiles](CONTRIBUTING.md#step-54-cache-profiles) show how much
   work remains even when every function reuses its machine code.
+  Add [`--ripple`](CONTRIBUTING.md#step-59-kq-ripple) to both builds
+  to trace dependencies, see which functions needed parsing or new code
+  and check whether each output changed.
   After a header edit, kqcc [reuses header reads](CONTRIBUTING.md#step-57-header-edits)
   from the failed object check.
   On a [whole-object hit](CONTRIBUTING.md#step-56-object-restoration),
@@ -344,6 +347,7 @@ kqcc [options] <file.c|file.o|file.a> ...
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
   --incremental <dir>  reuse objects, system headers and functions
+  --ripple       trace incremental dependencies and output changes
   --verify-objects  recompile and verify whole-object matches
   --stats        report compilation times and counters on stderr
   -h, --help     show this help
@@ -532,9 +536,9 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–58 are complete.
-[Steps 59–61](#tracking-and-reusing-work-across-edits) build on those
-measurements with KQ Ripple, KQ Capsule and KQ Replay. See the
+Steps 1–59 are complete.
+[Steps 60–61](#tracking-and-reusing-work-across-edits) build on those
+measurements with KQ Capsule and KQ Replay. See the
 [build results](CONTRIBUTING.md#git-redis-and-busybox)
 and [rebuild measurements](CONTRIBUTING.md#step-50-measurements).
 
@@ -825,12 +829,13 @@ Git, Redis and BusyBox edits. Compare objects byte for byte with clean
 builds and check diagnostics and source locations. Report wall time,
 peak memory and cache size, including the cost on a clean build.
 
-- [ ] **59. KQ Ripple.** Trace changes in macros, declarations and record
+- [x] **59. KQ Ripple.** Trace changes in macros, declarations and record
       layouts to the functions that depend on them. Add an opt-in report
       that distinguishes bodies parsed again, machine code regenerated
       and objects whose bytes changed. Check the report against the
       [source and header edits](tools/rebuilds.py), including the Redis
       macro change. Measure the overhead with tracing on and off.
+      [Results](CONTRIBUTING.md#step-59-kq-ripple).
 - [ ] **60. KQ Capsule.** Extend the [function cache](src/codegen/cache.rs)
       to store each function's dependencies with its machine code and
       relocations. Use Ripple to identify candidates after a whole-file

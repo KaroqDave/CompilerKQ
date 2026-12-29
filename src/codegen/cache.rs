@@ -184,6 +184,7 @@ impl Snapshot<'_> {
 }
 
 pub struct Cache<'a> {
+    pub trace: Option<crate::ripple::Trace>,
     path: PathBuf,
     snapshot: Snapshot<'a>,
     changes: Snapshot<'a>,
@@ -273,6 +274,10 @@ fn decode<'a>(bytes: &'a [u8], header: &[u8]) -> Option<Snapshot<'a>> {
 }
 
 impl<'a> Cache<'a> {
+    pub fn trace_path(&self) -> PathBuf {
+        self.path.with_extension("ripple")
+    }
+
     pub fn open(dir: &Path, input: &str, buffers: &'a mut [Vec<u8>; 2]) -> io::Result<Self> {
         let read = Metric::CacheRead.start();
         let source = fs::canonicalize(input)?;
@@ -309,6 +314,7 @@ impl<'a> Cache<'a> {
             Snapshot::default()
         };
         Ok(Self {
+            trace: None,
             path,
             snapshot,
             changes,
@@ -366,6 +372,9 @@ impl<'a> Cache<'a> {
                 continue;
             }
             if lexer.skip_body(&mut self.source_start, entry.body)? {
+                if let Some(trace) = &self.trace {
+                    trace.borrow_mut().skipped(name);
+                }
                 entry.used = true;
                 return Ok(Some(cached));
             }
@@ -432,6 +441,9 @@ impl<'a> Cache<'a> {
         let fixups = if let Some(fixups) = reused {
             fixups
         } else {
+            if let Some(trace) = &self.trace {
+                trace.borrow_mut().generated(func.name);
+            }
             miss.add(1);
             let recording = out.recording.get_or_insert_default();
             recording.start = start;

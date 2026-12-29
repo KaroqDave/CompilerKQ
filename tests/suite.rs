@@ -2616,3 +2616,64 @@ fn rejects_unsupported_object_sections() {
         text(&out.stderr)
     );
 }
+
+#[test]
+fn ripple_separates_dependencies_from_compilation_and_output() {
+    let dir = incremental_dir("ripple");
+    let source = include_str!("run/ripple.c");
+    let trace = |src: &str| {
+        fs::write(dir.join("input.c"), src).unwrap();
+        let clean = driver(&dir, &["-c", "input.c", "-o", "clean.o"]);
+        assert!(clean.status.success(), "{}", text(&clean.stderr));
+        assert!(clean.stderr.is_empty());
+        let build = driver(
+            &dir,
+            &["--incremental", "cache", "--ripple", "-c", "input.c"],
+        );
+        assert!(build.status.success(), "{}", text(&build.stderr));
+        assert_eq!(
+            fs::read(dir.join("input.o")).unwrap(),
+            fs::read(dir.join("clean.o")).unwrap()
+        );
+        text(&build.stderr).to_owned()
+    };
+    assert!(trace(source).contains("output=new"));
+    assert!(trace(source).contains("output=unchanged parsed=[] generated=[]"));
+    let edited = source.replace("SCALE 3", "SCALE 4");
+    let report = trace(&edited);
+    assert!(report.contains("macro SCALE -> [value]"), "{report}");
+    assert!(
+        report.contains("output=changed parsed=[value] generated=[value]"),
+        "{report}"
+    );
+    let layout = edited.replace("int price", "int padding; int price");
+    let report = trace(&layout);
+    assert!(report.contains("layout item -> [main,value]"), "{report}");
+    let report = trace(&layout.replace("int total", "long total"));
+    assert!(
+        report.contains("declaration total -> [read_total]"),
+        "{report}"
+    );
+    let silent = driver(&dir, &["--incremental", "cache", "-c", "input.c"]);
+    assert!(silent.status.success() && silent.stderr.is_empty());
+}
+
+#[test]
+fn ripple_can_start_after_a_whole_object_hit() {
+    let dir = incremental_dir("ripple-warm");
+    let source = "int f(void) {return 1;} int g(void) {return 2;}";
+    let input = dir.join("input.c");
+    fs::write(&input, source).unwrap();
+    let args = ["-c", "input.c", "--incremental", "cache", "--ripple"];
+    assert!(driver(&dir, &args[..4]).status.success());
+    assert!(text(&driver(&dir, &args).stderr).contains("output=new parsed=[] generated=[]"));
+    fs::write(&input, source.replace('1', "3")).unwrap();
+    let next = driver(&dir, &args);
+    assert_eq!(
+        text(&next.stderr).trim(),
+        "ripple: input.c output=changed parsed=[f] generated=[f]"
+    );
+    fs::write(&input, source).unwrap();
+    assert!(text(&driver(&dir, &args).stderr).contains("body f -> [f]"));
+    assert!(!driver(&dir, &["--ripple", "input.c"]).status.success());
+}

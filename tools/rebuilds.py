@@ -76,9 +76,11 @@ def print_profiles(profiles):
                                      for v in values))
 
 
-def build(kqcc, sources, output, cache=None, *, stats=False, totals=None, diagnostics=None):
+def build(kqcc, sources, output, cache=None, *, stats=False, totals=None, diagnostics=None, trace=None):
     elapsed = peak = reused = 0
     flags = ["--incremental", cache] if cache else []
+    if trace is not None:
+        flags.append("--ripple")
     if stats:
         flags.append("--stats")
     objects = {}
@@ -90,6 +92,10 @@ def build(kqcc, sources, output, cache=None, *, stats=False, totals=None, diagno
         elapsed += time.perf_counter_ns() - start
         if result.returncode:
             raise SystemExit(f"{obj}: {result.stderr}")
+        if trace is not None:
+            lines = result.stderr.splitlines(keepends=True)
+            trace[directory / obj] = [line for line in lines if line.startswith("ripple: ")]
+            result.stderr = "".join(line for line in lines if not line.startswith("ripple: "))
         if diagnostics is not None:
             diagnostics[directory / obj] = (result.stderr.rpartition("kqcc: stats (wall ")[0]
                                             if stats else result.stderr)
@@ -109,7 +115,7 @@ def build(kqcc, sources, output, cache=None, *, stats=False, totals=None, diagno
     return objects, elapsed / 1e9, peak / 1024, reused
 
 
-def measure(name, root, kqcc, sources, *, profile=False):
+def measure(name, root, kqcc, sources, *, profile=False, ripple=False):
     rounds = 8
     edits = dict(zip(("source edit", "header edit"), EDITS[name]))
     labels = ["clean", "populate cache", "unchanged", *edits]
@@ -144,9 +150,28 @@ def measure(name, root, kqcc, sources, *, profile=False):
                     print(f"    {file}: {changed} changed objects", flush=True)
                     references[label] = reference
                 diagnostics = {} if profile else None
+                trace = {} if ripple and label != "clean" else None
                 objects, seconds, mib, reused = build(
                     kqcc, sources, output, None if label == "clean" else cache, stats=stats,
-                    totals=profiles[label] if profile else None, diagnostics=diagnostics)
+                    totals=profiles[label] if profile else None, diagnostics=diagnostics, trace=trace)
+            if trace is not None:
+                parsed = generated = changed = macros = 0
+                for path, lines in trace.items():
+                    status = "changed" if objects[path] != baseline[path] else "unchanged"
+                    if label == "populate cache":
+                        status = "new"
+                    match = lines and re.search(
+                        rf" output={status} parsed=\[(.*?)\] generated=\[(.*?)\]", lines[0])
+                    if not match:
+                        raise SystemExit(f"{path}: expected {status} in Ripple report")
+                    parsed += len(list(filter(None, match[1].split(","))))
+                    generated += len(list(filter(None, match[2].split(","))))
+                    changed += status == "changed"
+                    macros += sum(" macro PROTO_REPLY_CHUNK_BYTES -> " in line for line in lines)
+                if name == "redis-server" and label == "header edit" and not macros:
+                    raise SystemExit("missing Redis macro dependency in Ripple report")
+                print(f"    Ripple {label}: {parsed} parsed, {generated} generated, "
+                      f"{changed} changed, {macros} Redis macro reports", flush=True)
             if profile:
                 if label == "clean":
                     clean_diagnostics[label] = diagnostics

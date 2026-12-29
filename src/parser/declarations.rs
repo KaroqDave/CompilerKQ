@@ -125,6 +125,9 @@ impl<'a> Parser<'a, '_> {
                 }
                 return Ok(None);
             }
+            if let Some(trace) = cache.as_deref().and_then(|c| c.trace.as_ref()) {
+                trace.borrow_mut().declaration(self.tok.start);
+            }
             // An empty declaration often remains after macro expansion.
             if self.eat(TokenKind::Semi)? {
                 continue;
@@ -154,6 +157,9 @@ impl<'a> Parser<'a, '_> {
                 };
                 let (token, ty) = self.derived(ast, base, &mut context)?;
                 let token = token.ok_or_else(|| self.unexpected("a variable name"))?;
+                if let Some(trace) = cache.as_deref().and_then(|c| c.trace.as_ref()) {
+                    trace.borrow_mut().name(self.text(token));
+                }
                 let is_function = matches!(self.types[ty].kind, Kind::Function(_));
                 spec.check_function(is_function, token.start)?;
                 if !typedef {
@@ -181,6 +187,11 @@ impl<'a> Parser<'a, '_> {
                         };
                         // Deferred inline bodies can still be discarded at EOF.
                         let defer = self.funcs[id.0 as usize].inline_only;
+                        if let Some(trace) = cache.as_deref().and_then(|c| c.trace.as_ref()) {
+                            trace
+                                .borrow_mut()
+                                .function(self.text(token), self.tok.start);
+                        }
                         let active = cache.as_deref_mut().filter(|_| !defer);
                         match self.function(ast, token, id, params, active)? {
                             Definition::Parsed(func) if defer => {

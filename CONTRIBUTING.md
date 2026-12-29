@@ -1353,6 +1353,103 @@ The three fresh application builds passed their checks against gcc,
 including four Redis database reloads and all 402 BusyBox applet names.
 Formatting, Clippy, 72 Rust tests and 12 benchmark tests passed.
 
+#### Step 59 KQ Ripple
+
+Use `--ripple --incremental cache -c file.c` for both builds of an
+edit. Each input gets a sorted list of bodies parsed and functions
+generated in this invocation. An empty list means no work at that
+stage. Compare the output byte for byte with the last successful
+traced output in the cache. A new or damaged trace starts a baseline.
+A whole-object hit can report both empty lists without running the
+preprocessor. Start with an empty directory to capture the initial
+dependency graph too.
+
+Ripple records the replacement tokens of macros whose expansions reach
+the parser, declaration and body ranges, named record definitions and
+identifier references. It follows references through aliases and other
+declarations. The edges are candidates. Shadowing can add extra edges,
+and conditionals, empty expansions and removed names may show up only
+as changes to the resulting tokens. The compact fingerprints are for
+reporting only. They never authorize a cache hit. The optional
+`.ripple` file includes the previous output bytes. Warnings are kept
+separate and the report follows input order even with multiple workers.
+
+Run `tools/large_programs.py` with `--profile-cache` and again with
+`--profile-ripple` on the same trees. The second pass checks the output
+status against clean object bytes for every input and requires the Redis
+macro to appear in the report. The following tables use the same edits
+as [step 58](#step-58-speed-goals). The first has tracing off.
+
+One instrumented pass per case on the [step 50 VM](#step-50-measurements).
+Times in seconds sum serial compiler invocations, including startup.
+Peak memory is the largest RSS in MiB for one invocation. Cache sizes
+are decimal MB after population. Each cell for a build shows time / peak
+memory. Projects ran concurrently on CPUs 1–3. Shared VM load varies,
+so use these samples for diagnosis rather than speed targets.
+
+| Project | Clean | Populate | Unchanged | Source edit | Header edit | Cache MB |
+|---|---:|---:|---:|---:|---:|---:|
+| Git | 52.919 / 9.59 | 62.716 / 14.88 | 4.407 / 6.31 | 4.619 / 12.61 | 28.753 / 17.43 | 698.4 |
+| Redis | 16.098 / 10.50 | 16.594 / 14.47 | 1.656 / 6.55 | 1.504 / 14.96 | 13.191 / 15.07 | 149.7 |
+| BusyBox | 69.875 / 24.97 | 62.702 / 29.03 | 7.362 / 5.81 | 6.650 / 15.14 | 45.402 / 30.26 | 869.2 |
+
+All objects and diagnostics matched clean builds for the same inputs.
+
+With tracing on for the four incremental cases.
+
+One instrumented pass per case on the [step 50 VM](#step-50-measurements).
+Times in seconds sum serial compiler invocations, including startup.
+Peak memory is the largest RSS in MiB for one invocation. Cache sizes
+are decimal MB after population. Each cell for a build shows time / peak
+memory. Projects ran concurrently on CPUs 1–3. Shared VM load varies,
+so use these samples for diagnosis rather than speed targets.
+
+| Project | Clean | Populate | Unchanged | Source edit | Header edit | Cache MB |
+|---|---:|---:|---:|---:|---:|---:|
+| Git | 27.759 / 9.52 | 65.179 / 27.72 | 5.488 / 6.31 | 5.492 / 20.66 | 58.766 / 31.09 | 764.1 |
+| Redis | 10.603 / 10.49 | 23.343 / 31.21 | 3.472 / 6.50 | 1.796 / 31.69 | 10.141 / 32.85 | 167.5 |
+| BusyBox | 33.483 / 24.97 | 65.111 / 39.73 | 7.674 / 5.77 | 7.968 / 25.45 | 64.370 / 40.71 | 925.9 |
+
+All objects and diagnostics matched clean builds for the same inputs.
+
+| Project | Edit | Parsed | Generated | Changed objects |
+|---|---|---:|---:|---:|
+| Git | source edit | 32 | 1 | 1 |
+| Git | header edit | 52791 | 812 | 406 |
+| Redis | source edit | 190 | 1 | 1 |
+| Redis | header edit | 1454 | 7 | 4 |
+| BusyBox | source edit | 285 | 1 | 1 |
+| BusyBox | header edit | 2492 | 566 | 566 |
+
+The Redis header edit traced `PROTO_REPLY_CHUNK_BYTES` in 4 translation
+units. A string edit can change the data section even when the code
+generator reuses instructions. Whole-object hits skip both stages.
+
+Observed change in elapsed time with tracing on, in seconds. These
+single passes include scheduling noise and a separate clean run.
+
+| Project | Populate | Unchanged | Source edit | Header edit |
+|---|---:|---:|---:|---:|
+| Git | +2.463 | +1.081 | +0.873 | +30.013 |
+| Redis | +6.749 | +1.816 | +0.292 | -3.050 |
+| BusyBox | +2.409 | +0.312 | +1.318 | +18.968 |
+
+For a paired check on CPU 2, alternate which mode runs first. After
+one warm-up, take the median of nine invocations per mode, without
+`--stats`. Keep a separate warm cache for each mode and compare the
+objects to the configured build. The first pair restores the object.
+The second pair uses `--verify-objects` to exercise the parser and the
+function cache. Times are milliseconds.
+
+| Input | Restore, trace off | Restore, trace on | Verify, trace off | Verify, trace on |
+|---|---:|---:|---:|---:|
+| Git git.c | 10.47 | 10.63 | 59.34 | 147.73 |
+| Redis server.c | 13.46 | 14.32 | 88.50 | 209.86 |
+| BusyBox ash | 11.44 | 13.73 | 78.66 | 157.81 |
+
+Recording all expanded tokens and building the dependency graph
+roughly doubled the cost of verification. Keep tracing opt-in.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

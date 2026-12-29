@@ -8,6 +8,7 @@ use crate::stats::Metric;
 
 #[derive(Default)]
 pub(super) struct Macros {
+    pub(super) trace: Option<crate::ripple::Trace>,
     definitions: HashMap<Spelling, (usize, Definition)>,
     initials: [u64; 32],
     next_id: usize,
@@ -518,6 +519,14 @@ impl Expansion<'_> {
             }
             let _timer = (depth == 0).then(|| Metric::Expand.start());
             Metric::Expansions.add(1);
+            if let Some(trace) = &self.macros.trace {
+                use std::hash::{Hash, Hasher};
+                let mut key = std::hash::DefaultHasher::new();
+                for part in &def.body {
+                    (part.text.as_bytes(), part.space, part.parameter).hash(&mut key);
+                }
+                trace.borrow_mut().expansion(loc, name, key.finish());
+            }
             if depth >= MAX_DEPTH || item.hidden.len() >= MAX_DEPTH {
                 return Err(Failure::at(loc, "macro expansion is nested too deeply"));
             }

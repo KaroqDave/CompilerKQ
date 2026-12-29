@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Add `--ripple` to trace incremental macro, declaration and layout
+  changes, list reparsed bodies and regenerated functions, and compare
+  the resulting bytes with the previous traced build.
+
 - Publish two full runs of the serial and incremental benchmarks.
   Report each target separately, including the missed tcc and
   shared-header goals.
