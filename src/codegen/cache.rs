@@ -16,7 +16,7 @@ use crate::lexer::{Lexer, Token};
 use crate::ripple::Edits;
 use crate::stats::Metric;
 
-const MAGIC: &[u8] = b"kqcc\x04";
+const MAGIC: &[u8] = b"kqcc\x05";
 
 // Retain the complete stream of discriminants, lengths and integer fields.
 // A collision in the table hash must never select another function's code.
@@ -79,6 +79,7 @@ struct Entry<'a> {
 // A full hit has no expression tree. Resolve every named reference
 // against the current translation unit before consuming the body.
 pub struct Cached<'a> {
+    pub literals: &'a [u8],
     code: &'a [u8],
     called: Vec<FuncId>,
     relocations: Vec<(usize, DataRef, bool)>,
@@ -147,6 +148,7 @@ impl<'a> Entry<'a> {
 
     fn cached(&self, lookup: &impl Fn(bool, &str) -> Option<DataRef>) -> Option<Cached<'a>> {
         let mut cached = Cached {
+            literals: &[],
             code: self.code,
             called: Vec::new(),
             relocations: Vec::new(),
@@ -197,7 +199,17 @@ struct Snapshot<'a> {
     edits: Edits,
 }
 
-impl Snapshot<'_> {
+impl<'a> Snapshot<'a> {
+    // A literal record follows the signature of the function that
+    // appended it. Only restore it at the original absolute data offset.
+    fn literals(&self, offset: usize) -> Option<&'a [u8]> {
+        let mut tail = &self.declarations[self.cursor..];
+        let Some(record) = read_slice(&mut tail).and_then(|b| b.strip_prefix(&[2])) else {
+            return Some(&[]);
+        };
+        record.strip_prefix(&offset.to_le_bytes())
+    }
+
     fn compare(&mut self, current: &[u8]) {
         if self.mismatch {
             return;
@@ -214,10 +226,11 @@ impl Snapshot<'_> {
             return;
         }
         // Only file-scope declarations have parser-confirmed boundaries.
-        let split = |mut chunk| {
+        fn split(mut chunk: &[u8]) -> Option<(&[u8], &[u8])> {
+            chunk = chunk.strip_prefix(&[0])?;
             let starts = read_slice(&mut chunk)?;
-            Some((starts, chunk.strip_prefix(&[0])?))
-        };
+            Some((starts, chunk))
+        }
         self.mismatch = match (split(previous), split(current)) {
             (Some(old), Some(new)) => !self.edits.compare(history, old, new),
             _ => true,
@@ -235,6 +248,7 @@ pub struct Cache<'a> {
     base: &'a [u8],
     header_len: usize,
     declarations: Vec<u8>,
+    prefix: usize,
     source_start: usize,
     starts: Vec<usize>,
     body: Vec<u8>,
@@ -364,6 +378,7 @@ impl<'a> Cache<'a> {
             snapshot,
             changes,
             declarations: Vec::new(),
+            prefix: 0,
             source_start: 0,
             starts: Vec::new(),
             body: Vec::new(),
@@ -389,13 +404,30 @@ impl<'a> Cache<'a> {
     fn context(&mut self, lexer: &mut Lexer, stateful: bool) {
         let start = self.declarations.len();
         self.declarations.extend([0; 8]);
+        self.declarations.push(u8::from(stateful));
         self.declarations
             .extend(((self.starts.len() * 8) as u64).to_le_bytes());
         for pos in self.starts.drain(..) {
             self.declarations.extend(pos.to_le_bytes());
         }
-        self.declarations.push(u8::from(stateful));
         lexer.save_input(&mut self.source_start, &mut self.declarations);
+        self.compare_chunk(start);
+    }
+
+    // Ordinary string literals have no name or pointer fixups. Their exact
+    // bytes, including terminators, are the only effect on later functions.
+    fn literals(&mut self, offset: usize, bytes: &[u8]) {
+        if !bytes.is_empty() {
+            let start = self.declarations.len();
+            self.declarations.extend([0; 8]);
+            self.declarations.push(2);
+            self.declarations.extend(offset.to_le_bytes());
+            self.declarations.extend_from_slice(bytes);
+            self.compare_chunk(start);
+        }
+    }
+
+    fn compare_chunk(&mut self, start: usize) {
         let len = (self.declarations.len() - start - 8) as u64;
         self.declarations[start..start + 8].copy_from_slice(&len.to_le_bytes());
         let chunk = &self.declarations[start + 8..];
@@ -407,12 +439,15 @@ impl<'a> Cache<'a> {
         &mut self,
         lexer: &mut Lexer,
         name: &str,
+        offset: usize,
         lookup: impl Fn(bool, &str) -> Option<DataRef>,
     ) -> Result<Option<Cached<'a>>, Error> {
         self.context(lexer, false);
         // Count one reason only after both the update and the base fail.
         let mut miss = Metric::BodyMissing;
+        let mut hit = None;
         for snapshot in [&mut self.changes, &mut self.snapshot] {
+            let literals = snapshot.literals(offset);
             let Some(entry) = snapshot.entries.get_mut(name.as_bytes()) else {
                 continue;
             };
@@ -428,7 +463,10 @@ impl<'a> Cache<'a> {
                 continue;
             }
             miss = Metric::BodyInvalid;
-            let Some(cached) = entry.cached(&lookup) else {
+            let Some(literals) = literals else {
+                continue;
+            };
+            let Some(mut cached) = entry.cached(&lookup) else {
                 continue;
             };
             if lexer.skip_body(&mut self.source_start, entry.body)? {
@@ -440,31 +478,39 @@ impl<'a> Cache<'a> {
                     entry.prefix = self.declarations.len();
                 }
                 entry.used = true;
-                return Ok(Some(cached));
+                cached.literals = literals;
+                hit = Some(cached);
+                break;
             }
             // The stream may now be replaying a matched prefix.
             miss = Metric::BodyChanged;
             break;
         }
-        miss.add(1);
-        Ok(None)
+        if let Some(cached) = &hit {
+            self.literals(offset, cached.literals);
+        } else {
+            miss.add(1);
+        }
+        Ok(hit)
     }
 
     pub fn end_body<'n>(
         &mut self,
         lexer: &mut Lexer,
-        stateful: bool,
+        literals: Option<(usize, &[u8])>,
         called: impl Iterator<Item = &'n str>,
     ) {
         self.body.clear();
         self.called.clear();
-        if stateful {
-            self.context(lexer, true);
-        } else {
+        if let Some((offset, bytes)) = literals {
             lexer.save_input(&mut self.source_start, &mut self.body);
+            self.prefix = self.declarations.len();
+            self.literals(offset, bytes);
             for name in called {
                 append(&mut self.called, name.as_bytes());
             }
+        } else {
+            self.context(lexer, true);
         }
     }
 
@@ -533,11 +579,7 @@ impl<'a> Cache<'a> {
             code: &out.asm.code[start..],
             fixups,
             body: &self.body,
-            prefix: if self.body.is_empty() {
-                0
-            } else {
-                self.declarations.len()
-            },
+            prefix: if self.body.is_empty() { 0 } else { self.prefix },
             called: &self.called,
             targets: &[],
             used: false,

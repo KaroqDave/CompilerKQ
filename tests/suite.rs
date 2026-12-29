@@ -1726,10 +1726,10 @@ fn incremental_parsing_rebuilds_static_data_and_block_declarations() {
     let source = include_str!("run/incremental_data.c");
     fs::write(&file, source).unwrap();
     check_incremental_object(&dir, 0);
-    check_incremental_object(&dir, 1);
+    check_incremental_object(&dir, 2);
     fs::write(&file, source.replace("ab", "longer")).unwrap();
     check_incremental_object(&dir, 0);
-    check_incremental_object(&dir, 1);
+    check_incremental_object(&dir, 2);
 }
 
 #[test]
@@ -3083,4 +3083,24 @@ fn replay_resolves_macro_selected_children_again() {
         fs::read(dir.join("ref.o")).unwrap(),
         fs::read(dir.join("right.o")).unwrap()
     );
+}
+
+#[test]
+fn literal_replay_retains_later_bodies_when_line_numbers_change() {
+    let dir = incremental_dir("literal-replay");
+    let file = dir.join("input.c");
+    let source = include_str!("run/pp_incremental_literals.c");
+    fs::write(&file, source).unwrap();
+    check_incremental_object(&dir, 0);
+    check_incremental_object(&dir, 3);
+    fs::write(&file, format!("\n{source}")).unwrap();
+    check_incremental_object(&dir, 2);
+    check_incremental_object(&dir, 3);
+    incremental_build(&dir, &["input.c"], 3, 3);
+    assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(42));
+    for word in ["longer", "short", "other"] {
+        fs::write(&file, source.replace("ready", word)).unwrap();
+        check_incremental_object(&dir, 0);
+        check_incremental_object(&dir, 3);
+    }
 }

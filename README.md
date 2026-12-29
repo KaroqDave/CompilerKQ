@@ -274,7 +274,8 @@ syscall
   and resolves nested includes again after restoring an opening guard.
 - **Incremental compilation** with `--incremental <dir>`. Reuse scanned
   system headers across builds and skip parsing unchanged function bodies
-  when their dependencies match. For bodies parsed again, reuse machine
+  when their dependencies match. Restore [string literals](CONTRIBUTING.md#step-66-parsing-after-header-edits)
+  at their original offsets. For bodies parsed again, reuse machine
   code when the resolved trees match. `--stats` reports all three counts,
   time spent validating inputs and reasons for cache misses. The
   [incremental build guide](#incremental-builds) explains how to
@@ -416,8 +417,9 @@ Preprocessing with `-E` bypasses the disk cache.
 
 On an object miss, kqcc can reuse scanned system headers from disk.
 It checks declarations, references and body input before skipping a
-function. A body that adds static data or declares external symbols
-still needs parsing. If the resolved tree and calling convention match,
+function. A body that defines static locals or declares external symbols
+still needs parsing. A change to a line number in a function with
+unchanged literal data can leave later functions reusable. If the resolved tree and calling convention match,
 kqcc can reuse its machine code and bind references to current symbols.
 
 ### Tracing an edit
@@ -593,7 +595,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–65 are complete. [Step 66](#faster-incremental-compilation) is next.
+Steps 1–66 are complete. [Step 67](#faster-incremental-compilation) is next.
 See the [performance goals](TODO.md#open-performance-goals) and
 [build results](CONTRIBUTING.md#git-redis-and-busybox).
 
@@ -933,10 +935,11 @@ peak memory and cache size, including the cost on a clean build.
       Compare warnings and source locations with normal processing
       across different include orders and worker counts.
       [Results](CONTRIBUTING.md#step-65-guarded-and-nested-headers).
-- [ ] **66. Skip unnecessary parsing after header edits.** Use
+- [x] **66. Skip unnecessary parsing after header edits.** Use
       [KQ Ripple](CONTRIBUTING.md#step-59-kq-ripple) to identify
       functions reparsed after shared-header edits. Reduce that work
       and measure the cost of checking dependencies on each project.
+      [Results](CONTRIBUTING.md#step-66-parsing-after-header-edits).
 - [ ] **67. Verify incremental performance.** Repeat the step 62 rebuilds.
       On each project, aim for at least 25% less time unchanged and 20%
       less after a single-source edit. Keep a shared-header rebuild

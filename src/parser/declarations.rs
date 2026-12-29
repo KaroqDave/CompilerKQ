@@ -456,15 +456,21 @@ impl<'a> Parser<'a, '_> {
         if let Some(cache) = &mut cache {
             use crate::stats::Metric;
             let hit = Metric::BodyCheck.time_without(&[Metric::Refill], || {
-                cache.begin_body(&mut self.lexer, name, |function, symbol| {
-                    if function {
-                        self.func_ids.get(symbol).copied().map(DataRef::Function)
-                    } else {
-                        self.globals.get(symbol).map(|&(_, target)| target)
-                    }
-                })
+                cache.begin_body(
+                    &mut self.lexer,
+                    name,
+                    self.data.bytes.len(),
+                    |function, symbol| {
+                        if function {
+                            self.func_ids.get(symbol).copied().map(DataRef::Function)
+                        } else {
+                            self.globals.get(symbol).map(|&(_, target)| target)
+                        }
+                    },
+                )
             })?;
             if let Some(hit) = hit {
+                self.data.bytes.extend_from_slice(hit.literals);
                 self.bump()?;
                 for callee in hit.called() {
                     self.funcs[callee.0 as usize].called = true;
@@ -508,7 +514,8 @@ impl<'a> Parser<'a, '_> {
         };
         self.function_name = Some((name, None));
         self.begin_labels();
-        let storage = (self.data.bytes.len(), self.data.bss);
+        let offset = self.data.bytes.len();
+        let storage = (self.data.bss, self.data.align, self.data.pointers.len());
         if cache.is_some() {
             let effects = self.effects.get_or_insert_default();
             effects.called.clear();
@@ -521,10 +528,11 @@ impl<'a> Parser<'a, '_> {
         }
         if let Some(cache) = cache {
             let effects = self.effects.as_ref().unwrap();
-            let stateful = effects.declares || storage != (self.data.bytes.len(), self.data.bss);
+            let only_literals = !effects.declares
+                && storage == (self.data.bss, self.data.align, self.data.pointers.len());
             cache.end_body(
                 &mut self.lexer,
-                stateful,
+                only_literals.then_some((offset, &self.data.bytes[offset..])),
                 effects
                     .called
                     .iter()
@@ -943,6 +951,11 @@ impl<'a> Parser<'a, '_> {
         let typedef = storage.class == Some(TokenKind::KwTypedef);
         let external = storage.class == Some(TokenKind::KwExtern);
         let persistent = storage.class == Some(TokenKind::KwStatic);
+        if persistent {
+            if let Some(effects) = &mut self.effects {
+                effects.declares = true;
+            }
+        }
         if storage.class.is_none()
             && storage.function_specifier().is_none()
             && self.tag_only(base)?

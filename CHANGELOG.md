@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Restore [literal bytes](CONTRIBUTING.md#step-66-parsing-after-header-edits)
+  with cached functions. Avoid reparsing subsequent bodies after line
+  number changes that leave the literal data unchanged.
+
 - Replay [guarded headers](CONTRIBUTING.md#step-65-guarded-and-nested-headers)
   and guard setup before nested includes. Resolve each child with the
   current translation unit's macros and search path.

@@ -1795,6 +1795,49 @@ objects, warnings and errors including locations with separate compiles.
 Two workers may finish in either order, so only the serial tests require
 a particular hit count.
 
+#### Step 66 parsing after header edits
+
+The Git edit changes two bodies in `abspath.c` according to
+[`--ripple`](#step-59-kq-ripple). Adding a line to
+`is_xplatform_dir_sep` also changes the assertion line number in
+`regexec_buf`. Its string literals used to put the entire body in the
+declaration history. The edit forced parsing of 42 of 77 functions
+in this file. Now it requires three. Only two need new machine code.
+
+For bodies whose only change to storage is appending literal bytes,
+save those bytes and the original data offset. Restore them after
+validating the function input and references. When a body changes,
+reparse it and compare its literal record before skipping later bodies.
+Static locals, pointer initialisers, alignment changes and declarations
+with effects outside the function still take the conservative path.
+Run `cargo test literal_replay` to check line shifts, `__func__` and
+literal replacements of equal and different lengths.
+
+One `--profile-cache` pass per compiler on the step 62 trees with the
+projects running concurrently on CPUs 1–3. The times below sum
+`function input validation` from `--stats` across the header edit.
+They include checking the token stream and rebinding references. A
+restored whole object contributes no function work. The separate
+`--profile-ripple` pass checks the parsed and generated sets.
+
+| Project | Step | Bodies skipped | Reparsed | Declaration misses | Validation (ms) |
+|---|---:|---:|---:|---:|---:|
+| Git | 63 | 14,210 | 52,791 | 41,565 | 311.007 |
+| Git | 66 | 65,547 | 1,454 | 0 | 456.045 |
+| Redis | 63 | 4,580 | 1,454 | 164 | 56.581 |
+| Redis | 66 | 5,905 | 129 | 69 | 143.834 |
+| BusyBox | 63 | 15,946 | 2,492 | 0 | 204.308 |
+| BusyBox | 66 | 17,688 | 750 | 0 | 240.362 |
+
+Ripple reported the following counts (parsed / generated / changed
+objects) after the shared-header edits.
+
+- Git 1,454 / 812 / 406
+- Redis 129 / 7 / 4
+- BusyBox 750 / 566 / 566
+
+All objects and diagnostics matched clean builds for the same edits.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions
