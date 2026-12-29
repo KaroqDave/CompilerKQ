@@ -504,6 +504,14 @@ impl<'a> Preprocessor<'a> {
         Ok(())
     }
 
+    fn once_path(&self, path: &Path) -> PathBuf {
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        if let Some(check) = self.validation {
+            check.once(path, &canonical);
+        }
+        canonical
+    }
+
     fn pragma(&mut self, text: &str, loc: Loc) -> Result<(), Failure> {
         // Comments inside the string of an _Pragma survive line scanning.
         let mut text = text.trim_start();
@@ -517,7 +525,7 @@ impl<'a> Preprocessor<'a> {
         match name {
             "once" => {
                 let path = PathBuf::from(&self.files[loc.file as usize].name);
-                self.once.insert(path.canonicalize().unwrap_or(path));
+                self.once.insert(self.once_path(&path));
             }
             "pack" | "ms_struct" | "scalar_storage_order" => {
                 return Err(Failure::at(loc, format!("#pragma {name} is not supported")));
@@ -765,11 +773,7 @@ impl<'a> Preprocessor<'a> {
                 {
                     return Ok(None);
                 }
-                if !self.once.is_empty()
-                    && self
-                        .once
-                        .contains(&target.canonicalize().unwrap_or_else(|_| target.clone()))
-                {
+                if !self.once.is_empty() && self.once.contains(&self.once_path(&target)) {
                     return Ok(None);
                 }
                 if self.stack.len() >= 128 {
@@ -777,7 +781,13 @@ impl<'a> Preprocessor<'a> {
                 }
                 let included = Metric::HeaderRead
                     .time(|| {
-                        Contents::read(&target, installed, self.options, &mut self.local_headers)
+                        Contents::read(
+                            &target,
+                            installed,
+                            self.options,
+                            &mut self.local_headers,
+                            self.validation,
+                        )
                     })
                     .map_err(|e| {
                         Failure::at(loc, format!("cannot read '{}': {e}", target.display()))

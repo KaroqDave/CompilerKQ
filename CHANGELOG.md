@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Reuse header bytes read during a failed whole-object check. Only
+  check canonical header paths where `#pragma once` requires them.
+  Report object record write time separately in `--stats`.
+
 - Restore validated objects and replay warnings with `--incremental`.
   Use `--verify-objects` to compile again and check a predicted hit.
 

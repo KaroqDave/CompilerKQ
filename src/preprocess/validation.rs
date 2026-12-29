@@ -5,7 +5,7 @@ use super::{Options, Search};
 use crate::cache::{checksum, header};
 use crate::stats::Metric;
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Read;
@@ -16,10 +16,13 @@ use std::path::{Path, PathBuf};
 const LOOKUP: u8 = 1;
 const HEADER: u8 = 2;
 const OUTPUT: u8 = 3;
+const ONCE: u8 = 4;
+type Reads = HashMap<PathBuf, ((u64, u64), Vec<u8>)>;
 
 pub struct Validation {
     path: PathBuf,
     record: RefCell<Vec<u8>>,
+    reads: RefCell<Reads>,
     seen: RefCell<HashSet<PathBuf>>,
     candidate: Option<(Restored, Vec<u8>)>,
     pub(super) clock: Cell<bool>,
@@ -47,16 +50,10 @@ fn path_bytes(path: &Path) -> &[u8] {
     path.as_os_str().as_bytes()
 }
 
-// Keep both spellings. The path chosen by the search controls relative
-// includes and __FILE__, while #pragma once uses the canonical path.
 fn resolution(out: &mut Vec<u8>, found: Option<&(PathBuf, bool)>) {
     if let Some((path, system)) = found {
         out.push(1 + u8::from(*system));
         put(out, path_bytes(path));
-        put(
-            out,
-            path_bytes(&path.canonicalize().unwrap_or_else(|_| path.clone())),
-        );
     } else {
         out.push(0);
     }
@@ -66,7 +63,7 @@ impl Validation {
     pub fn start(dir: &Path, input: &str, src: &[u8], options: &Options) -> Option<Self> {
         let source = fs::canonicalize(input).ok()?;
         let path = dir.join(format!("{:016x}.check", checksum(path_bytes(&source))));
-        let mut record = header(b"kqcc-check\x01").ok()?;
+        let mut record = header(b"kqcc-check\x02").ok()?;
         put(&mut record, env!("CARGO_PKG_VERSION").as_bytes());
         put(&mut record, path_bytes(&std::env::current_dir().ok()?));
         put(&mut record, path_bytes(&source));
@@ -83,12 +80,14 @@ impl Validation {
         }
         record.push(0);
         put(&mut record, src);
+        let mut reads = Reads::new();
         let candidate = fs::read(&path)
             .ok()
-            .and_then(|bytes| Some((validate(&bytes, &record, options)?, bytes)));
+            .and_then(|bytes| Some((validate(&bytes, &record, options, &mut reads)?, bytes)));
         Some(Self {
             path,
             record: RefCell::new(record),
+            reads: RefCell::new(reads),
             seen: RefCell::default(),
             candidate,
             clock: Cell::new(false),
@@ -103,6 +102,23 @@ impl Validation {
         Metric::ObjectMatch.add(1);
         Metric::ObjectRestored.add(1);
         Some(hit.object)
+    }
+
+    // Only pragma once observes canonical header paths. Preserve the exact
+    // queries the preprocessor made, including ones that skipped an alias.
+    pub(super) fn once(&self, path: &Path, canonical: &Path) {
+        let mut out = self.record.borrow_mut();
+        out.push(ONCE);
+        put(&mut out, path_bytes(path));
+        put(&mut out, path_bytes(canonical));
+    }
+
+    pub(super) fn prior_read(&self, path: &Path, options: &Options) -> Option<String> {
+        let (id, bytes) = self.reads.borrow_mut().remove(path)?;
+        let text = String::from_utf8(bytes).ok()?;
+        options.headers.lock().unwrap().insert(id);
+        Metric::HeaderReused.add(1);
+        Some(text)
     }
 
     pub(super) fn lookup(&self, search: &Search<'_>, found: Option<&(PathBuf, bool)>) {
@@ -149,7 +165,7 @@ impl Validation {
     }
 }
 
-fn validate(bytes: &[u8], prefix: &[u8], options: &Options) -> Option<Restored> {
+fn validate(bytes: &[u8], prefix: &[u8], options: &Options, reads: &mut Reads) -> Option<Restored> {
     let (data, sum) = bytes.split_last_chunk()?;
     let mut input = data.strip_prefix(prefix)?;
     if checksum(data) != u64::from_le_bytes(*sum) {
@@ -176,6 +192,13 @@ fn validate(bytes: &[u8], prefix: &[u8], options: &Options) -> Option<Restored> 
                 resolution(&mut current, search.resolve(options).as_ref());
                 input = rest.strip_prefix(current.as_slice())?;
             }
+            ONCE => {
+                let path = Path::new(OsStr::from_bytes(take(&mut input)?));
+                let canonical = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+                if path_bytes(&canonical) != take(&mut input)? {
+                    return None;
+                }
+            }
             HEADER => {
                 let path = Path::new(OsStr::from_bytes(take(&mut input)?));
                 let expected = take(&mut input)?;
@@ -186,10 +209,15 @@ fn validate(bytes: &[u8], prefix: &[u8], options: &Options) -> Option<Restored> 
                 }
                 current.clear();
                 file.read_to_end(&mut current).ok()?;
-                if current != expected {
+                let id = (info.dev(), info.ino());
+                let same = current == expected;
+                // The fallback compilation can consume these exact bytes,
+                // including a changed header of the same size.
+                reads.insert(path.to_owned(), (id, std::mem::take(&mut current)));
+                if !same {
                     return None;
                 }
-                headers.insert((info.dev(), info.ino()));
+                headers.insert(id);
             }
             OUTPUT => {
                 let object = take(&mut input)?;

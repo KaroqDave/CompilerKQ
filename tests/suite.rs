@@ -1263,6 +1263,53 @@ fn check_object_decision(dir: &Path, flags: &[&str], decision: &str) {
 }
 
 #[test]
+fn header_edit_reuses_reads_but_rechecks_macros_layouts_and_inline_code() {
+    let dir = incremental_dir("header-edits");
+    fs::write(dir.join("input.c"), include_str!("run/pp_header_edits.c")).unwrap();
+    let mut previous = Vec::new();
+    for (add, fields, op, reads, result) in [
+        (2, "x, y", "+", 0, 42),
+        (3, "x, y", "+", 1, 43),
+        (3, "y, x", "+", 1, 33),
+        (3, "y, x", "-", 2, 27),
+    ] {
+        fs::write(
+            dir.join("config.h"),
+            format!("#define ADD {add}\nstruct pair {{ int {fields}; }};\n"),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("operation.h"),
+            format!("static inline int pick(struct pair *p) {{ return p->x {op} ADD; }}\n"),
+        )
+        .unwrap();
+        let args = ["-DEDITS", "-c", "input.c"];
+        assert!(driver(&dir, &args).status.success());
+        let expected = fs::read(dir.join("input.o")).unwrap();
+        assert_ne!(expected, previous);
+        for (hits, reused) in [(0, reads), (1, 0)] {
+            let mut flags = args.to_vec();
+            flags.extend(["--incremental", "cache", "--stats"]);
+            let build = driver(&dir, &flags);
+            let report = text(&build.stderr);
+            assert!(build.status.success(), "{report}");
+            assert!(
+                report.contains(&format!("objects restored: {hits}\n")),
+                "{report}"
+            );
+            assert!(
+                report.contains(&format!("validation reads reused: {reused}\n")),
+                "{report}"
+            );
+            assert_eq!(fs::read(dir.join("input.o")).unwrap(), expected);
+        }
+        assert!(driver(&dir, &["input.o"]).status.success());
+        assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(result));
+        previous = expected;
+    }
+}
+
+#[test]
 fn restored_objects_preserve_warnings_inputs_and_parallel_order() {
     let dir = incremental_dir("restore");
     let header = dir.join("restore.h");

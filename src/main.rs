@@ -145,7 +145,7 @@ fn build(opts: &Options) -> Result<(), String> {
             Metric::CacheWrite.time(|| cache::write(&inputs, "function", &path, &bytes))?;
         }
         if let Some((path, bytes)) = validation {
-            Metric::ObjectCheck.time(|| cache::write(&inputs, "validation", &path, &bytes))?;
+            Metric::ObjectWrite.time(|| cache::write(&inputs, "validation", &path, &bytes))?;
         }
         products.push(product);
     }

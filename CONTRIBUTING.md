@@ -1216,6 +1216,57 @@ Each source edit recompiled exactly one file. Header edits recompiled
 406, 59 and 566 files respectively. The 613 single-file test inputs
 also matched step 54 on status, diagnostics and object bytes.
 
+#### Step 57 header edits
+
+[Step 54](#step-54-cache-profiles) showed that header lookup and reads
+take a large part of preprocessing. After a whole-object miss, the
+preprocessor now consumes header bytes already read for that source.
+This includes the first changed header if its size stayed the same.
+The driver retains the input file identity for write protection. Each
+inclusion still evaluates directives in its own macro environment.
+
+The include search still checks the exact selected path. The validator
+records canonical paths only when the preprocessor uses one to mark or
+test a `#pragma once` file. This removes a filesystem traversal for each
+ordinary search. The [edit test](tests/run/pp_header_edits.c) changes
+a macro, swaps two fields and edits an inline function. It compares
+each incremental object to a clean one and runs the linked program.
+
+For a focused test, include 120 headers defining X0 through X119 to 1
+and return X119 from main. Alternate the last definition between 1 and
+2, keeping its size fixed. After population, alternate the order of the
+step 56 and 57 binaries on CPU 4 for 59 pairs of `-c` builds without
+stats. The median fell from 6.344 ms (5.282–9.962) to 5.482 ms
+(4.489–7.577). A separate stats pass counted 120 reads reused.
+Every object matched a clean build.
+
+One instrumented pass per case on the [step 50 VM](#step-50-measurements).
+Times in seconds sum serial compiler invocations, including startup.
+Peak memory is the largest RSS in MiB for one invocation. Cache sizes
+are decimal MB after population. Each cell for a build shows time / peak
+memory. Projects ran concurrently on CPUs 1–3. Shared VM load varies,
+so use these samples for diagnosis rather than speed targets.
+
+| Project | Clean | Populate | Unchanged | Source edit | Header edit | Cache MB |
+|---|---:|---:|---:|---:|---:|---:|
+| Git | 30.477 / 9.39 | 26.023 / 14.75 | 4.578 / 6.18 | 4.142 / 12.48 | 23.198 / 17.37 | 698.4 |
+| Redis | 8.085 / 10.44 | 8.210 / 14.39 | 1.225 / 6.50 | 1.503 / 15.21 | 4.029 / 15.01 | 149.7 |
+| BusyBox | 37.363 / 24.91 | 36.336 / 29.00 | 6.605 / 5.75 | 5.488 / 15.01 | 43.696 / 30.13 | 869.2 |
+
+All objects and diagnostics matched clean builds for the same inputs.
+
+| Header edit | Files recompiled | Objects changed | Reads reused | Check (ms) | Write (ms) |
+|---|---:|---:|---:|---:|---:|
+| Git | 406 | 406 | 157 | 1,288.221 | 396.575 |
+| Redis | 59 | 4 | 160 | 271.996 | 139.800 |
+| BusyBox | 566 | 566 | 3,430 | 2,908.171 | 2,276.785 |
+
+The check column includes record reads, validation and preparation of
+replacement records. The write column covers publishing the new object
+records. It excludes the separate function cache. For BusyBox these
+two stages still cost 5.185 seconds when 566 of 571 objects changed.
+The checks avoid stale objects but remain conservative on Redis.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

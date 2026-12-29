@@ -76,7 +76,14 @@ impl Contents {
         system: bool,
         options: &super::Options,
         local: &mut HashMap<PathBuf, Rc<String>>,
+        validation: Option<&super::Validation>,
     ) -> Result<Self, String> {
+        let load = || {
+            if let Some(text) = validation.and_then(|v| v.prior_read(path, options)) {
+                return Ok(text);
+            }
+            read(path, options)
+        };
         let Some(cache) = options.cache.as_ref().filter(|c| c.shared || system) else {
             // Only reuse the text. An unguarded header can select different
             // branches or remap its line numbers on each inclusion.
@@ -84,7 +91,7 @@ impl Contents {
                 Metric::HeaderHits.add(1);
                 return Ok(Self::Local(text.clone()));
             }
-            let text = Rc::new(read(path, options)?);
+            let text = Rc::new(load()?);
             local.insert(path.to_owned(), text.clone());
             return Ok(Self::Local(text));
         };
@@ -103,7 +110,7 @@ impl Contents {
         };
         entry
             .get_or_init(|| {
-                let text = read(path, options)?;
+                let text = load()?;
                 let store = cache.disk.as_ref().filter(|_| system);
                 Ok(Arc::new(Header::new(text, path, store)))
             })

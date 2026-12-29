@@ -274,6 +274,8 @@ syscall
   time spent validating inputs and reasons for cache misses. The
   [cache profiles](CONTRIBUTING.md#step-54-cache-profiles) show how much
   work remains even when every function reuses its machine code.
+  After a header edit, kqcc [reuses header reads](CONTRIBUTING.md#step-57-header-edits)
+  from the failed object check.
   On a [whole-object hit](CONTRIBUTING.md#step-56-object-restoration),
   kqcc skips compilation, restores the object and replays its warnings.
   In [tests on Git, Redis and BusyBox](CONTRIBUTING.md#step-50-measurements),
@@ -524,7 +526,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–56 are complete. [Steps 57–58](#faster-clean-and-incremental-builds)
+Steps 1–57 are complete. [Steps 58–58](#faster-clean-and-incremental-builds)
 cover clean builds and incremental rebuilds.
 [Steps 59–61](#tracking-and-reusing-work-across-edits) build on those
 measurements with KQ Ripple, KQ Capsule and KQ Replay. See the
@@ -797,11 +799,12 @@ Preserve warnings, errors and source locations.
       missing output files, interrupted writes and concurrent workers.
       Measure unchanged and one-source rebuilds on all three projects.
       [Results](CONTRIBUTING.md#step-56-object-restoration).
-- [ ] **57. Reduce the cost of header edits.** For files that miss the
+- [x] **57. Reduce the cost of header edits.** For files that miss the
       whole-object cache, use the step 54 profile to cut repeated work.
       Compare files recompiled with objects that actually changed.
       Test edits to macros, record layouts and inline functions. Report
       the cost of checking and replacing entries when almost all change.
+      [Results](CONTRIBUTING.md#step-57-header-edits).
 - [ ] **58. Verify both speed goals.** Repeat step 50 twice on the same
       machine. Count a tcc win only if kqcc has a lower median in both
       runs. Report each rebuild target separately, including cache
