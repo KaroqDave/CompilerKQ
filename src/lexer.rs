@@ -303,7 +303,17 @@ impl<'a, 'input> Lexer<'a, 'input> {
             return Ok(self.token(TokenKind::Eof, start));
         };
 
+        // Single-byte delimiters cannot start longer punctuators.
         let kind = match c {
+            b'(' | b')' | b',' | b';' => {
+                self.pos += 1;
+                match c {
+                    b'(' => TokenKind::LParen,
+                    b')' => TokenKind::RParen,
+                    b',' => TokenKind::Comma,
+                    _ => TokenKind::Semi,
+                }
+            }
             b'"' | b'\'' => {
                 self.pos = literal_end(self.src, start)?;
                 literal_kind(c)

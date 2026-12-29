@@ -2,6 +2,24 @@
 
 use super::{Expr, Ty, Width, integer_literal};
 
+// At most nine decimal digits always fit in a signed int. A leading
+// zero on a longer spelling still needs the octal or floating rules.
+#[inline]
+pub(super) fn small_decimal(bytes: &[u8]) -> Option<i32> {
+    if bytes.len() > 9 || bytes.len() > 1 && bytes[0] == b'0' || bytes.is_empty() {
+        return None;
+    }
+    let mut value = 0;
+    for &byte in bytes {
+        let digit = byte.wrapping_sub(b'0');
+        if digit > 9 {
+            return None;
+        }
+        value = value * 10 + i32::from(digit);
+    }
+    Some(value)
+}
+
 pub(super) fn literal(text: &str) -> Result<(Expr, Ty), String> {
     // A leading zero on a longer spelling requires the octal,
     // hexadecimal or floating rules.

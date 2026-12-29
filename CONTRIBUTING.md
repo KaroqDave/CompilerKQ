@@ -1969,6 +1969,40 @@ trial also favoured the previous build in 66 pairs. All 37 sources
 matched for `-E`, diagnostics and object bytes with and without stats.
 [Runtime checks](tools/real_programs.py) passed for Lua and SQLite.
 
+#### Step 70 integer expressions
+
+Use `tools/random_programs.py --emit 1 --functions 3000` and profile
+the generated input and SQLite separately. Sampling with
+`gprofng collect app -l 0 -p hi` over 18 compilations of each pointed
+to primary and binary expression parsing for the generated source.
+SQLite spent more of its time in the preprocessing stream. Use the
+stage timers for comparisons, as the sampling runs had few ticks.
+
+Recognise short decimal integers and ordinary local `int` variables
+before the general literal and builtin paths. Keep octal, suffixed and
+wider constants, bit-fields and visible typedefs on their existing
+paths. Avoid descending into a postfix chain unless a suffix follows.
+Emit simple operands directly, including 32-bit local loads. The same
+instructions and evaluation order are preserved.
+
+Repeat the [step 69 pairs](#step-69-system-header-processing) with
+`7b1104d` as the reference and eight pairs for the generated program.
+Times are median milliseconds per build before / after. The last column
+uses 15 additional alternating pairs without stats, summing child user
+CPU time with `getrusage` on CPU 4.
+
+| Input | Parsing | Machine code | Wall, stats off | User CPU |
+|---|---:|---:|---:|---:|
+| Generated 3,000 | 227.218 / 205.645 | 39.793 / 36.099 | 283.172 / 282.061 | 286.488 / 260.121 |
+| stdio | 0.139 / 0.141 | 0.009 / 0.009 | 5.713 / 5.899 | — |
+| Lua | 75.821 / 97.400 | 4.873 / 7.037 | 600.359 / 594.493 | 490.383 / 420.618 |
+| SQLite | 179.083 / 161.363 | 20.233 / 24.984 | 394.761 / 404.931 | 334.841 / 339.639 |
+
+Generated parsing and emission medians fell. Results varied on real
+inputs, with higher SQLite wall and user CPU medians. All 38 sources
+matched for preprocessing, diagnostics and object bytes. The regression
+suite checks mixed gcc objects including variadic arguments and records.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

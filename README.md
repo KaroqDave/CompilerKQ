@@ -104,6 +104,8 @@ syscall
 - **Types:** `_Bool`, signed and unsigned integers from `char` to `long long`,
   `float`, `double`, `long double`, `void`, enums, typedefs and 64-bit pointers. Plain `char`
   is signed; `short` is 16 bits, `int` 32, and `long` and `long long` 64.
+  [Integer expressions](CONTRIBUTING.md#step-70-integer-expressions)
+  have shorter parsing and emission paths for common `int` operations.
   Enum objects use `unsigned int` or `unsigned long` for nonnegative ranges
   and `int` or `long` for ranges that include negative values. As in gcc 16,
   the constants have type `int` if all values fit. Otherwise they take the
@@ -599,7 +601,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–69 are complete. [Step 70](#competing-with-tcc) is next.
+Steps 1–70 are complete. [Step 71](#competing-with-tcc) is next.
 See the [performance goals](TODO.md#open-performance-goals) and
 [build results](CONTRIBUTING.md#git-redis-and-busybox).
 
@@ -963,10 +965,11 @@ peak memory and cache size, including the cost on a clean build.
       in header lookup, scanning, macro expansion and declaration
       filtering. Check the effect on stdio, Lua and SQLite.
       [Results](CONTRIBUTING.md#step-69-system-header-processing).
-- [ ] **70. Speed up parsing and machine-code generation.** Profile
+- [x] **70. Speed up parsing and machine-code generation.** Profile
       the generated 3,000-function program and real sources separately.
       Reduce the largest measured costs and check generated programs
       against gcc, including mixed-object calling conventions.
+      [Results](CONTRIBUTING.md#step-70-integer-expressions).
 - [ ] **71. Repeat the five serial benchmarks.** Use one process per
       source with caching off. Count a win only when kqcc beats tcc
       in both runs. Aim for three wins including Return 42 and the

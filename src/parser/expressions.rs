@@ -277,6 +277,22 @@ impl Parser<'_, '_> {
             let right = self.binary(ast, prec + 1)?;
             self.depth -= 1;
             left = match op {
+                // Two plain ints require neither promotions nor conversions,
+                // and comparisons also have type int. Keep bit-field
+                // precision and all other type rules in operation().
+                Infix::Op(op)
+                    if left.ty == Ty::INT
+                        && right.ty == Ty::INT
+                        && left.bitfield.is_none()
+                        && right.bitfield.is_none() =>
+                {
+                    self.node(
+                        ast,
+                        Expr::Binary(op, left.id, right.id, Width::Int),
+                        Ty::INT,
+                        1 + left.height.max(right.height),
+                    )?
+                }
                 Infix::Op(op) => self.operation(ast, op, left, right, pos)?,
                 Infix::LogicalAnd | Infix::LogicalOr => {
                     let a = self.truth(ast, left, pos)?;
@@ -760,7 +776,18 @@ impl Parser<'_, '_> {
         )
     }
 
-    fn postfix(&mut self, ast: &mut Ast, mut value: ParsedExpr) -> Result<ParsedExpr, Error> {
+    #[inline]
+    fn postfix(&mut self, ast: &mut Ast, value: ParsedExpr) -> Result<ParsedExpr, Error> {
+        use TokenKind::*;
+        match self.tok.kind {
+            PlusPlus | MinusMinus | LParen | LBracket | Dot | Arrow => {
+                self.postfix_chain(ast, value)
+            }
+            _ => Ok(value),
+        }
+    }
+
+    fn postfix_chain(&mut self, ast: &mut Ast, mut value: ParsedExpr) -> Result<ParsedExpr, Error> {
         use TokenKind::*;
         loop {
             let tok = self.tok;
@@ -856,15 +883,47 @@ impl Parser<'_, '_> {
         Ok(result)
     }
 
+    // Keep frequent leaves out of the larger builtin and call parser.
+    #[inline]
     fn primary(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         let tok = self.tok;
-        match tok.kind {
-            TokenKind::Number => {
-                self.bump()?;
-                let (expr, ty) =
-                    numbers::literal(self.text(tok)).map_err(|msg| Error::at(tok.start, msg))?;
-                self.node(ast, expr, ty, 0)
+        if tok.kind == TokenKind::Number {
+            self.bump()?;
+            let bytes = self.lexer.bytes(tok);
+            if let Some(value) = numbers::small_decimal(bytes) {
+                return self.node(ast, Expr::Int(value), Ty::INT, 0);
             }
+            let (expr, ty) =
+                numbers::literal(self.text(tok)).map_err(|msg| Error::at(tok.start, msg))?;
+            return self.node(ast, expr, ty, 0);
+        }
+        if tok.kind == TokenKind::Ident && self.names.len() == 0 {
+            let bytes = self.lexer.bytes(tok);
+            if !bytes.starts_with(b"__") && bytes != b"alloca" {
+                if let Some(local) = self
+                    .locals
+                    .iter()
+                    .rev()
+                    .find(|l| l.name.as_bytes() == bytes)
+                {
+                    if local.ty == Ty::INT && local.data.is_none() {
+                        let slot = local.slot;
+                        self.bump()?;
+                        let value = self.node(ast, Expr::Local(slot, Width::Int), Ty::INT, 0)?;
+                        if self.tok.kind == TokenKind::LParen {
+                            return self.call(ast, value, tok);
+                        }
+                        return Ok(value);
+                    }
+                }
+            }
+        }
+        self.other_primary(ast)
+    }
+
+    fn other_primary(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
+        let tok = self.tok;
+        match tok.kind {
             TokenKind::CharLiteral => {
                 self.bump()?;
                 let value = crate::lexer::character(self.lexer.bytes(tok), tok)?;

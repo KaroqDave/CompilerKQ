@@ -689,7 +689,11 @@ impl Codegen {
     /// Computes `left` into `rax` and `right` into `rcx`.
     fn operands(&mut self, ast: &Ast, left: ExprId, right: ExprId) {
         if is_simple(ast, right) {
-            self.expr(ast, left);
+            if is_simple(ast, left) {
+                self.load_simple(ast, Reg::Rax, left);
+            } else {
+                self.expr(ast, left);
+            }
             self.load_simple(ast, Reg::Rcx, right);
         } else if is_simple(ast, left) {
             self.expr(ast, right);
@@ -730,6 +734,11 @@ impl Codegen {
                 );
             }
             Expr::Function(func) => self.data_address(reg, DataRef::Function(func), id),
+            // The common 32-bit local load needs no extension or bit
+            // extraction. Both the opcode and register are known here.
+            Expr::Local(slot, Width::Int | Width::UInt) => {
+                self.asm.op_mem(0x8B, reg, Mem::Slot(slot), false);
+            }
             Expr::Local(slot, width) => self.asm.load(reg, Mem::Slot(slot), width),
             Expr::Global(data, width) => {
                 self.data_address(reg, data, id);

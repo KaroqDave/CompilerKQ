@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Shorten [integer expression parsing and emission](CONTRIBUTING.md#step-70-integer-expressions)
+  for ordinary locals, constants and binary operations.
+
 - Reuse [system header searches and scanning work](CONTRIBUTING.md#step-69-system-header-processing)
   while retaining include order, source positions and macro expansion.
 
