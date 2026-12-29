@@ -274,6 +274,9 @@ syscall
   time spent validating inputs and reasons for cache misses. The
   [cache profiles](CONTRIBUTING.md#step-54-cache-profiles) show how much
   work remains even when every function reuses its machine code.
+  kqcc also [checks whole-object reuse](CONTRIBUTING.md#step-55-whole-file-validation)
+  by comparing predictions with the newly compiled objects and warnings.
+  Every source still compiles.
   In [tests on Git, Redis and BusyBox](CONTRIBUTING.md#step-50-measurements),
   each object matched a clean build byte for byte, including after edits.
   None of the three reached the goal of 25% faster unchanged rebuilds.
@@ -372,8 +375,9 @@ kqcc --incremental target/kq-cache --stats -j4 main.c helper.c -o program
 This works with executables and `-c`. The first build populates the cache.
 Later builds search the current include paths and reread each system
 header. If its bytes match, kqcc reuses the scanned tokens. Each source
-still evaluates directives and expands macros independently. Headers
-found through `-I` or next to a user source stay out of the disk cache.
+still evaluates directives and expands macros independently. For headers
+found through `-I` or next to a user source, the validation record stores
+the contents but kqcc scans the tokens again.
 
 kqcc parses each file's declarations. It can skip a function body when
 both the body and the preceding declarations match. A change to a
@@ -383,7 +387,16 @@ symbols are always parsed. `-E` skips the disk cache. See the measurements
 for [headers](CONTRIBUTING.md#persistent-header-cache) and
 [functions](CONTRIBUTING.md#incremental-parsing).
 
-The directory contains source and header text, tokens and machine code.
+For C sources compiled to objects, including those in a multi-input
+link, `--stats` reports whole-object matches, misses, time-dependent
+inputs and mismatches. A match means the previous inputs, include
+searches, object bytes and warnings all agreed. Expanding `__DATE__`
+or `__TIME__` rules out a match. The existing function and header
+caches still operate in either case.
+
+The directory contains source and header text, paths, command-line
+definitions, tokens, machine code and warnings. Validation records
+repeat shared header contents for each object and can be large.
 Use a directory you trust and keep it separate from sources and outputs.
 You can delete it between builds.
 
@@ -425,6 +438,7 @@ replaced only after the new one has been written successfully.
 | Code generator | [`src/codegen.rs`](src/codegen.rs) | Emits x86-64 machine code from the tree, plus the few instructions that call `main` and exit. |
 | Function cache | [`src/codegen/cache.rs`](src/codegen/cache.rs) | Checks function inputs or resolved trees and restores code and references. |
 | ELF writer | [`src/elf.rs`](src/elf.rs) | Lays out executable code and, when needed, a separate writable data segment with zero-filled storage. |
+| Whole-object validation | [`src/preprocess/validation.rs`](src/preprocess/validation.rs) | Repeats include searches, checks input bytes and verifies predictions against the fresh object and warnings. |
 | Object writer | [`src/object.rs`](src/object.rs) | Emits ELF sections, symbols and relocations. |
 | Linker | [`src/linker.rs`](src/linker.rs), [`src/linker/`](src/linker/) | Reads ELF objects, extracts archive members on demand, resolves references and prepares dynamic imports. |
 | Diagnostics | [`src/diag.rs`](src/diag.rs) | Turns a byte offset into `file:line:col`, the source line and a caret. |
@@ -508,7 +522,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–54 are complete. [Steps 55–58](#faster-clean-and-incremental-builds)
+Steps 1–55 are complete. [Steps 56–58](#faster-clean-and-incremental-builds)
 cover clean builds and incremental rebuilds.
 [Steps 59–61](#tracking-and-reusing-work-across-edits) build on those
 measurements with KQ Ripple, KQ Capsule and KQ Replay. See the
@@ -768,12 +782,13 @@ Preserve warnings, errors and source locations.
       on the three large projects. Explain where time goes even when
       most functions are reused. Break down misses by reason.
       [Cache profiles](CONTRIBUTING.md#step-54-cache-profiles).
-- [ ] **55. Validate whole-file reuse.** Record the compiler version
+- [x] **55. Validate whole-file reuse.** Record the compiler version
       and build identity, effective options, source and header contents
       and include resolutions for each object. Check reuse decisions
       against clean builds before enabling them. Test same-size edits
       with unchanged timestamps, new headers earlier in the search path,
       changed macros and time-dependent builtins.
+      [Validation results](CONTRIBUTING.md#step-55-whole-file-validation).
 - [ ] **56. Skip unchanged files.** Restore the complete object when
       all inputs match. Replay diagnostics exactly or recompile. Fall
       back to the existing compiler on a miss or damaged entry. Test

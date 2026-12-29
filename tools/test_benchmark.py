@@ -55,7 +55,7 @@ class BenchmarkTests(unittest.TestCase):
             (directory / obj).write_bytes(b"original")
         calls = []
 
-        def simulate(kqcc, inputs, output, cache=None, *, stats=False, totals=None):
+        def simulate(kqcc, inputs, output, cache=None, *, stats=False, totals=None, diagnostics=None):
             objects = {d / obj: b"original" for d, obj, _ in inputs}
             if cache is None:
                 label = "clean"
@@ -116,6 +116,33 @@ class BenchmarkTests(unittest.TestCase):
             rebuilds.add_profile({}, report.split("  peak RSS")[0])
         with self.assertRaisesRegex(SystemExit, "missing"):
             rebuilds.add_profile(totals, "")
+
+    def test_cache_profile_rejects_wrong_predictions(self):
+        report = ("input.c:1: warning: hello\nkqcc: stats (wall 1.000 ms)\n"
+                  "  summed stage times (ms):\n      function input validation: 0.250\n"
+                  "  functions reused: 1\n  whole-object matches: {}\n"
+                  "  whole-object mismatches: {}\n  peak RSS: 1024 kB\n")
+        output = self.root / "result.o"
+        messages = {}
+        sources = [(self.root, Path("input.o"), ["input.c"])]
+
+        def profile(matches, mismatches):
+            result = subprocess.CompletedProcess([], 0, stderr=report.format(matches, mismatches))
+
+            def compile_one(*args, **kwargs):
+                output.write_bytes(b"object")
+                return result
+
+            with patch.object(subprocess, "run", side_effect=compile_one):
+                rebuilds.build("kqcc", sources, output, self.root, stats=True, totals={},
+                               diagnostics=messages)
+
+        with self.assertRaisesRegex(SystemExit, "failed verification"):
+            profile(0, 1)
+        with self.assertRaisesRegex(SystemExit, "expected a whole-object"):
+            profile(0, 0)
+        profile(1, 0)
+        self.assertEqual(messages[self.root / "input.o"], "input.c:1: warning: hello\n")
 
     def test_rebuild_stats_are_opt_in(self):
         def compile_one(command, **kwargs):

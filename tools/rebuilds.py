@@ -64,6 +64,7 @@ def add_profile(totals, report):
         raise SystemExit("incomplete or incompatible --stats report")
     for label, value in fields.items():
         totals[label] = totals.get(label, 0) + value
+    return fields
 
 
 def print_profiles(profiles):
@@ -75,7 +76,7 @@ def print_profiles(profiles):
                                      for v in values))
 
 
-def build(kqcc, sources, output, cache=None, *, stats=False, totals=None):
+def build(kqcc, sources, output, cache=None, *, stats=False, totals=None, diagnostics=None):
     elapsed = peak = reused = 0
     flags = ["--incremental", cache] if cache else []
     if stats:
@@ -89,9 +90,18 @@ def build(kqcc, sources, output, cache=None, *, stats=False, totals=None):
         elapsed += time.perf_counter_ns() - start
         if result.returncode:
             raise SystemExit(f"{obj}: {result.stderr}")
+        if diagnostics is not None:
+            diagnostics[directory / obj] = (result.stderr.rpartition("kqcc: stats (wall ")[0]
+                                            if stats else result.stderr)
         if stats:
             if totals is not None:
-                add_profile(totals, result.stderr)
+                fields = add_profile(totals, result.stderr)
+                if cache:
+                    if fields.get("whole-object mismatches"):
+                        raise SystemExit(f"{obj}: predicted whole-object match failed verification")
+                    decisions = ("matches", "misses", "time-dependent")
+                    if sum(fields.get(f"whole-object {key}", 0) for key in decisions) != 1:
+                        raise SystemExit(f"{obj}: expected a whole-object reuse decision")
             rss = re.search(r"peak RSS:\s+(\d+) kB", result.stderr)
             peak = max(peak, int(rss[1]))
             reused += int(re.search(r"functions reused: (\d+)", result.stderr)[1])
@@ -107,6 +117,7 @@ def measure(name, root, kqcc, sources, *, profile=False):
     profiles = {label: {} for label in labels}
     baseline = {directory / obj: (directory / obj).read_bytes() for directory, obj, _ in sources}
     references = {}
+    clean_diagnostics = {}
     with tempfile.TemporaryDirectory(prefix="kqcc-measure-") as work:
         output = Path(work) / "test.o"
         cache = Path(work) / "cache"
@@ -124,16 +135,25 @@ def measure(name, root, kqcc, sources, *, profile=False):
                 change = edited(root / file, old, new)
             with change:
                 if label in edits and label not in references:
-                    reference, *_ = build(kqcc, sources, output)
+                    clean_diagnostics[label] = {} if profile else None
+                    reference, *_ = build(kqcc, sources, output, diagnostics=clean_diagnostics[label])
                     changed = sum(data != baseline[path] for path, data in reference.items())
                     if ((label == "source edit" and changed != 1)
                             or (label == "header edit" and changed < 2)):
                         raise SystemExit(f"{file}: unexpected number of changed objects: {changed}")
                     print(f"    {file}: {changed} changed objects", flush=True)
                     references[label] = reference
+                diagnostics = {} if profile else None
                 objects, seconds, mib, reused = build(
                     kqcc, sources, output, None if label == "clean" else cache, stats=stats,
-                    totals=profiles[label] if profile else None)
+                    totals=profiles[label] if profile else None, diagnostics=diagnostics)
+            if profile:
+                if label == "clean":
+                    clean_diagnostics[label] = diagnostics
+                expected_messages = clean_diagnostics.get(label, clean_diagnostics["clean"])
+                for path, messages in diagnostics.items():
+                    if messages != expected_messages[path]:
+                        raise SystemExit(f"{name} {label}: {path} diagnostics differ from clean build")
             expected = references.get(label, baseline)
             for path, data in objects.items():
                 if not data or data != expected[path]:

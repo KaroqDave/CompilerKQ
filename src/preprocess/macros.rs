@@ -477,8 +477,16 @@ impl Expansion<'_> {
                 let value = match name.as_ref() {
                     "__LINE__" => (i64::from(loc.line) + b.line_delta).to_string(),
                     "__FILE__" => quoted(b.file),
-                    "__DATE__" => quoted(b.date),
-                    "__TIME__" => quoted(b.time),
+                    "__DATE__" | "__TIME__" => {
+                        if let Some(check) = b.validation {
+                            check.clock.set(true);
+                        }
+                        quoted(if name.as_ref() == "__DATE__" {
+                            b.date
+                        } else {
+                            b.time
+                        })
+                    }
                     _ => unreachable!(),
                 };
                 self.charge(loc, value.len())?;

@@ -27,6 +27,7 @@ use std::thread;
 use codegen::{Cache, Codegen};
 use diag::Error;
 use parser::{Parser, TranslationUnit};
+use preprocess::Validation;
 use stats::Metric;
 
 const USAGE: &str = "\
@@ -132,9 +133,17 @@ fn build(opts: &Options) -> Result<(), String> {
         cache.save(&inputs)?;
     }
     let mut products = Vec::with_capacity(compiled.len());
-    for (product, update) in compiled {
+    for Compiled {
+        product,
+        functions: update,
+        validation,
+    } in compiled
+    {
         if let Some((path, bytes)) = update {
             Metric::CacheWrite.time(|| cache::write(&inputs, "function", &path, &bytes))?;
+        }
+        if let Some((path, bytes)) = validation {
+            Metric::ObjectCheck.time(|| cache::write(&inputs, "validation", &path, &bytes))?;
         }
         products.push(product);
     }
@@ -229,7 +238,21 @@ fn compile(
     })
 }
 
-type Compiled = (Product, Option<(PathBuf, Vec<u8>)>);
+struct Compiled {
+    product: Product,
+    functions: Option<(PathBuf, Vec<u8>)>,
+    validation: Option<(PathBuf, Vec<u8>)>,
+}
+
+impl Compiled {
+    fn plain(product: Product) -> Self {
+        Self {
+            product,
+            functions: None,
+            validation: None,
+        }
+    }
+}
 
 fn process(
     input: &str,
@@ -247,21 +270,32 @@ fn process(
         ));
     }
     if link_input(input) {
-        return Ok((Product::Object(src), None));
+        return Ok(Compiled::plain(Product::Object(src)));
     }
     let Some(dir) = opts
         .incremental
         .as_deref()
         .filter(|_| cache_enabled && opts.mode != Mode::Preprocess)
     else {
-        return translate(input, src, opts, warnings, None).map(|p| (p, None));
+        return translate(input, src, opts, warnings, None, None).map(Compiled::plain);
     };
     let mut bytes = Default::default();
     let mut cache = Cache::open(dir, input, &mut bytes)
         .map_err(|e| format!("kqcc: error: cannot read function cache for '{input}': {e}"))?;
-    let result = translate(input, src, opts, warnings, Some(&mut cache))?;
-    let _timer = Metric::CachePack.start();
-    Ok((result, cache.finish()))
+    let check = if opts.mode == Mode::Object || opts.inputs.len() > 1 {
+        Metric::ObjectCheck.time(|| Validation::start(dir, input, &src, &opts.pp))
+    } else {
+        None
+    };
+    let product = translate(input, src, opts, warnings, Some(&mut cache), check.as_ref())?;
+    let validation = check
+        .and_then(|check| Metric::ObjectCheck.time(|| check.finish(product.bytes(), warnings)));
+    let functions = Metric::CachePack.time(|| cache.finish());
+    Ok(Compiled {
+        product,
+        functions,
+        validation,
+    })
 }
 
 fn translate(
@@ -270,6 +304,7 @@ fn translate(
     opts: &Options,
     warnings: &mut Vec<String>,
     cache: Option<&mut Cache<'_>>,
+    validation: Option<&Validation>,
 ) -> Result<Product, String> {
     let object = opts.mode == Mode::Object || opts.inputs.len() > 1;
     let raw = opts.mode == Mode::Preprocess;
@@ -278,7 +313,8 @@ fn translate(
         drop(timer);
         return compile(lexer::Lexer::new(&src), object, cache).map_err(|e| e.render(input, &src));
     }
-    let pp = preprocess::Preprocessor::new(input, src, &opts.pp, warnings)?;
+    let mut pp = preprocess::Preprocessor::new(input, src, &opts.pp, warnings)?;
+    pp.validation = validation;
     if raw {
         return pp.text().map(Product::Output);
     }

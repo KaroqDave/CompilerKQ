@@ -1099,6 +1099,82 @@ All five passes matched clean objects byte for byte, including both
 edits. All three programs passed their checks against gcc, including
 four Redis database reloads and the names of all 402 BusyBox applets.
 
+#### Step 55 whole-file validation
+
+With `--incremental`, the [validator](src/preprocess/validation.rs) checks
+each C file compiled to an object, including objects in multi-input
+links. It skips `-E`, direct single-source executables and prebuilt link
+inputs. The driver always uses the newly compiled result. The existing
+header and function caches remain active.
+
+A successful compilation can produce a `.check` file. A hash of the
+canonical source path locates it. The record contains the following
+information, with lengths for variable-sized fields and a checksum.
+
+- The format and compiler versions, and the same executable identity as
+  the function cache (device, inode, change time with nanoseconds and size).
+- The working directory, canonical and original source paths, exact
+  source bytes, ordered include directories and ordered `-D` and `-U`
+  actions. Output names, worker counts and linker arguments do not
+  change an individual object.
+- Each include request with its origin and search rules, including
+  `#include_next`, failed `__has_include` probes and includes skipped by
+  guards. Record the selected path, system header status and canonical
+  target. The last matters when symlinks affect `#pragma once`.
+- The exact contents used by the preprocessor for each distinct header
+  path, followed by the object bytes and ordered warning messages.
+
+Before preprocessing, kqcc checks the record and repeats the searches
+with the same resolver used by the compiler. This catches a higher
+priority file appearing even when the previous winner is unchanged.
+Source and header timestamps play no part in the comparison. A missing,
+damaged or stale record counts as a miss. An expansion of `__DATE__` or
+`__TIME__` anywhere in the translation unit, including a macro expansion
+in a header, makes it time-dependent. No new record is saved for it.
+
+After compilation, a predicted match must agree byte for byte with the
+fresh record. A disagreement counts as a mismatch. Writes wait until
+all workers finish discovering inputs and use the same atomic replacement
+and input checks as the function cache. The `whole-object validation`
+timer covers the initial check, final comparison and record writes.
+Collecting dependencies while preprocessing counts under preprocessing.
+
+Run the [step 54 profile command](#step-54-cache-profiles). For every
+incremental invocation, [rebuilds.py](tools/rebuilds.py) requires exactly
+one decision and rejects any mismatch. It checks the resulting object
+and diagnostics against a clean build of the same inputs, including
+after each edit. The [driver tests](tests/suite.rs) also cover same-size
+edits with restored timestamps, disappearing inputs, changed macro
+options, symlinks, compiler replacement and token-pasted clock macros.
+
+On the [step 50 VM](#step-50-measurements), each project ran once on
+its own CPU with one compiler process per source. The three runs
+overlapped. The table shows verified matches out of the sources in each
+project, with a fresh copy of the populated cache before each rebuild.
+The last column counts objects whose bytes changed in the clean
+shared-header build.
+
+| Project | Sources | Unchanged | Source edit | Header edit | Changed objects |
+|---|---:|---:|---:|---:|---:|
+| Git | 406 | 406 | 405 | 0 | 406 |
+| Redis | 137 | 137 | 136 | 78 | 4 |
+| BusyBox | 571 | 571 | 570 | 5 | 566 |
+
+All 1,114 files missed on population. Every unchanged file matched,
+and each single-source edit caused one miss. No prediction disagreed
+with a fresh compilation. All objects and diagnostics matched the clean
+builds. All three linked programs passed their checks against gcc.
+A header change can invalidate a record without changing object bytes.
+For example, 59 Redis sources read the edited header, but only four
+objects changed. This check is deliberately conservative.
+
+Validation has a storage cost. Each record contains its own copy of
+the headers, even when hundreds of sources read the same files.
+The populated caches grew from approximately 151, 36 and 105 MB in
+[step 54](#step-54-cache-profiles) to 708, 151 and 882 MB for Git,
+Redis and BusyBox respectively. These profiles verify correctness.
+They cannot establish rebuild speedups while every file still compiles.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

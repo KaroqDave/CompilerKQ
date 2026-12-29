@@ -7,6 +7,8 @@ mod macros;
 mod stream;
 mod tape;
 mod tokens;
+mod validation;
+pub use validation::Validation;
 
 pub use stream::Stream;
 pub use tape::Cache;
@@ -64,6 +66,7 @@ impl Failure {
 }
 
 struct Builtins<'a> {
+    validation: Option<&'a Validation>,
     file: &'a str,
     line_delta: i64,
     date: &'a str,
@@ -290,6 +293,7 @@ impl FileInput {
 }
 
 pub struct Preprocessor<'a> {
+    pub validation: Option<&'a Validation>,
     options: &'a Options,
     warnings: &'a mut Vec<String>,
     output: Output,
@@ -374,6 +378,7 @@ impl<'a> Preprocessor<'a> {
         })?;
         let (date, time) = timestamp();
         let mut pp = Self {
+            validation: None,
             options,
             warnings,
             output: Output::default(),
@@ -588,6 +593,7 @@ impl<'a> Preprocessor<'a> {
                 }
             }
             let builtins = Builtins {
+                validation: self.validation,
                 file: &frame.filename,
                 line_delta: frame.delta,
                 date: &self.date,
@@ -674,6 +680,7 @@ impl<'a> Preprocessor<'a> {
         let groups = &mut frame.input.groups;
         let active = groups.last().is_none_or(|g| g.active);
         let builtins = Builtins {
+            validation: self.validation,
             file: &frame.filename,
             line_delta: frame.delta,
             date: &self.date,
@@ -775,6 +782,9 @@ impl<'a> Preprocessor<'a> {
                     .map_err(|e| {
                         Failure::at(loc, format!("cannot read '{}': {e}", target.display()))
                     })?;
+                if let Some(check) = self.validation {
+                    check.header(&target, included.text());
+                }
                 return Ok(Some(self.open(target, included, installed)));
             }
             "error" => return Err(Failure::at(loc, format!("#error {}", spell(args)))),
@@ -897,7 +907,39 @@ impl<'a> Preprocessor<'a> {
         system: bool,
         next: bool,
     ) -> Option<(PathBuf, bool)> {
-        let _timer = Metric::Lookup.start();
+        let search = Search {
+            path,
+            name,
+            quoted,
+            system,
+            next,
+        };
+        let found = Metric::Lookup.time(|| search.resolve(self.options));
+        // Record even negative __has_include probes and guard-skipped headers.
+        if let Some(check) = self.validation {
+            check.lookup(&search, found.as_ref());
+        }
+        found
+    }
+}
+
+struct Search<'a> {
+    path: &'a Path,
+    name: &'a str,
+    quoted: bool,
+    system: bool,
+    next: bool,
+}
+
+impl Search<'_> {
+    fn resolve(&self, options: &Options) -> Option<(PathBuf, bool)> {
+        let Self {
+            path,
+            name,
+            quoted,
+            system,
+            next,
+        } = *self;
         let name = Path::new(name);
         if name.is_absolute() {
             return name.is_file().then(|| (name.to_owned(), false));
@@ -909,7 +951,7 @@ impl<'a> Preprocessor<'a> {
             }
         }
         let mut skip = next;
-        for dir in &self.options.includes {
+        for dir in &options.includes {
             if skip {
                 skip = path.parent() != Some(dir.as_path());
                 continue;

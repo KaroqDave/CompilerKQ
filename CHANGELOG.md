@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Validate whole-object reuse during incremental compilation. Check
+  source and header bytes, include searches, compiler identity and
+  options, then compare the fresh object and warnings with the previous
+  record. Continue compiling every source. Report decisions in `--stats`.
+
 - Report incremental cache timings and miss reasons in `--stats`.
   Use `tools/large_programs.py --profile-cache` to compare clean builds,
   cache population and three rebuilds of Git, Redis and BusyBox.

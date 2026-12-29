@@ -1209,6 +1209,209 @@ fn check_incremental_error(dir: &Path) {
     assert_eq!(text(&cached.stderr), text(&clean.stderr));
 }
 
+// The validator must observe a real compilation, including diagnostics,
+// regardless of what the previous record predicted.
+fn check_object_decision(dir: &Path, flags: &[&str], decision: &str) {
+    let mut args = vec!["-c", "input.c"];
+    args.extend(flags);
+    let clean = driver(dir, &args);
+    assert!(clean.status.success(), "{}", text(&clean.stderr));
+    let expected = fs::read(dir.join("input.o")).unwrap();
+    args.extend(["--incremental", "cache", "--stats", "-o", "checked.o"]);
+    let checked = driver(dir, &args);
+    let report = text(&checked.stderr);
+    assert!(checked.status.success(), "{report}");
+    assert!(
+        report.starts_with(&format!("{}kqcc: stats (", text(&clean.stderr))),
+        "{report}"
+    );
+    assert!(
+        report.contains(&format!("whole-object {decision}: 1\n")),
+        "{report}"
+    );
+    assert!(report.contains("whole-object mismatches: 0\n"), "{report}");
+    assert!(report.contains("functions emitted: 1\n"), "{report}");
+    assert_eq!(fs::read(dir.join("checked.o")).unwrap(), expected);
+}
+
+#[test]
+fn object_validation_checks_content_search_order_and_options() {
+    let dir = incremental_dir("object-content");
+    let source = include_str!("run/pp_object_inputs.c");
+    let input = dir.join("input.c");
+    fs::write(&input, source).unwrap();
+    for name in ["early", "late"] {
+        fs::create_dir_all(dir.join(name)).unwrap();
+    }
+    let early = dir.join("early/config.h");
+    let optional = dir.join("optional_kqcc.h");
+    for path in [&early, &optional] {
+        if path.exists() {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    fs::write(
+        dir.join("late/config.h"),
+        "#include \"value.h\"\n#warning config\n",
+    )
+    .unwrap();
+    let value = dir.join("late/value.h");
+    fs::write(&value, "#define ADD 2\n").unwrap();
+    let flags = ["-Iearly", "-Ilate", "-DUSE_CONFIG"];
+    let check = |decision| check_object_decision(&dir, &flags, decision);
+    check("misses");
+    check_object_decision(
+        &dir,
+        &["-I", "early", "-Ilate", "-D", "USE_CONFIG"],
+        "matches",
+    );
+
+    let edit = |path: &Path, new: &str| {
+        let before = path.metadata().unwrap();
+        assert_eq!(before.len(), new.len() as u64);
+        fs::write(path, new).unwrap();
+        let modified = before.modified().unwrap();
+        fs::File::open(path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(modified, path.metadata().unwrap().modified().unwrap());
+        check("misses");
+        check("matches");
+    };
+    edit(&input, &source.replace("40", "41"));
+    edit(&value, "#define ADD 3\n");
+
+    // Losing an input must still produce the clean diagnostic. Restoring it
+    // should find the most recent successful record intact.
+    fs::remove_file(&value).unwrap();
+    let mut args = vec!["-c", "input.c"];
+    args.extend(flags);
+    let clean = driver(&dir, &args);
+    args.extend(["--incremental", "cache"]);
+    let failed = driver(&dir, &args);
+    assert_eq!(clean.status.code(), Some(1));
+    assert_eq!(failed.status, clean.status);
+    assert_eq!(failed.stderr, clean.stderr);
+    fs::write(&value, "#define ADD 3\n").unwrap();
+    check("matches");
+
+    fs::write(&early, "#define ADD 4\n").unwrap();
+    check("misses");
+    check("matches");
+    fs::write(&optional, "// existence alone changes __has_include\n").unwrap();
+    check("misses");
+    fs::remove_file(&optional).unwrap();
+    check("misses");
+    let changed = ["-Iearly", "-Ilate", "-DUSE_CONFIG", "-DBASE=10"];
+    check_object_decision(&dir, &changed, "misses");
+    check_object_decision(&dir, &changed, "matches");
+    check_object_decision(
+        &dir,
+        &["-Iearly", "-Ilate", "-DUSE_CONFIG", "-DBASE=10", "-UBASE"],
+        "misses",
+    );
+}
+
+#[test]
+fn object_validation_replays_include_next_and_pragma_once_paths() {
+    use std::os::unix::fs::symlink;
+    let dir = incremental_dir("object-search");
+    for name in ["a", "b", "c"] {
+        fs::create_dir_all(dir.join(name)).unwrap();
+    }
+    fs::write(dir.join("a/chain.h"), "#include_next <chain.h>\n").unwrap();
+    let body = "#pragma once\n+ 1\n";
+    fs::write(dir.join("c/chain.h"), body).unwrap();
+    let earlier = dir.join("b/chain.h");
+    let alias = dir.join("other.h");
+    for path in [&earlier, &alias] {
+        if path.is_symlink() || path.exists() {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    symlink("c/chain.h", &alias).unwrap();
+    fs::write(
+        dir.join("input.c"),
+        "int main(void) { return 40\n#include <chain.h>\n#include \"other.h\"\n; }",
+    )
+    .unwrap();
+    let check = |expected| check_object_decision(&dir, &["-Ia", "-Ib", "-Ic"], expected);
+    check("misses");
+    check("matches");
+    // Same text, different path. The alias now contributes a second time.
+    fs::write(&earlier, body).unwrap();
+    check("misses");
+    check("matches");
+    fs::remove_file(&alias).unwrap();
+    symlink("b/chain.h", alias).unwrap();
+    check("misses");
+}
+
+#[test]
+fn object_validation_tracks_clock_expansions_per_worker() {
+    let dir = incremental_dir("object-clock");
+    fs::write(dir.join("plain.c"), "#if 0\n__TIME__\n#endif\nint x;\n").unwrap();
+    fs::write(
+        dir.join("clock.h"),
+        "#define JOIN(a,b) a ## b\n#define NOW JOIN(__TI, ME__)\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("clock.c"),
+        "#include \"clock.h\"\nchar time[] = NOW;\n",
+    )
+    .unwrap();
+    fs::write(dir.join("date.c"), "char date[] = __DATE__;\n").unwrap();
+    for (jobs, decision) in [("-j1", "misses"), ("-j3", "matches")] {
+        let result = driver(
+            &dir,
+            &[
+                "-c",
+                jobs,
+                "--incremental",
+                "cache",
+                "--stats",
+                "plain.c",
+                "clock.c",
+                "date.c",
+            ],
+        );
+        let report = text(&result.stderr);
+        assert!(result.status.success(), "{report}");
+        assert!(
+            report.contains("whole-object time-dependent: 2\n"),
+            "{report}"
+        );
+        assert!(
+            report.contains(&format!("whole-object {decision}: 1\n")),
+            "{report}"
+        );
+    }
+}
+
+#[test]
+fn object_validation_tracks_compiler_identity_and_raw_sources() {
+    let dir = incremental_dir("object-identity");
+    fs::write(dir.join("input.c"), "int main(void) { return 42; }").unwrap();
+    check_object_decision(&dir, &[], "misses");
+    check_object_decision(&dir, &[], "matches");
+    let other = dir.join("another-kqcc");
+    fs::copy(KQCC, &other).unwrap();
+    let result = run(Command::new(other).current_dir(&dir).args([
+        "--incremental",
+        "cache",
+        "--stats",
+        "-c",
+        "input.c",
+    ]));
+    let report = text(&result.stderr);
+    assert!(result.status.success(), "{report}");
+    assert!(report.contains("whole-object misses: 1\n"), "{report}");
+    check_object_decision(&dir, &[], "misses");
+    check_object_decision(&dir, &[], "matches");
+}
+
 #[test]
 fn incremental_stats_separate_body_checks_from_code_reuse() {
     let dir = incremental_dir("incremental-stats");
