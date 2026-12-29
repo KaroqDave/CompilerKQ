@@ -208,7 +208,31 @@ impl<'a> Stream<'a> {
         }
     }
 
+    pub fn record_alias(&mut self, ty: crate::types::Ty) {
+        if let Some(frame) = self.pp.stack.last_mut() {
+            if !frame.system
+                && matches!(
+                    self.pp.files[frame.input.file as usize].contents,
+                    super::Contents::Shared(_)
+                )
+            {
+                frame.aliases.push(ty);
+            }
+        }
+    }
+
+    pub fn replay_alias(&self, token: Token) -> Option<(Token, crate::types::Ty)> {
+        let out = &self.pp.output;
+        let index = self.pos.checked_sub(1)?;
+        let ty = *out.aliases.get(index / 4)?;
+        if index % 4 != 0 || out.tokens.get(index)?.start != token.start {
+            return None;
+        }
+        Some((*out.tokens.get(index + 2)?, ty))
+    }
+
     fn refill(&mut self) -> Result<(), Error> {
+        self.pp.output.aliases.clear();
         self.pp.output.tokens.clear();
         self.pos = 0;
         // A failure later in a batch must not mask a parser diagnostic on

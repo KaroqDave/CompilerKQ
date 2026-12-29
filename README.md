@@ -27,7 +27,7 @@ gcc and clang.
 | [**KQ Header Tape**](CONTRIBUTING.md#shared-header-scanning) | Available | Shares scanned header tokens across source files while each file applies its own macros and conditional directives. |
 | [**KQ Ripple**](#tracking-and-reusing-work-across-edits) | Available | Traces a change in a macro or declaration to the functions rebuilt and the objects that changed. |
 | [**KQ Capsule**](#tracking-and-reusing-work-across-edits) | Available | Reuses a compiled function when its body and dependencies still match, even if an unrelated declaration changed. |
-| [**KQ Replay**](#tracking-and-reusing-work-across-edits) | Planned · 61 | Restores a header's macro definitions and declarations when its inputs match, skipping repeated preprocessing and parsing. |
+| [**KQ Replay**](#tracking-and-reusing-work-across-edits) | Available | Replays numeric macros and simple typedefs from eligible shared user headers in a multi-file build. |
 
 For example, the [Redis rebuild test](CONTRIBUTING.md#step-49-measurements)
 changed one macro in `server.h`. Only 4 of 137 object files changed.
@@ -268,6 +268,9 @@ syscall
   handling from header lookup, reads and macro expansion.
 - **Parallel compilation** of independent source files with a shared job
   limit. Each file has its own preprocessor, parser and code generator.
+  [KQ Replay](CONTRIBUTING.md#step-61-kq-replay) reuses simple typedefs
+  and numeric macro definitions from small shared user headers when
+  their inputs match.
 - **Incremental compilation** with `--incremental <dir>`. Reuse scanned
   system headers across builds and skip parsing unchanged function bodies
   when their dependencies match. For bodies parsed again, reuse machine
@@ -391,10 +394,10 @@ contents. A match restores the entire object and its warnings. Use
 `objects restored` counts the files that skipped compilation.
 
 On a miss, kqcc can reuse scanned system header tokens after checking
-the bytes. Each source
-still evaluates directives and expands macros independently. For headers
-found through `-I` or next to a user source, the validation record stores
-the contents but kqcc scans the tokens again.
+the bytes. Each source has independent macro state. For headers found
+through `-I` or next to a user source, the validation record stores the
+contents. Within the same invocation, KQ Header Tape shares tokens and
+KQ Replay can restore a header's declarations and macro definitions.
 
 kqcc parses each file's declarations. It can skip a function body when
 both the body and the preceding declarations match. KQ Capsule also
@@ -442,13 +445,14 @@ replaced only after the new one has been written successfully.
 | Stage | File | What it does |
 |-------|------|--------------|
 | Preprocessor | [`src/preprocess.rs`](src/preprocess.rs), [`src/preprocess/`](src/preprocess/) | Expands macros and includes on demand, retaining original source locations. Writes text for `-E`. |
-| Header cache | [`src/preprocess/tape.rs`](src/preprocess/tape.rs), [`disk.rs`](src/preprocess/tape/disk.rs) | Shares scanned headers between workers and saves system headers for incremental builds. |
+| Header cache | [`src/preprocess/tape.rs`](src/preprocess/tape.rs), [`disk.rs`](src/preprocess/tape/disk.rs), [`replay.rs`](src/preprocess/tape/replay.rs) | Shares header tokens and eligible declarations between workers and saves system headers for incremental builds. |
 | Lexer | [`src/lexer.rs`](src/lexer.rs), [`src/scan.rs`](src/scan.rs) | Pulls batches of expanded tokens or scans source bytes directly when preprocessing is unnecessary. Shares byte searches with the preprocessor. |
 | Parser | [`src/parser.rs`](src/parser.rs), [`src/parser/`](src/parser/) | Recursive descent. Checks names, declarations, conversions and constant expressions as it goes. |
 | Extended constants | [`src/extended.rs`](src/extended.rs), [`literal.rs`](src/extended/literal.rs) | Rounds literals and evaluates constant expressions in x87 precision. |
 | Types | [`src/types.rs`](src/types.rs) | Tracks object sizes, alignment, array bounds and struct members. |
 | Syntax tree | [`src/ast.rs`](src/ast.rs) | The tree of one function, as flat arrays that are reused for the next function. |
 | Code generator | [`src/codegen.rs`](src/codegen.rs) | Emits x86-64 machine code from the tree, plus the few instructions that call `main` and exit. |
+| Dependency tracing | [`src/ripple.rs`](src/ripple.rs) | Tracks changes to expanded tokens, declarations and bodies and compares output bytes. |
 | Function cache | [`src/codegen/cache.rs`](src/codegen/cache.rs) | Checks function inputs or resolved trees and restores code and references. |
 | ELF writer | [`src/elf.rs`](src/elf.rs) | Lays out executable code and, when needed, a separate writable data segment with zero-filled storage. |
 | Whole-object validation | [`src/preprocess/validation.rs`](src/preprocess/validation.rs) | Repeats include searches, checks input bytes and restores the object and warnings. |
@@ -539,9 +543,8 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–60 are complete.
-[Step 61](#tracking-and-reusing-work-across-edits) builds on those
-measurements with KQ Replay. See the
+Steps 1–61 are complete. The [speed goals](CONTRIBUTING.md#step-58-speed-goals)
+for tcc and two shared-header rebuilds remain open. See the
 [build results](CONTRIBUTING.md#git-redis-and-busybox)
 and [rebuild measurements](CONTRIBUTING.md#step-50-measurements).
 
@@ -847,13 +850,14 @@ peak memory and cache size, including the cost on a clean build.
       unrelated declaration inserted before a function, a changed field
       offset and a changed calling convention.
       [Results](CONTRIBUTING.md#step-60-kq-capsule).
-- [ ] **61. KQ Replay.** Start with a header whose tokens are already on
+- [x] **61. KQ Replay.** Start with a header whose tokens are already on
       [KQ Header Tape](src/preprocess/tape.rs). Record the effects of
       preprocessing and parsing it, including macro changes and declarations.
       Replay them only when the header, include resolutions and relevant
       compiler state still match. Otherwise process the header normally.
       Test different macro definitions, include order, shadowed names
       and warnings. Compare the time saved with the cost of validation.
+      [Results](CONTRIBUTING.md#step-61-kq-replay).
 
 ### Not planned
 

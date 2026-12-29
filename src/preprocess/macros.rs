@@ -16,7 +16,7 @@ pub(super) struct Macros {
     undefined_builtins: HashSet<String>,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Definition {
     parameters: Option<Parameters>,
     body: Vec<Part>,
@@ -32,7 +32,7 @@ impl Definition {
     }
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 struct Parameters {
     indices: HashMap<Spelling, usize>,
     variadic: bool,
@@ -40,7 +40,7 @@ struct Parameters {
 
 // Keep the spelling and internal whitespace for redefinition checks. Resolve
 // parameter references once, rather than looking them up at each invocation.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Part {
     kind: TokenKind,
     text: Spelling,
@@ -56,7 +56,35 @@ fn is_hash(text: &Spelling) -> bool {
     matches!(text.as_bytes(), b"#" | b"%:")
 }
 
+pub(super) struct SavedMacro {
+    name: Spelling,
+    definition: Definition,
+}
+
 impl Macros {
+    pub(super) fn save_number(&self, name: &Spelling, number: &Spelling) -> Option<SavedMacro> {
+        let (_, definition) = self.definitions.get(name)?;
+        let [part] = definition.body.as_slice() else {
+            return None;
+        };
+        if definition.parameters.is_some() || part.kind != TokenKind::Number || &part.text != number
+        {
+            return None;
+        }
+        Some(SavedMacro {
+            name: name.clone(),
+            definition: definition.clone(),
+        })
+    }
+
+    pub(super) fn restore(&mut self, saved: &SavedMacro) {
+        let (bucket, bit) = Self::initial(&saved.name);
+        self.initials[bucket] |= bit;
+        self.definitions
+            .insert(saved.name.clone(), (self.next_id, saved.definition.clone()));
+        self.next_id += 1;
+    }
+
     pub(super) fn define(
         &mut self,
         tokens: &[Token],

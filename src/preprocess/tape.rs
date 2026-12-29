@@ -2,6 +2,7 @@
 //! has its own file number, conditional stack, macro expansion and #line map.
 
 mod disk;
+mod replay;
 
 use super::tokens::{LineKind, Lines, Selection};
 use super::{Failure, Group, Loc, Token};
@@ -133,6 +134,7 @@ const PAGE_BYTES: usize = 4096;
 pub(super) struct Header {
     text: String,
     tape: Tape,
+    replay: OnceLock<Option<replay::Replay>>,
 }
 
 enum Tape {
@@ -152,6 +154,7 @@ impl Header {
                 return Self {
                     text,
                     tape: Tape::Saved(saved),
+                    replay: OnceLock::new(),
                 };
             }
             Some(path)
@@ -163,6 +166,7 @@ impl Header {
         Self {
             text,
             tape: Tape::Pages { pages, pending },
+            replay: OnceLock::new(),
         }
     }
 }

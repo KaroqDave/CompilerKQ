@@ -128,6 +128,27 @@ impl<'a> Parser<'a, '_> {
             if let Some(cache) = cache.as_deref_mut() {
                 cache.declaration(&self.lexer, self.tok);
             }
+            // A replay still goes through the current scope. A pre-existing
+            // binding needs the usual redeclaration checks and diagnostics.
+            if self.tok.kind == TokenKind::KwTypedef {
+                if let Some((token, ty)) = self.lexer.replay_alias(self.tok) {
+                    let name = self.text(token);
+                    if self.visible_name(name).is_none()
+                        && !self.globals.contains_key(name)
+                        && !self.func_ids.contains_key(name)
+                    {
+                        if let Some(trace) = cache.as_deref().and_then(|c| c.trace.as_ref()) {
+                            trace.borrow_mut().name(name);
+                        }
+                        self.add_typedef(token, ty)?;
+                        for _ in 0..4 {
+                            self.bump()?;
+                        }
+                        crate::stats::Metric::Aliases.add(1);
+                        continue;
+                    }
+                }
+            }
             // An empty declaration often remains after macro expansion.
             if self.eat(TokenKind::Semi)? {
                 continue;
@@ -167,6 +188,7 @@ impl<'a> Parser<'a, '_> {
                 }
                 if typedef {
                     self.add_typedef(token, ty)?;
+                    self.lexer.record_alias(ty);
                 } else if is_function {
                     let id = self.declare_function(token, ty)?;
                     if self.tok.kind == TokenKind::Redirect && storage == Some(TokenKind::KwExtern)

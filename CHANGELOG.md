@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Replay simple user headers from KQ Header Tape during multi-file
+  compilation. Recheck macro state and scope before reusing declarations.
+  Report validation time and replay counts with `--stats`.
+
 - Store symbol dependencies with KQ Capsule. Rebind calls and references by
   name and reuse eligible functions across an unrelated declaration insertion.
 

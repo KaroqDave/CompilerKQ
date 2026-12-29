@@ -1508,6 +1508,73 @@ so use these samples for diagnosis rather than speed targets.
 
 All objects and diagnostics matched clean builds for the same inputs.
 
+#### Step 61 KQ Replay
+
+In a multi-input compilation, a shared user header can now carry a
+record of its first inclusion. The record belongs to the in-memory
+[Header Tape](#shared-header-scanning) entry for that resolved path.
+Keep the first version narrow. A header fits on one 4,096-byte tape
+page and contains one or more simple typedefs, optionally mixed with
+numeric object-like macro definitions. Use one declaration or directive
+per logical line. Supported base types are `char`, `int`, `long`, `float`
+and `double`. Only these built-in type IDs are copied across parsers.
+
+Capture the actual macro replacements and the types registered by the
+first parser. Check them against the scanned page. On another inclusion,
+perform the usual include search, guard and depth checks. Verify that
+none of the relevant names is already a macro before installing any
+definitions. Preserve the tokens with fresh file numbers and offsets.
+A file-scope declaration with a new name can apply its saved type
+directly. A name already in scope or an include inside a function
+goes through normal parsing. Nested includes, conditionals, warning
+directives and system headers keep their normal processing. A new
+invocation starts with a new in-memory tape. The disk cache still
+validates header contents and include resolutions.
+
+Use `--stats` to see headers and typedefs replayed, plus recording
+and validation time. Force one worker with `-j1` for repeatable counts.
+With parallel workers an inclusion that arrives before the record is
+ready can simply run the normal path.
+
+**Focused comparison.** Compile 48 files in one `-j1 -c` invocation.
+Each includes the same 3,430-byte header containing `#define CONSTANT 42`
+and 160 lines of the form `typedef int Value0;`, numbered from 0 to 159.
+File i defines `Valuei fi(void) {return CONSTANT;}` with i replaced by
+the file number. Alternate steps 60 and 61 on CPU 2 for one warm-up
+and 21 timed rounds without stats. Compare all 48 objects byte for
+byte after each run. Use a separate stats pass for validation and RSS.
+
+| Project runs | Step 60 ms (range) | Step 61 ms (range) | Record ms | Validate ms | RSS KiB, before / after |
+|---|---:|---:|---:|---:|---:|
+| Concurrent | 80.74 (36.07–223.86) | 73.17 (37.58–245.97) | 0.064 | 0.914 | 2,472 / 2,568 |
+| Finished | 35.88 (26.08–207.71) | 32.40 (22.17–78.61) | 0.083 | 2.412 | 2,472 / 2,564 |
+
+The first run overlapped the project profiles. Repeat after they
+finish to show the effect of load. All objects matched. Both runs
+replayed 47 inclusions and 7,520 typedefs. The medians fell by
+7.57 ms and 3.47 ms including validation. The validation timer
+covers preprocessor checks. Name checks are part of parsing. The
+ranges overlap, so the magnitude of the speedup is uncertain.
+
+The [step 58](#step-58-speed-goals) project workloads use one process
+per source file, so these runs measure the cost when no shared header
+is available to replay.
+
+One instrumented pass per case on the [step 50 VM](#step-50-measurements).
+Times in seconds sum serial compiler invocations, including startup.
+Peak memory is the largest RSS in MiB for one invocation. Cache sizes
+are decimal MB after population. Each cell for a build shows time / peak
+memory. Projects ran concurrently on CPUs 1–3. Shared VM load varies,
+so use these samples for diagnosis rather than speed targets.
+
+| Project | Clean | Populate | Unchanged | Source edit | Header edit | Cache MB |
+|---|---:|---:|---:|---:|---:|---:|
+| Git | 54.342 / 9.48 | 38.347 / 15.01 | 6.047 / 6.38 | 5.332 / 12.73 | 44.674 / 16.90 | 700.8 |
+| Redis | 14.273 / 10.59 | 20.797 / 14.61 | 2.956 / 6.50 | 2.395 / 15.50 | 8.964 / 15.54 | 150.0 |
+| BusyBox | 72.485 / 25.00 | 43.331 / 29.12 | 6.653 / 5.88 | 10.775 / 15.23 | 42.508 / 30.34 | 869.9 |
+
+All objects and diagnostics matched clean builds for the same inputs.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

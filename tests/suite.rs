@@ -2740,3 +2740,157 @@ fn capsules_reject_new_shadowing_and_initialized_storage() {
     fs::write(&file, format!("int other = 1;\nint local;\n{src}")).unwrap();
     check_incremental_object(&dir, 0);
 }
+
+#[test]
+fn replay_checks_macro_state_and_include_order() {
+    let dir = incremental_dir("replay");
+    fs::create_dir_all(dir.join("pp")).unwrap();
+    fs::write(dir.join("pp/replay.h"), include_str!("run/pp/replay.h")).unwrap();
+    fs::write(dir.join("first.c"), include_str!("run/pp_replay.c")).unwrap();
+    fs::write(dir.join("names.h"), "#define Score Renamed\n").unwrap();
+    let include = "#include \"pp/replay.h\"\n";
+    let names = "#include \"names.h\"\n";
+    for (before, after, hits) in [
+        ("", "", 1),
+        (names, "", 0),
+        ("", names, 1),
+        ("#define BONUS 2\n", "", 0),
+    ] {
+        let source = format!("{before}{include}{after}Count other(void) {{ return BONUS; }}");
+        fs::write(dir.join("second.c"), source).unwrap();
+        let clean = driver(&dir, &["-c", "second.c", "-o", "ref.o"]);
+        assert!(clean.status.success(), "{}", text(&clean.stderr));
+        for mode in [
+            vec![],
+            vec!["--incremental", "cache", "--verify-objects", "--ripple"],
+        ] {
+            let mut args = vec!["--stats", "-j1", "-c", "first.c", "second.c"];
+            args.extend(mode);
+            let out = driver(&dir, &args);
+            let stats = text(&out.stderr);
+            assert!(out.status.success(), "{stats}");
+            assert!(
+                stats.contains(&format!("headers replayed: {hits}\n")),
+                "{stats}"
+            );
+            assert!(
+                stats.contains(&format!("typedefs replayed: {}\n", 2 * hits)),
+                "{stats}"
+            );
+            assert_eq!(
+                fs::read(dir.join("second.o")).unwrap(),
+                fs::read(dir.join("ref.o")).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn replay_preserves_diagnostics_and_local_bindings() {
+    let dir = incremental_dir("replay-diagnostics");
+    let include = "#include \"common.h\"\n";
+    let header = include_str!("run/pp/replay.h");
+    fs::write(dir.join("first.c"), format!("{include}Score first;")).unwrap();
+    for (prefix, body, ok) in [
+        ("int Score;\n", "", false),
+        ("typedef double Count;\n", "", false),
+        ("#define BONUS 7\n", "", false),
+        ("int f(void) {\n", "Score x = BONUS; return x; }", true),
+        ("", "int g(void) {return missing;}", false),
+    ] {
+        fs::write(dir.join("common.h"), header).unwrap();
+        fs::write(dir.join("second.c"), format!("{prefix}{include}{body}")).unwrap();
+        let single = driver(&dir, &["-c", "second.c", "-o", "ref.o"]);
+        assert_eq!(single.status.success(), ok, "{}", text(&single.stderr));
+        for jobs in ["-j1", "-j2"] {
+            let result = driver(&dir, &[jobs, "-c", "first.c", "second.c"]);
+            assert_eq!(result.status, single.status);
+            assert_eq!(text(&result.stderr), text(&single.stderr));
+            if ok {
+                assert_eq!(
+                    fs::read(dir.join("ref.o")).unwrap(),
+                    fs::read(dir.join("second.o")).unwrap()
+                );
+            }
+        }
+    }
+    fs::write(dir.join("second.c"), format!("{include}Count second;")).unwrap();
+    for extra in [
+        "#warning observe\n",
+        "#include \"nested.h\"\n",
+        "#ifdef FOO\n#endif\n",
+    ] {
+        fs::write(dir.join("nested.h"), "#warning nested\n").unwrap();
+        fs::write(dir.join("common.h"), format!("{header}{extra}")).unwrap();
+        let mut warnings = Vec::new();
+        for src in ["first.c", "second.c"] {
+            warnings.extend(driver(&dir, &["-c", src]).stderr);
+        }
+        let out = driver(&dir, &["-j1", "-c", "first.c", "second.c", "--stats"]);
+        let stats = text(&out.stderr);
+        assert!(
+            out.status.success() && stats.contains("headers replayed: 0\n"),
+            "{stats}"
+        );
+        assert_eq!(
+            stats.split_once("kqcc: stats").unwrap().0.as_bytes(),
+            warnings
+        );
+    }
+}
+
+#[test]
+fn replay_uses_the_resolved_header_and_current_contents() {
+    let dir = incremental_dir("replay-resolution");
+    let header = include_str!("run/pp/replay.h");
+    for sub in ["early", "late"] {
+        fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    let less = dir.join("late/shared.h");
+    fs::write(&less, header).unwrap();
+    let more = dir.join("early/shared.h");
+    if more.exists() {
+        fs::remove_file(&more).unwrap();
+    }
+    for name in ["one", "two"] {
+        fs::write(
+            dir.join(format!("{name}.c")),
+            format!("#include <shared.h>\nScore {name}(void) {{return BONUS;}}"),
+        )
+        .unwrap();
+    }
+    let build = || {
+        let out = driver(
+            &dir,
+            &[
+                "--incremental",
+                "cache",
+                "--stats",
+                "-j1",
+                "-Iearly",
+                "-Ilate",
+                "-c",
+                "one.c",
+                "two.c",
+            ],
+        );
+        let stats = text(&out.stderr);
+        assert!(
+            out.status.success() && stats.contains("headers replayed: 1\n"),
+            "{stats}"
+        );
+        let clean = driver(&dir, &["-Iearly", "-Ilate", "-c", "two.c", "-o", "ref.o"]);
+        assert!(clean.status.success());
+        let bytes = fs::read(dir.join("two.o")).unwrap();
+        assert_eq!(bytes, fs::read(dir.join("ref.o")).unwrap());
+        bytes
+    };
+    let original = build();
+    fs::write(&more, header.replace("BONUS 2", "BONUS 3")).unwrap();
+    let changed = build();
+    assert_ne!(original, changed);
+    let time = more.metadata().unwrap().modified().unwrap();
+    fs::write(&more, header.replace("BONUS 2", "BONUS 4")).unwrap();
+    fs::File::open(&more).unwrap().set_modified(time).unwrap();
+    assert_ne!(changed, build());
+}

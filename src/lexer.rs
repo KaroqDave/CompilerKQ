@@ -179,6 +179,20 @@ impl<'a, 'input> Lexer<'a, 'input> {
         &self.src[start as usize..][..token.len as usize]
     }
 
+    pub fn record_alias(&mut self, ty: crate::types::Ty) {
+        if let Input::Stream(stream) = &mut self.input {
+            stream.record_alias(ty);
+        }
+    }
+
+    pub fn replay_alias(&self, token: Token) -> Option<(Token, crate::types::Ty)> {
+        if let Input::Stream(stream) = &self.input {
+            stream.replay_alias(token)
+        } else {
+            None
+        }
+    }
+
     pub fn declaration_start(&self, token: Token, base: usize) -> usize {
         match &self.input {
             Input::Source => token.start as usize - base,

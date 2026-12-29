@@ -85,6 +85,7 @@ struct Output {
     bytes: Vec<u8>,
     base: u32,
     tokens: Vec<lexer::Token>,
+    aliases: Vec<crate::types::Ty>,
     locations: Vec<(u32, Loc)>,
     last_line: Option<u32>,
 }
@@ -235,6 +236,7 @@ impl Guard {
 }
 
 struct Frame {
+    aliases: Vec<crate::types::Ty>,
     path: PathBuf,
     filename: String,
     delta: i64,
@@ -549,6 +551,7 @@ impl<'a> Preprocessor<'a> {
             remaps: Vec::new(),
         });
         Frame {
+            aliases: Vec::new(),
             path,
             filename,
             delta: 0,
@@ -623,6 +626,9 @@ impl<'a> Preprocessor<'a> {
                     return Ok(());
                 }
                 self.boundary(raw)?;
+                if !self.output.aliases.is_empty() {
+                    return Ok(());
+                }
                 continue;
             };
             if token.text.as_bytes() == b"_Pragma" {
@@ -656,12 +662,31 @@ impl<'a> Preprocessor<'a> {
             frame.input.boundary = false;
             self.stack.push(frame);
             if let Some(child) = include {
+                // Lookup, guard, once and depth checks have already run.
+                let file = child.input.file;
+                if !raw
+                    && !child.system
+                    && self.rescan.idle()
+                    && self.output.tokens.is_empty()
+                    && self.files[file as usize].contents.replay(
+                        file,
+                        &mut self.macros,
+                        &mut self.output,
+                    )
+                {
+                    return Ok(());
+                }
                 self.stack.push(child);
             }
             return Ok(());
         }
         if let Some(g) = input.groups.last() {
             return Err(Failure::at(g.loc, "unterminated conditional directive"));
+        }
+        if !raw && !frame.system && input.file != 0 {
+            self.files[input.file as usize]
+                .contents
+                .record(&self.macros, &frame.aliases);
         }
         if let Guard::Closed(name) = std::mem::replace(&mut input.guard, Guard::None) {
             self.guards.insert(frame.path, name);
