@@ -6,7 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+## 0.1.0 - 2026-12-29
+
 ### Changed
+
+- Publish [kqcc v0.1.0](https://github.com/KaroqDave/CompilerKQ/releases/tag/v0.1.0)
+  for x86-64 Linux. See the [installation instructions](README.md#install-v010),
+  [known limitations](README.md#known-limitations) and
+  [verification results](CONTRIBUTING.md#step-75-release-verification).
 
 - Automate [tagged release packaging](CONTRIBUTING.md#step-74-tagged-release-builds)
   and run the extracted compiler on Debian 12 and 13.

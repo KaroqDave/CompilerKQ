@@ -2132,6 +2132,55 @@ version check, dependency generation, object restoration, linking and
 program execution on Debian 12 and 13 slim images. The highest required
 glibc symbol version in the trial binary was 2.34.
 
+#### Step 75 release verification
+
+For [v0.1.0](https://github.com/KaroqDave/CompilerKQ/releases/tag/v0.1.0),
+start with the [setup checks](#setup) on stable and Rust 1.85.
+Build both profiles before running the standalone tests.
+
+```sh
+cargo build --locked
+cargo build --release --locked
+python3 tools/test_benchmark.py
+python3 tools/random_programs.py --count 2000
+python3 tools/malformed_inputs.py --kqcc target/debug/kqcc
+python3 tools/malformed_inputs.py --kqcc target/release/kqcc
+python3 tools/check_alignment.py tests/run/calls.c tests/run/stack_arguments.c
+```
+
+The final review covered compiler changes through `123c36d` and
+packaging through `21a2121`. Both Rust toolchains passed 13 unit and
+76 integration tests. The benchmark tools passed 13 tests. All 2,000
+generated programs agreed with gcc. Each compiler profile handled
+5,000 malformed inputs without crashing. The debugger found all 59
+function entries aligned.
+
+Lua 5.4.8 and SQLite 3.50.4 passed the [cross-compiler checks](tools/real_programs.py).
+The [zlib and bzip2 tests](#step-73-compression-programs-and-diagnostics)
+also passed. The final `--profile-cache` check reused the configured
+[step 62 trees and compiler arguments](#step-62-reproducible-baselines).
+Object bytes and diagnostics matched clean builds in every case.
+The table counts whole objects restored from cache. Each edit starts
+from the original populated cache.
+
+| Project | Sources | Unchanged | One source edited | Shared header edited |
+|---|---:|---:|---:|---:|
+| Git | 406 | 406 | 405 | 0 |
+| Redis | 137 | 137 | 136 | 78 |
+| BusyBox | 571 | 571 | 570 | 5 |
+
+For performance, use the two [incremental](#step-67-incremental-verification)
+and [serial](#step-71-serial-verification) comparisons on their recorded
+revisions. The final correctness checks do not replace those timings.
+The [open goals](TODO.md#open-performance-goals) include the tcc
+comparison and shared-header rebuild times for Git and BusyBox.
+
+After review, tag the tested commit, follow the
+[packaging procedure](#step-74-tagged-release-builds) and verify that
+the archive's `BUILDINFO` matches the tag. Publish the archive and
+checksum together. Test the [installation commands](README.md#install-v010)
+with the downloaded files.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

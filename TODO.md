@@ -2,10 +2,10 @@
 
 ## Roadmap
 
-See the [README roadmap](README.md#roadmap) for the next step and
-the plan through the first public release. The
+The [README roadmap](README.md#roadmap) covers steps 1–75 through
+v0.1.0. The remaining performance goals are below. Use the
 [step 62 baselines](CONTRIBUTING.md#step-62-reproducible-baselines)
-record the compiler and methodology for the next comparisons.
+to reproduce the comparisons.
 
 ## Open performance goals
 

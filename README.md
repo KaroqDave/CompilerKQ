@@ -13,8 +13,9 @@ is to compile as fast as possible; making the compiled program fast is left to
 gcc and clang.
 
 > [!NOTE]
-> **kqcc is at an early stage.** It supports a growing subset of C11,
-> including floating point, callbacks, variadic functions and aggregate
+> **[Install v0.1.0](#install-v010)** on x86-64 Linux. This first
+> release supports a subset of C11 including floating point, callbacks,
+> variadic functions and aggregate
 > initialisers. Only system declarations using supported types are available.
 > See [what works today](#what-works-today) and the [roadmap](#roadmap).
 
@@ -29,10 +30,9 @@ gcc and clang.
 | [**KQ Capsule**](CONTRIBUTING.md#step-60-kq-capsule) | Available | Reuses a compiled function when its body and dependencies still match, even if several unrelated declarations changed. |
 | [**KQ Replay**](CONTRIBUTING.md#step-61-kq-replay) | Available | Replays numeric macros and simple typedefs from eligible shared user headers in a multi-file build. |
 
-For example, the [Redis rebuild test](CONTRIBUTING.md#step-49-measurements)
-changed one macro in `server.h`. Only 4 of 137 object files changed.
-[KQ Ripple](CONTRIBUTING.md#step-59-kq-ripple) traced that change to
-four translation units. The compiler parsed 1,454 bodies again and
+In the [Redis rebuild test](CONTRIBUTING.md#step-66-parsing-after-header-edits),
+changing one macro in `server.h` affected 4 of 137 object files.
+The compiler skipped 5,905 function bodies, parsed 129 again and
 regenerated machine code for seven functions.
 
 ## Examples
@@ -274,9 +274,10 @@ syscall
   stage timings, token and macro counts, allocations and peak resident memory.
   The [stdio profile](CONTRIBUTING.md#step-51-profiles) separates directive
   handling from header lookup, reads and macro expansion.
-- **[Release packages](CONTRIBUTING.md#step-74-tagged-release-builds)**
-  for x86-64 Linux include the compiler, licence, sample and build
-  information. The packaging script tests the archive on Debian 12 and 13.
+- **[v0.1.0](https://github.com/KaroqDave/CompilerKQ/releases/tag/v0.1.0)**
+  includes the compiler, licence, sample, documentation and build information.
+  The [packaging script](CONTRIBUTING.md#step-74-tagged-release-builds)
+  tests the archive on Debian 12 and 13.
 - **[Makefile support](CONTRIBUTING.md#step-72-makefile-compatibility)**
   for compiling single sources with `-MMD` and user-header dependencies.
   The Lua Makefile builds with adjusted compiler and linker flags.
@@ -318,22 +319,26 @@ syscall
   import functions and data from glibc, libdl (`-ldl`), libm (`-lm`), libresolv (`-lresolv`)
   and zlib (`-lz`). Use `-c` to keep the relocatable objects.
 
-Other differences from C11:
+### Known limitations
 
 - This is not a conforming C11 implementation. In particular, complex
   numbers, `_Atomic` and thread-local storage
   are unsupported. Type qualifiers are accepted but not enforced.
 - Layout pragmas such as `#pragma pack` are rejected.
-
 - A parameter list written `()` means no parameters, as `(void)` does. That is
   the C23 rule, and what gcc 15 and later do by default.
 - Expressions and statements may nest 10,000 levels deep. `a + b + c` counts
   as two levels.
+- The built-in linker produces fixed-address executables without stack
+  protectors. Avoid using them to process untrusted input. Read the
+  [security policy](SECURITY.md) before compiling untrusted sources.
 
 ## Requirements
 
 - x86-64 Linux. kqcc itself and the programs it produces run nowhere else.
-- [Rust](https://www.rust-lang.org/tools/install) 1.85 or newer, to build it.
+- The prebuilt compiler needs glibc 2.34 or newer and `libgcc_s.so.1`.
+  Building from source needs [Rust](https://www.rust-lang.org/tools/install)
+  1.85 or newer.
 - System includes use the installed glibc and gcc development headers.
   kqcc looks for compiler headers under `/usr/lib/gcc` and falls back to
   asking gcc for its include directory. Linking uses no external tools.
@@ -343,12 +348,39 @@ Other differences from C11:
   newer, zlib and glibc resolver development files, gcc, GNU `ar`,
   GNU `timeout` and `sh`.
 
+## Install v0.1.0
+
+Download the archive and checksum from the
+[GitHub release](https://github.com/KaroqDave/CompilerKQ/releases/tag/v0.1.0).
+Run these commands in a fresh directory. The supplied example works
+without development headers.
+
+```sh
+base=https://github.com/KaroqDave/CompilerKQ/releases/download/v0.1.0
+name=kqcc-v0.1.0-x86_64-linux-gnu
+curl -fLO "$base/$name.tar.gz" &&
+curl -fLO "$base/$name.tar.gz.sha256" &&
+sha256sum --check "$name.tar.gz.sha256" &&
+tar -xzf "$name.tar.gz" &&
+install -Dm755 "$name/kqcc" "$HOME/.local/bin/kqcc" &&
+export PATH="$HOME/.local/bin:$PATH" &&
+kqcc --version &&
+kqcc "$name/hello.c" -o hello &&
+./hello
+```
+
+Expect `kqcc 0.1.0` and `Hello from kqcc`. Keep `$HOME/.local/bin`
+on your shell's `PATH` for future sessions.
+
 ## Build
+
+To build the same release from source, check out its tag.
 
 ```sh
 git clone https://github.com/KaroqDave/CompilerKQ.git
 cd CompilerKQ
-cargo build --release
+git checkout v0.1.0
+cargo build --release --locked
 ```
 
 The compiler is then at `target/release/kqcc`. To put it on your `PATH`
@@ -531,6 +563,7 @@ to start compilation and stage atomic output replacements.
 | Syntax tree | [`src/ast.rs`](src/ast.rs) | The tree of one function, as flat arrays that are reused for the next function. |
 | Code generator | [`src/codegen.rs`](src/codegen.rs) | Emits x86-64 machine code from the tree, plus the few instructions that call `main` and exit. |
 | Dependency tracing | [`src/ripple.rs`](src/ripple.rs) | Tracks changes to expanded tokens, declarations and bodies and compares output bytes. |
+| Make dependencies | [`src/dependencies.rs`](src/dependencies.rs) | Writes rules for the source and user headers requested with `-MMD`. |
 | Function cache | [`src/codegen/cache.rs`](src/codegen/cache.rs) | Checks function inputs or resolved trees and restores code and references. |
 | ELF writer | [`src/elf.rs`](src/elf.rs) | Lays out executable code and, when needed, a separate writable data segment with zero-filled storage. |
 | Whole-object validation | [`src/preprocess/validation.rs`](src/preprocess/validation.rs) | Repeats include searches, checks input bytes and restores the object and warnings. |
@@ -572,6 +605,9 @@ the scripts in [`tools`](tools), which compare kqcc with gcc on random
 programs and check things the test suite cannot see.
 
 ## Compilation benchmarks
+
+These results measure how long each compiler took to build the programs.
+Each report identifies the revision tested.
 
 The [step 71 comparison](CONTRIBUTING.md#step-71-serial-verification)
 repeated five serial builds on a shared EPYC VM. kqcc beat gcc and
@@ -626,14 +662,14 @@ differ, so compare compilers within each run.
 In [step 53](CONTRIBUTING.md#step-53-benchmarks) on the same VM, kqcc
 beat tcc on Return 42 and the generated program. The closest loss was
 stdio at 4.509 ms against 3.817 ms. The generated program changed
-places with tcc between runs, and kqcc still needs a third win.
+places with tcc between runs.
 
 Use `tools/benchmark.py --extended` to measure startup, repeated system
 headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–74 are complete. [Step 75](#first-public-release) is next.
+Steps 1–75 are complete.
 See the [performance goals](TODO.md#open-performance-goals) and
 [build results](CONTRIBUTING.md#git-redis-and-busybox).
 
@@ -1025,9 +1061,10 @@ peak memory and cache size, including the cost on a clean build.
       binaries from a tagged revision. Package the licence and checksums,
       then test the packaged compiler on a clean system.
       [Results](CONTRIBUTING.md#step-74-tagged-release-builds).
-- [ ] **75. Publish v0.1.0.** Run the release checks, publish the
+- [x] **75. Publish v0.1.0.** Run the release checks, publish the
       binaries and document installation, supported C features, known
       limitations and measured performance, including any missed goals.
+      [Results](CONTRIBUTING.md#step-75-release-verification).
 
 ### Not planned
 

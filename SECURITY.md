@@ -47,7 +47,8 @@ build software that handles untrusted input.
 
 ## Supported Versions
 
-Only the latest commit on `main` receives fixes. There are no releases yet.
+Only the latest commit on `main` receives fixes. The first release is
+[v0.1.0](https://github.com/KaroqDave/CompilerKQ/releases/tag/v0.1.0).
 
 ## Reporting a Vulnerability
 
