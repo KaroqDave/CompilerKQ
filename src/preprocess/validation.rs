@@ -1,6 +1,5 @@
-//! Predict whole-object reuse without ever supplying a cached object to the
-//! driver. Replay the previous lookup requests before preprocessing, then
-//! compare the complete record with what this compilation actually saw.
+//! Restore only after replaying every lookup and checking exact input bytes.
+//! Verification mode compares the full record after normal compilation.
 
 use super::{Options, Search};
 use crate::cache::{checksum, header};
@@ -9,7 +8,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 const LOOKUP: u8 = 1;
@@ -20,8 +21,14 @@ pub struct Validation {
     path: PathBuf,
     record: RefCell<Vec<u8>>,
     seen: RefCell<HashSet<PathBuf>>,
-    candidate: Option<Vec<u8>>,
+    candidate: Option<(Restored, Vec<u8>)>,
     pub(super) clock: Cell<bool>,
+}
+
+struct Restored {
+    object: Vec<u8>,
+    warnings: Vec<String>,
+    headers: crate::InputFiles,
 }
 
 fn put(out: &mut Vec<u8>, bytes: &[u8]) {
@@ -78,7 +85,7 @@ impl Validation {
         put(&mut record, src);
         let candidate = fs::read(&path)
             .ok()
-            .filter(|bytes| validate(bytes, &record, options).is_some());
+            .and_then(|bytes| Some((validate(&bytes, &record, options)?, bytes)));
         Some(Self {
             path,
             record: RefCell::new(record),
@@ -86,6 +93,16 @@ impl Validation {
             candidate,
             clock: Cell::new(false),
         })
+    }
+
+    pub fn restore(&mut self, options: &Options, warnings: &mut Vec<String>) -> Option<Vec<u8>> {
+        let (hit, _) = self.candidate.take()?;
+        // A hit still protects every included file against output and cache writes.
+        options.headers.lock().unwrap().extend(hit.headers);
+        warnings.extend(hit.warnings);
+        Metric::ObjectMatch.add(1);
+        Metric::ObjectRestored.add(1);
+        Some(hit.object)
     }
 
     pub(super) fn lookup(&self, search: &Search<'_>, found: Option<&(PathBuf, bool)>) {
@@ -118,7 +135,7 @@ impl Validation {
             put(&mut out, warning.as_bytes());
         }
         out.extend(checksum(&out).to_le_bytes());
-        if let Some(previous) = self.candidate {
+        if let Some((_, previous)) = self.candidate {
             if previous == out {
                 Metric::ObjectMatch.add(1);
                 return None;
@@ -132,13 +149,14 @@ impl Validation {
     }
 }
 
-fn validate(bytes: &[u8], prefix: &[u8], options: &Options) -> Option<()> {
+fn validate(bytes: &[u8], prefix: &[u8], options: &Options) -> Option<Restored> {
     let (data, sum) = bytes.split_last_chunk()?;
     let mut input = data.strip_prefix(prefix)?;
     if checksum(data) != u64::from_le_bytes(*sum) {
         return None;
     }
     let mut current = Vec::new();
+    let mut headers = crate::InputFiles::new();
     loop {
         let (&kind, rest) = input.split_first()?;
         input = rest;
@@ -161,16 +179,32 @@ fn validate(bytes: &[u8], prefix: &[u8], options: &Options) -> Option<()> {
             HEADER => {
                 let path = Path::new(OsStr::from_bytes(take(&mut input)?));
                 let expected = take(&mut input)?;
-                if !path.is_file() || fs::read(path).ok()? != expected {
+                let mut file = fs::File::open(path).ok()?;
+                let info = file.metadata().ok()?;
+                if !info.is_file() || info.len() != expected.len() as u64 {
                     return None;
                 }
+                current.clear();
+                file.read_to_end(&mut current).ok()?;
+                if current != expected {
+                    return None;
+                }
+                headers.insert((info.dev(), info.ino()));
             }
             OUTPUT => {
-                take(&mut input)?;
-                while !input.is_empty() {
-                    take(&mut input)?;
+                let object = take(&mut input)?;
+                if !object.starts_with(b"\x7fELF") {
+                    return None;
                 }
-                return Some(());
+                let mut warnings = Vec::new();
+                while !input.is_empty() {
+                    warnings.push(std::str::from_utf8(take(&mut input)?).ok()?.to_owned());
+                }
+                return Some(Restored {
+                    object: object.to_vec(),
+                    warnings,
+                    headers,
+                });
             }
             _ => return None,
         }

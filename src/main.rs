@@ -45,7 +45,8 @@ options:
   -I <dir>       search <dir> before system headers
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
-  --incremental <dir>  reuse scanned system headers and unchanged functions
+  --incremental <dir>  reuse objects, system headers and functions
+  --verify-objects  recompile and verify whole-object matches
   --stats        report compilation times and counters on stderr
   -h, --help     show this help
   -V, --version  show the version";
@@ -69,6 +70,7 @@ struct Options {
     groups: Vec<std::ops::Range<usize>>,
     libraries: Vec<&'static str>,
     stats: bool,
+    verify_objects: bool,
     incremental: Option<PathBuf>,
     output: Option<PathBuf>,
     mode: Mode,
@@ -279,14 +281,19 @@ fn process(
     else {
         return translate(input, src, opts, warnings, None, None).map(Compiled::plain);
     };
-    let mut bytes = Default::default();
-    let mut cache = Cache::open(dir, input, &mut bytes)
-        .map_err(|e| format!("kqcc: error: cannot read function cache for '{input}': {e}"))?;
-    let check = if opts.mode == Mode::Object || opts.inputs.len() > 1 {
+    let mut check = if opts.mode == Mode::Object || opts.inputs.len() > 1 {
         Metric::ObjectCheck.time(|| Validation::start(dir, input, &src, &opts.pp))
     } else {
         None
     };
+    if let Some(record) = check.as_mut().filter(|_| !opts.verify_objects) {
+        if let Some(object) = record.restore(&opts.pp, warnings) {
+            return Ok(Compiled::plain(Product::Object(object)));
+        }
+    }
+    let mut bytes = Default::default();
+    let mut cache = Cache::open(dir, input, &mut bytes)
+        .map_err(|e| format!("kqcc: error: cannot read function cache for '{input}': {e}"))?;
     let product = translate(input, src, opts, warnings, Some(&mut cache), check.as_ref())?;
     let validation = check
         .and_then(|check| Metric::ObjectCheck.time(|| check.finish(product.bytes(), warnings)));
@@ -377,6 +384,7 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
     let mut groups = Vec::new();
     let mut group = None;
     let mut stats = false;
+    let mut verify_objects = false;
     let mut incremental = None;
     let mut output = None;
     let mut mode = Mode::Executable;
@@ -426,6 +434,8 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
                 .filter(|s| !s.is_empty())
                 .ok_or("missing directory after '--incremental'")?;
             incremental = Some(PathBuf::from(dir));
+        } else if arg == "--verify-objects" {
+            verify_objects = true;
         } else if arg == "--stats" {
             stats = true;
         } else if arg.starts_with("-j")
@@ -502,6 +512,7 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
         libraries,
         groups,
         stats,
+        verify_objects,
         incremental,
         output,
         mode,

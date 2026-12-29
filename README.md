@@ -274,9 +274,8 @@ syscall
   time spent validating inputs and reasons for cache misses. The
   [cache profiles](CONTRIBUTING.md#step-54-cache-profiles) show how much
   work remains even when every function reuses its machine code.
-  kqcc also [checks whole-object reuse](CONTRIBUTING.md#step-55-whole-file-validation)
-  by comparing predictions with the newly compiled objects and warnings.
-  Every source still compiles.
+  On a [whole-object hit](CONTRIBUTING.md#step-56-object-restoration),
+  kqcc skips compilation, restores the object and replays its warnings.
   In [tests on Git, Redis and BusyBox](CONTRIBUTING.md#step-50-measurements),
   each object matched a clean build byte for byte, including after edits.
   None of the three reached the goal of 25% faster unchanged rebuilds.
@@ -340,7 +339,8 @@ kqcc [options] <file.c|file.o|file.a> ...
   -I <dir>       search <dir> before system headers
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
-  --incremental <dir>  reuse scanned system headers and unchanged functions
+  --incremental <dir>  reuse objects, system headers and functions
+  --verify-objects  recompile and verify whole-object matches
   --stats        report compilation times and counters on stderr
   -h, --help     show this help
   -V, --version  show the version
@@ -373,8 +373,14 @@ kqcc --incremental target/kq-cache --stats -j4 main.c helper.c -o program
 ```
 
 This works with executables and `-c`. The first build populates the cache.
-Later builds search the current include paths and reread each system
-header. If its bytes match, kqcc reuses the scanned tokens. Each source
+For C files compiled to objects, including multi-input links, kqcc
+first checks the compiler, options, source, include searches and header
+contents. A match restores the entire object and its warnings. Use
+`--verify-objects` to recompile and compare instead. With `--stats`,
+`objects restored` counts the files that skipped compilation.
+
+On a miss, kqcc can reuse scanned system header tokens after checking
+the bytes. Each source
 still evaluates directives and expands macros independently. For headers
 found through `-I` or next to a user source, the validation record stores
 the contents but kqcc scans the tokens again.
@@ -387,12 +393,8 @@ symbols are always parsed. `-E` skips the disk cache. See the measurements
 for [headers](CONTRIBUTING.md#persistent-header-cache) and
 [functions](CONTRIBUTING.md#incremental-parsing).
 
-For C sources compiled to objects, including those in a multi-input
-link, `--stats` reports whole-object matches, misses, time-dependent
-inputs and mismatches. A match means the previous inputs, include
-searches, object bytes and warnings all agreed. Expanding `__DATE__`
-or `__TIME__` rules out a match. The existing function and header
-caches still operate in either case.
+Expanding `__DATE__` or `__TIME__` rules out whole-object reuse.
+The existing function and header caches still operate in that case.
 
 The directory contains source and header text, paths, command-line
 definitions, tokens, machine code and warnings. Validation records
@@ -438,7 +440,7 @@ replaced only after the new one has been written successfully.
 | Code generator | [`src/codegen.rs`](src/codegen.rs) | Emits x86-64 machine code from the tree, plus the few instructions that call `main` and exit. |
 | Function cache | [`src/codegen/cache.rs`](src/codegen/cache.rs) | Checks function inputs or resolved trees and restores code and references. |
 | ELF writer | [`src/elf.rs`](src/elf.rs) | Lays out executable code and, when needed, a separate writable data segment with zero-filled storage. |
-| Whole-object validation | [`src/preprocess/validation.rs`](src/preprocess/validation.rs) | Repeats include searches, checks input bytes and verifies predictions against the fresh object and warnings. |
+| Whole-object validation | [`src/preprocess/validation.rs`](src/preprocess/validation.rs) | Repeats include searches, checks input bytes and restores the object and warnings. |
 | Object writer | [`src/object.rs`](src/object.rs) | Emits ELF sections, symbols and relocations. |
 | Linker | [`src/linker.rs`](src/linker.rs), [`src/linker/`](src/linker/) | Reads ELF objects, extracts archive members on demand, resolves references and prepares dynamic imports. |
 | Diagnostics | [`src/diag.rs`](src/diag.rs) | Turns a byte offset into `file:line:col`, the source line and a caret. |
@@ -522,7 +524,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–55 are complete. [Steps 56–58](#faster-clean-and-incremental-builds)
+Steps 1–56 are complete. [Steps 57–58](#faster-clean-and-incremental-builds)
 cover clean builds and incremental rebuilds.
 [Steps 59–61](#tracking-and-reusing-work-across-edits) build on those
 measurements with KQ Ripple, KQ Capsule and KQ Replay. See the
@@ -789,11 +791,12 @@ Preserve warnings, errors and source locations.
       with unchanged timestamps, new headers earlier in the search path,
       changed macros and time-dependent builtins.
       [Validation results](CONTRIBUTING.md#step-55-whole-file-validation).
-- [ ] **56. Skip unchanged files.** Restore the complete object when
+- [x] **56. Skip unchanged files.** Restore the complete object when
       all inputs match. Replay diagnostics exactly or recompile. Fall
       back to the existing compiler on a miss or damaged entry. Test
       missing output files, interrupted writes and concurrent workers.
       Measure unchanged and one-source rebuilds on all three projects.
+      [Results](CONTRIBUTING.md#step-56-object-restoration).
 - [ ] **57. Reduce the cost of header edits.** For files that miss the
       whole-object cache, use the step 54 profile to cut repeated work.
       Compare files recompiled with objects that actually changed.

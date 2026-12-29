@@ -1175,6 +1175,47 @@ The populated caches grew from approximately 151, 36 and 105 MB in
 Redis and BusyBox respectively. These profiles verify correctness.
 They cannot establish rebuild speedups while every file still compiles.
 
+#### Step 56 object restoration
+
+A successful [input check](#step-55-whole-file-validation) now bypasses
+the function cache, preprocessor, parser and object writer. The driver
+uses the object in memory, even when linking several inputs. It replays
+the recorded warnings in input order. Header validation collects device
+and inode from the same open files it reads, so a hit still protects
+headers against output and cache writes by any worker.
+
+`--verify-objects` keeps the step 55 comparison available. Use this flag
+with `--incremental` to investigate reuse decisions. `--stats` counts
+verified and restored objects under `whole-object matches`. Only actual
+restorations count under `objects restored`. Function and token counts
+exclude work skipped by an object hit.
+
+The [tests](tests/suite.rs) delete output files, truncate a record,
+interrupt replacement with a file size limit and run workers in
+parallel. A damaged record falls back to compilation. A failed write
+leaves the previous record intact.
+
+
+One instrumented pass per case on the [step 50 VM](#step-50-measurements).
+Times in seconds sum serial compiler invocations, including startup.
+Peak memory is the largest RSS in MiB for one invocation. Cache sizes
+are decimal MB after population. Each cell for a build shows time / peak
+memory. Projects ran concurrently on CPUs 1–3. Shared VM load varies,
+so use these samples for diagnosis rather than speed targets.
+
+| Project | Clean | Populate | Unchanged | Source edit | Header edit | Cache MB |
+|---|---:|---:|---:|---:|---:|---:|
+| Git | 28.372 / 9.39 | 31.973 / 14.84 | 4.781 / 4.75 | 4.670 / 12.67 | 24.280 / 17.46 | 707.7 |
+| Redis | 6.006 / 10.43 | 5.745 / 14.48 | 1.726 / 5.43 | 1.451 / 15.25 | 4.571 / 15.24 | 151.3 |
+| BusyBox | 33.524 / 24.91 | 36.534 / 28.99 | 6.382 / 4.38 | 12.704 / 15.18 | 45.216 / 30.15 | 881.4 |
+
+All objects and diagnostics matched clean builds for the same inputs.
+
+Unchanged builds restored 406 Git, 137 Redis and 571 BusyBox objects.
+Each source edit recompiled exactly one file. Header edits recompiled
+406, 59 and 566 files respectively. The 613 single-file test inputs
+also matched step 54 on status, diagnostics and object bytes.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

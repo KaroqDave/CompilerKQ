@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Restore validated objects and replay warnings with `--incremental`.
+  Use `--verify-objects` to compile again and check a predicted hit.
+
 - Validate whole-object reuse during incremental compilation. Check
   source and header bytes, include searches, compiler identity and
   options, then compare the fresh object and warnings with the previous

@@ -965,7 +965,17 @@ fn protect_included_headers_from_output_and_cache_writes() {
     fs::remove_file(&path).unwrap();
     fs::hard_link(dir.join("value.h"), &path).unwrap();
     for jobs in ["-j1", "-j2"] {
-        let result = driver(&dir, &["--incremental", "cache", jobs, "other.c", "unit.c"]);
+        let result = driver(
+            &dir,
+            &[
+                "--incremental",
+                "cache",
+                "--verify-objects",
+                jobs,
+                "other.c",
+                "unit.c",
+            ],
+        );
         assert_eq!(result.status.code(), Some(1));
         assert!(text(&result.stderr).contains("input and output are the same file"));
         assert_eq!(fs::read_to_string(&path).unwrap(), source);
@@ -1157,7 +1167,7 @@ fn driver(dir: &Path, args: &[&str]) -> Output {
 fn incremental_build(dir: &Path, args: &[&str], emitted: usize, reused: usize) {
     let output = run(Command::new(KQCC)
         .current_dir(dir)
-        .args(["--incremental", "cache", "--stats"])
+        .args(["--incremental", "cache", "--stats", "--verify-objects"])
         .args(args));
     let stats = text(&output.stderr);
     assert!(output.status.success(), "{args:?}\n{stats}");
@@ -1184,7 +1194,17 @@ fn incremental_dir(name: &str) -> PathBuf {
 fn check_incremental_object(dir: &Path, skipped: usize) {
     let clean = driver(dir, &["-c", "input.c", "-o", "clean.o"]);
     assert!(clean.status.success(), "{}", text(&clean.stderr));
-    let cached = driver(dir, &["--incremental", "cache", "--stats", "-c", "input.c"]);
+    let cached = driver(
+        dir,
+        &[
+            "--incremental",
+            "cache",
+            "--stats",
+            "--verify-objects",
+            "-c",
+            "input.c",
+        ],
+    );
     let stats = text(&cached.stderr);
     assert!(cached.status.success(), "{stats}");
     assert!(
@@ -1230,8 +1250,118 @@ fn check_object_decision(dir: &Path, flags: &[&str], decision: &str) {
         "{report}"
     );
     assert!(report.contains("whole-object mismatches: 0\n"), "{report}");
-    assert!(report.contains("functions emitted: 1\n"), "{report}");
+    let hit = decision == "matches";
+    assert!(
+        report.contains(&format!("objects restored: {}\n", usize::from(hit))),
+        "{report}"
+    );
+    assert!(
+        report.contains(&format!("functions emitted: {}\n", usize::from(!hit))),
+        "{report}"
+    );
     assert_eq!(fs::read(dir.join("checked.o")).unwrap(), expected);
+}
+
+#[test]
+fn restored_objects_preserve_warnings_inputs_and_parallel_order() {
+    let dir = incremental_dir("restore");
+    let header = dir.join("restore.h");
+    fs::write(&header, "#define VALUE 42\n").unwrap();
+    fs::write(dir.join("first.c"), include_str!("run/pp_restore.c")).unwrap();
+    fs::write(dir.join("second.c"), "#warning second\nint second;").unwrap();
+    let files = ["-c", "-DRESTORE", "first.c", "second.c"];
+    let clean = driver(&dir, &files);
+    assert!(clean.status.success());
+    let objects = || ["first.o", "second.o"].map(|p| fs::read(dir.join(p)).unwrap());
+    let expected = objects();
+    let mut args = files.to_vec();
+    args.extend(["--incremental", "cache", "-j2", "--stats"]);
+    for hits in [0, 2, 2] {
+        for p in ["first.o", "second.o"] {
+            fs::remove_file(dir.join(p)).unwrap();
+        }
+        let result = driver(&dir, &args);
+        let report = text(&result.stderr);
+        assert!(result.status.success(), "{report}");
+        assert!(report.starts_with(&format!("{}kqcc: stats (", text(&clean.stderr))));
+        assert!(
+            report.contains(&format!("objects restored: {hits}\n")),
+            "{report}"
+        );
+        assert_eq!(objects(), expected);
+    }
+    let alias = driver(
+        &dir,
+        &[
+            "--incremental",
+            "cache",
+            "-DRESTORE",
+            "-c",
+            "first.c",
+            "-o",
+            "restore.h",
+        ],
+    );
+    assert!(!alias.status.success());
+    assert!(text(&alias.stderr).contains("input and output are the same file"));
+    assert_eq!(fs::read_to_string(header).unwrap(), "#define VALUE 42\n");
+    let link = driver(
+        &dir,
+        &[
+            "--incremental",
+            "cache",
+            "-DRESTORE",
+            "--stats",
+            "first.c",
+            "second.c",
+        ],
+    );
+    assert!(link.status.success(), "{}", text(&link.stderr));
+    assert!(text(&link.stderr).contains("objects restored: 2\n"));
+    assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(42));
+}
+
+#[test]
+fn interrupted_object_record_keeps_the_previous_entry() {
+    let dir = incremental_dir("partial-object");
+    let src = dir.join("input.c");
+    let source = format!(
+        "#define PP 1\n/*{}*/int main(void) {{ return 42; }}",
+        " ".repeat(8192)
+    );
+    fs::write(&src, &source).unwrap();
+    check_object_decision(&dir, &[], "misses");
+    let record = fs::read_dir(dir.join("cache"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "check"))
+        .unwrap();
+    let original = fs::read(&record).unwrap();
+    fs::write(&src, source.replace("42", "41")).unwrap();
+    let failed = run(Command::new("sh").current_dir(&dir).args([
+        "-c",
+        "ulimit -f 2 && trap '' XFSZ && exec \"$@\"",
+        "sh",
+        KQCC,
+        "--incremental",
+        "cache",
+        "-c",
+        "input.c",
+    ]));
+    assert!(!failed.status.success());
+    assert!(
+        text(&failed.stderr).contains("cannot write validation cache"),
+        "{}",
+        text(&failed.stderr)
+    );
+    assert_eq!(fs::read(&record).unwrap(), original);
+    fs::write(&src, source).unwrap();
+    check_object_decision(&dir, &[], "matches");
+    for broken in [&original[..50], &original[..original.len() - 1]] {
+        fs::write(&record, broken).unwrap();
+        check_object_decision(&dir, &[], "misses");
+        check_object_decision(&dir, &[], "matches");
+    }
 }
 
 #[test]
@@ -1421,7 +1551,14 @@ fn incremental_stats_separate_body_checks_from_code_reuse() {
         assert!(clean.status.success(), "{}", text(&clean.stderr));
         let cached = driver(
             &dir,
-            &["--incremental", "cache", "--stats", "-c", "input.c"],
+            &[
+                "--incremental",
+                "cache",
+                "--stats",
+                "--verify-objects",
+                "-c",
+                "input.c",
+            ],
         );
         let report = text(&cached.stderr);
         assert!(cached.status.success(), "{report}");
@@ -1811,7 +1948,7 @@ fn persistent_headers_follow_macros_and_include_paths() {
         let clean = driver(&dir, &flags);
         assert!(clean.status.success(), "{}", text(&clean.stderr));
         let expected = objects();
-        flags.extend(["--incremental", "cache", "--stats"]);
+        flags.extend(["--incremental", "cache", "--stats", "--verify-objects"]);
         let cached = driver(&dir, &flags);
         let stats = text(&cached.stderr);
         assert!(cached.status.success(), "{stats}");
@@ -1883,6 +2020,7 @@ fn persistent_headers_preserve_diagnostics_and_inputs() {
         &[
             "--incremental",
             "cache",
+            "--verify-objects",
             "-DNDEBUG",
             "-j2",
             "-c",
