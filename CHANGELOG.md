@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Report incremental cache timings and miss reasons in `--stats`.
+  Use `tools/large_programs.py --profile-cache` to compare clean builds,
+  cache population and three rebuilds of Git, Redis and BusyBox.
+
 - Skip copying ordinary comment-only lines during preprocessing.
   Remove the temporary output directory without walking it after a
   successful rename. [Compare the five builds with tcc](CONTRIBUTING.md#step-53-benchmarks).

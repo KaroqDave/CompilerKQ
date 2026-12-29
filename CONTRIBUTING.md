@@ -655,8 +655,8 @@ perf stat -e cycles,instructions,branches,branch-misses,cache-misses -- \
 `--stats` prints one report to stderr after a successful build, including
 with `-E`. Wall time runs from argument parsing's end through output writing.
 Stage times sum elapsed work across threads, so can exceed wall time. The
-indented stages are **part of** preprocessing, not extra time. Other work
-there includes deciding whether to preprocess and preparing parser input.
+indented stages are included in their parent. Preprocessing also covers
+deciding whether to preprocess and preparing parser input.
 The directives timer covers processing a scanned directive, including
 conditional evaluation and macro definitions. It excludes nested macro
 expansion, header lookup and header reads. Time spent refilling the
@@ -672,8 +672,11 @@ A header cache hit counts an inclusion that reuses a header already
 requested in this build. With `--incremental`, a persistent header hit
 counts a system header whose scanned tokens were loaded from disk.
 It also counts as a read because kqcc compares the current contents.
-Header read time includes this check. Header cache write time includes
-encoding and saving new entries once the workers finish. Includes skipped
+Header read time includes the disk cache read and validation of the
+compiler stamp, header bytes and checksum. An unavailable entry could
+not be read. An invalid or stale entry failed validation. Header cache
+write time includes checking for pending entries and encoding and
+saving them once the workers finish. Includes skipped
 by guards or `#pragma once` contribute to none of these counts.
 Tokens scanned count source and header tokens before expansion, including
 directives and repeated on-demand lookahead. Shared header tokens count
@@ -687,8 +690,23 @@ high-water mark from Linux `/proc`, not just the heap.
 With `--incremental`, `function bodies skipped` counts definitions that
 needed no body parse. These also count towards `functions reused`, which
 includes machine code reused after parsing. The parsing timer includes
-checking the source or expanded tokens. The function cache timer covers
-cache I/O, resolved tree comparisons and machine code replay.
+`function input validation`, which checks the declaration prefix,
+references and source bytes or expanded body tokens. The comparison
+can request new tokens. Their preprocessing time stays under preprocessing.
+Recording tokens during normal parsing stays under parsing.
+
+The function cache timer includes locating and reading the base and
+update, decoding and checking them, encoding new entries and writing
+them to disk. The remainder covers building and comparing resolved tree
+keys, binding relocations and replaying code. Rejected snapshots count
+files, including updates whose base no longer matches.
+
+The [cache profiles](#step-54-cache-profiles) distinguish two decisions.
+A body miss means kqcc must parse a definition. A code miss means kqcc
+must generate fresh machine code. A parsed function can still reuse
+code. Each lookup reports one reason if it fails, even when both the
+update and the base contain an entry. Deferred inline definitions bypass
+the body check and only need a code lookup if emitted.
 
 Use `--stats` to locate work, not to compare compiler speeds: instrumentation
 adds overhead, particularly on short lines. Run the benchmark and `perf stat`
@@ -961,6 +979,125 @@ benchmark sources and 140 preprocessor test cases. The checks compared
 `-E` output, `-c` object bytes, diagnostics and exit status. Another 120
 generated cases with mixed comments, splices, trigraphs and line endings
 gave the same `-E` results before and after both changes.
+
+#### Step 54 cache profiles
+
+Run the five [step 50 scenarios](#step-50-measurements) once with
+[`--stats`](#profiling-kqcc) to locate work in a cache hit. Use fresh
+release trees and a release compiler.
+
+```sh
+cargo build --release
+tools/large_programs.py -j2 --profile-cache git-2.49.0 redis-7.2.7 busybox-1.37.0
+```
+
+[rebuilds.py](tools/rebuilds.py) sums the reports from one serial
+`kqcc -c` invocation per source. It saves the populated cache, restores
+a fresh copy before each warm build and checks every object against
+a clean build of the same inputs. Use `--measure` separately to compare
+uninstrumented wall times. These profiles include instrumentation,
+exclude process startup and omit work outside the timers. The projects
+ran concurrently on the [step 50 VM](#step-50-measurements), pinned
+to CPUs 1, 2 and 3 respectively. Load varied between passes.
+
+**Where the time goes.** Times are milliseconds summed over 406 Git,
+137 Redis or 571 BusyBox files per build. The Redis totals include
+44 sources in the four bundled libraries.
+
+| Build | Preprocess | Parse | Generate code | Function cache | Emit object | Write object |
+|---|---:|---:|---:|---:|---:|---:|
+| Git clean | 16,974.045 | 3,994.949 | 173.537 | 0.000 | 166.349 | 172.652 |
+| Git populate | 14,619.812 | 3,812.289 | 145.292 | 669.735 | 149.271 | 122.800 |
+| Git unchanged | 19,718.663 | 4,903.351 | 0.000 | 350.799 | 176.281 | 182.946 |
+| Git source edit | 19,309.323 | 4,793.136 | 0.041 | 363.437 | 189.673 | 508.843 |
+| Git header edit | 15,982.054 | 4,293.177 | 9.634 | 1,441.937 | 148.381 | 206.958 |
+| Redis clean | 4,081.993 | 1,029.133 | 28.310 | 0.000 | 44.969 | 49.994 |
+| Redis populate | 3,640.720 | 1,027.013 | 27.858 | 244.647 | 44.069 | 41.104 |
+| Redis unchanged | 4,486.533 | 1,287.877 | 0.000 | 71.870 | 45.316 | 94.212 |
+| Redis source edit | 3,542.094 | 941.494 | 0.006 | 70.885 | 41.725 | 80.310 |
+| Redis header edit | 3,554.683 | 965.370 | 0.088 | 90.622 | 43.533 | 60.860 |
+| BusyBox clean | 28,914.529 | 4,310.304 | 45.208 | 0.000 | 174.926 | 530.599 |
+| BusyBox populate | 32,400.708 | 5,332.655 | 56.736 | 1,195.208 | 196.083 | 431.636 |
+| BusyBox unchanged | 27,239.862 | 4,160.617 | 0.000 | 264.513 | 176.535 | 437.527 |
+| BusyBox source edit | 23,271.531 | 3,658.120 | 0.008 | 204.889 | 157.299 | 157.967 |
+| BusyBox header edit | 24,637.204 | 3,801.454 | 5.392 | 899.641 | 158.795 | 105.620 |
+
+**Cost of an unchanged build.** The next table gives more detail in
+milliseconds. Header lookup through system declarations belong to
+preprocessing. Header read includes the cache read and validation.
+Function input validation belongs to parsing. The function cache
+includes its read, decode, encode and write times. Encoding includes
+checking for pending output even when nothing needs writing. The header
+cache write timer likewise covers the final check for pending headers.
+
+| Unchanged rebuild | Git | Redis | BusyBox |
+|---|---:|---:|---:|
+| Input read | 18.8 | 9.0 | 10.0 |
+| Header lookup | 1,904.7 | 544.8 | 2,526.7 |
+| Header read | 3,879.2 | 702.9 | 4,475.8 |
+| Header cache read | 1,764.1 | 278.8 | 2,010.4 |
+| Header validation | 302.2 | 49.4 | 349.0 |
+| Line scanning and tokenisation | 3,292.5 | 708.5 | 4,406.1 |
+| Directives | 3,398.9 | 658.2 | 6,612.4 |
+| Macro expansion | 797.4 | 479.4 | 975.3 |
+| System declarations | 2,651.7 | 476.5 | 2,954.2 |
+| Function input validation | 316.2 | 63.9 | 145.9 |
+| Function cache read | 158.0 | 37.4 | 179.4 |
+| Function cache decode | 85.5 | 15.0 | 43.0 |
+| Function cache encode | 3.5 | 2.2 | 6.4 |
+| Function cache write | 0.0 | 0.0 | 0.0 |
+| Header cache write | 4.6 | 2.5 | 5.7 |
+
+Preprocessing and parsing accounted for 97.1% of the sum of top-level
+stage times on Git, 96.3% on Redis and 97.2% on BusyBox. All 93,397
+functions reused their machine code. The compiler still parsed 14,530
+bodies, processed declarations and expanded macros to check the inputs.
+Even a persistent header hit requires reading the header and checking
+its contents. Git scanned 11.8 million tokens on the unchanged pass,
+down from 45.2 million on the clean pass, but performed the same
+14.3 million macro lookups. Skipping code generation alone leaves
+most of this work in place.
+
+**Why definitions are parsed again.** The first four count columns
+partition the definitions at the body check. A stateful body can
+introduce declarations or allocate static storage, so kqcc must parse it
+again. A declaration miss means the preceding input or prefix length
+differs. A body input miss means the prefix matched but the source or
+expanded tokens differed. The last two columns partition the same
+definitions by machine code reuse. A changed key means the resolved
+function no longer matches the cached code.
+
+| Build | Bodies skipped | Stateful | Declarations | Body input | Code reused | Key changed |
+|---|---:|---:|---:|---:|---:|---:|
+| Git unchanged | 56,181 | 10,820 | 0 | 0 | 67,001 | 0 |
+| Git source edit | 56,178 | 10,820 | 3 | 0 | 67,000 | 1 |
+| Git header edit | 14,210 | 10,820 | 41,565 | 406 | 66,189 | 812 |
+| Redis unchanged | 6,173 | 1,784 | 0 | 0 | 7,957 | 0 |
+| Redis source edit | 6,068 | 1,784 | 105 | 0 | 7,956 | 1 |
+| Redis header edit | 6,005 | 1,784 | 164 | 4 | 7,950 | 7 |
+| BusyBox unchanged | 16,513 | 1,926 | 0 | 0 | 18,439 | 0 |
+| BusyBox source edit | 16,328 | 1,926 | 185 | 0 | 18,438 | 1 |
+| BusyBox header edit | 15,947 | 1,926 | 0 | 566 | 17,873 | 566 |
+
+On the populate pass all 93,397 body checks and code lookups missed
+because there was no entry. Git, Redis and BusyBox had 227, 249 and
+362 missing header entries respectively. Later sources could already
+reuse entries from earlier ones. The unchanged passes had 89,312,
+13,917 and 121,065 persistent header hits respectively. No warm pass
+had missing or invalid headers, rejected snapshots, missing function
+entries, invalid references or failed relocations.
+
+The Git header edit changed all 406 objects. It also invalidated the
+declaration prefix for 41,565 bodies, yet only 812 functions needed new
+code. The Redis header edit changed four objects and seven code keys.
+The BusyBox header edit changed 566 objects and 566 code keys.
+An edit to a stateful body can change later declaration prefixes even
+when those functions still produce the same code. A function hit also
+leaves object construction, relocation records and output writes to do.
+
+All five passes matched clean objects byte for byte, including both
+edits. All three programs passed their checks against gcc, including
+four Redis database reloads and the names of all 402 BusyBox applets.
 
 #### Step 17 benchmarks
 

@@ -19,7 +19,14 @@ pub enum Metric {
     Filter,
     Parse,
     Codegen,
+    BodyCheck,
+    HeaderCacheRead,
+    HeaderCheck,
     Cache,
+    CacheRead,
+    CacheDecode,
+    CachePack,
+    CacheWrite,
     Emit,
     Link,
     HeaderWrite,
@@ -35,6 +42,17 @@ pub enum Metric {
     Functions,
     Reused,
     Skipped,
+    HeaderMissing,
+    HeaderInvalid,
+    SnapshotInvalid,
+    BodyMissing,
+    BodyStateful,
+    BodyContext,
+    BodyChanged,
+    BodyInvalid,
+    CodeMissing,
+    CodeChanged,
+    CodeInvalid,
     Allocations,
     Reallocations,
 }
@@ -94,6 +112,29 @@ impl Metric {
         work()
     }
 
+    // Subtract nested work on this worker only. In particular a body
+    // comparison can refill the preprocessor's token buffer many times.
+    #[inline]
+    pub fn time_without<T>(self, children: &[Metric], work: impl FnOnce() -> T) -> T {
+        if !ENABLED.get() {
+            return work();
+        }
+        let nested = || {
+            LOCAL.with(|local| {
+                children
+                    .iter()
+                    .map(|&m| local[m as usize].get())
+                    .sum::<u64>()
+            })
+        };
+        let before = nested();
+        let start = Instant::now();
+        let result = work();
+        let elapsed = start.elapsed().as_nanos() as u64;
+        self.add(elapsed.saturating_sub(nested() - before) as usize);
+        result
+    }
+
     fn total(self) -> u64 {
         TOTAL[self as usize].load(Ordering::Relaxed)
     }
@@ -103,22 +144,7 @@ impl Metric {
 // work only to its own timers. A child header is scanned after this returns.
 #[inline]
 pub fn time_directive<T>(work: impl FnOnce() -> T) -> T {
-    if !ENABLED.get() {
-        return work();
-    }
-    let nested = || {
-        LOCAL.with(|local| {
-            local[Lookup as usize].get()
-                + local[HeaderRead as usize].get()
-                + local[Expand as usize].get()
-        })
-    };
-    let before = nested();
-    let start = Instant::now();
-    let result = work();
-    let elapsed = start.elapsed().as_nanos() as u64;
-    Directive.add(elapsed.saturating_sub(nested() - before) as usize);
-    result
+    Directive.time_without(&[Lookup, HeaderRead, Expand], work)
 }
 
 pub fn report(start: Instant) {
@@ -130,19 +156,33 @@ pub fn report(start: Instant) {
         (Preprocess, "preprocessing"),
         (Lookup, "  header lookup"),
         (HeaderRead, "  header read"),
+        (HeaderCacheRead, "    header cache read"),
+        (HeaderCheck, "    header validation"),
         (Tokenize, "  line scanning and tokenisation"),
         (Directive, "  directives"),
         (Expand, "  macro expansion"),
         (Filter, "  system declarations"),
         (Parse, "parsing (includes on-demand lexing)"),
+        (BodyCheck, "  function input validation"),
         (Codegen, "machine code"),
         (Cache, "function cache"),
+        (CacheRead, "  function cache read"),
+        (CacheDecode, "  function cache decode"),
+        (CachePack, "  function cache encode"),
+        (CacheWrite, "  function cache write"),
         (Emit, "object/ELF generation"),
         (Link, "linking"),
         (HeaderWrite, "header cache write"),
         (Write, "output write"),
     ] {
         let nanos = match metric {
+            Cache => {
+                Cache.total()
+                    + CacheRead.total()
+                    + CacheDecode.total()
+                    + CachePack.total()
+                    + CacheWrite.total()
+            }
             Preprocess => metric.total() + Refill.total(),
             Parse => metric.total().saturating_sub(Refill.total()),
             _ => metric.total(),
@@ -161,6 +201,17 @@ pub fn report(start: Instant) {
         (Functions, "functions emitted"),
         (Reused, "functions reused"),
         (Skipped, "function bodies skipped"),
+        (HeaderMissing, "header misses (unavailable)"),
+        (HeaderInvalid, "header misses (invalid or stale)"),
+        (SnapshotInvalid, "rejected function snapshots"),
+        (BodyMissing, "body misses (no entry)"),
+        (BodyStateful, "body misses (stateful)"),
+        (BodyContext, "body misses (declarations)"),
+        (BodyChanged, "body misses (input)"),
+        (BodyInvalid, "body misses (invalid references)"),
+        (CodeMissing, "code misses (no entry)"),
+        (CodeChanged, "code misses (key)"),
+        (CodeInvalid, "code misses (relocations)"),
         (Allocations, "allocations"),
         (Reallocations, "reallocations"),
     ] {

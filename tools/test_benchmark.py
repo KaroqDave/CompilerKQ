@@ -55,7 +55,7 @@ class BenchmarkTests(unittest.TestCase):
             (directory / obj).write_bytes(b"original")
         calls = []
 
-        def simulate(kqcc, inputs, output, cache=None, *, stats=False):
+        def simulate(kqcc, inputs, output, cache=None, *, stats=False, totals=None):
             objects = {d / obj: b"original" for d, obj, _ in inputs}
             if cache is None:
                 label = "clean"
@@ -75,6 +75,8 @@ class BenchmarkTests(unittest.TestCase):
                     if cache is None:  # Untimed clean reference for this edit.
                         return objects, 99, 0, 0
                     label = kind
+            if totals is not None:
+                totals["functions reused"] = 3
             calls.append((label, stats))
             return objects, (len(calls) - 1) // 5, 2, 3
 
@@ -89,6 +91,31 @@ class BenchmarkTests(unittest.TestCase):
         rows = [line.split() for line in output.getvalue().splitlines()]
         self.assertIn(["clean", "4.500", "1.000", "8.000"], rows)
         self.assertIn(["unchanged", "2.00", "7", "3"], rows)
+
+        calls.clear()
+        output = io.StringIO()
+        with patch.object(rebuilds, "build", simulate), redirect_stdout(output):
+            rebuilds.measure("git", self.root, "kqcc", sources, profile=True)
+        self.assertEqual(calls, [(label, True) for label in labels])
+        self.assertIn("functions reused", output.getvalue())
+
+    def test_cache_profile_sums_substages_and_counts(self):
+        report = ("warning: functions reused: 9\n  summed stage times (ms):\n"
+                  "    parsing (includes on-demand lexing): 1.500\n"
+                  "      function input validation: 0.250\n"
+                  "  functions reused: 2\n  peak RSS: 1024 kB\n")
+        totals = {}
+        for _ in range(2):
+            rebuilds.add_profile(totals, report)
+        self.assertEqual(totals, {"  parsing (includes on-demand lexing)": 3.0,
+                                  "    function input validation": 0.5,
+                                  "functions reused": 4})
+        with self.assertRaisesRegex(SystemExit, "incomplete"):
+            rebuilds.add_profile(totals, report.replace("  functions reused: 2\n", ""))
+        with self.assertRaisesRegex(SystemExit, "incomplete"):
+            rebuilds.add_profile({}, report.split("  peak RSS")[0])
+        with self.assertRaisesRegex(SystemExit, "missing"):
+            rebuilds.add_profile(totals, "")
 
     def test_rebuild_stats_are_opt_in(self):
         def compile_one(command, **kwargs):

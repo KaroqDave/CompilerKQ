@@ -1210,6 +1210,75 @@ fn check_incremental_error(dir: &Path) {
 }
 
 #[test]
+fn incremental_stats_separate_body_checks_from_code_reuse() {
+    let dir = incremental_dir("incremental-stats");
+    let build = |source: &str, counts: &[&str]| {
+        fs::write(dir.join("input.c"), source).unwrap();
+        let clean = driver(&dir, &["-c", "input.c", "-o", "clean.o"]);
+        assert!(clean.status.success(), "{}", text(&clean.stderr));
+        let cached = driver(
+            &dir,
+            &["--incremental", "cache", "--stats", "-c", "input.c"],
+        );
+        let report = text(&cached.stderr);
+        assert!(cached.status.success(), "{report}");
+        for expected in counts {
+            assert!(
+                report.lines().any(|line| line.trim() == *expected),
+                "{report}"
+            );
+        }
+        let time = |name: &str| {
+            report
+                .lines()
+                .find_map(|line| line.trim().strip_prefix(name))
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+        };
+        assert!(
+            time("function input validation: ") <= time("parsing (includes on-demand lexing): ")
+        );
+        let parts: f64 = ["read", "decode", "encode", "write"]
+            .iter()
+            .map(|part| time(&format!("function cache {part}: ")))
+            .sum();
+        // Five printed times rounded to the nearest microsecond.
+        assert!(parts <= time("function cache: ") + 0.003);
+        assert_eq!(
+            fs::read(dir.join("input.o")).unwrap(),
+            fs::read(dir.join("clean.o")).unwrap()
+        );
+    };
+    let source = include_str!("run/incremental_stats.c");
+    build(
+        source,
+        &["body misses (no entry): 3", "code misses (no entry): 3"],
+    );
+    build(
+        source,
+        &[
+            "function bodies skipped: 2",
+            "body misses (stateful): 1",
+            "functions reused: 3",
+        ],
+    );
+    let edit = source.replace("BONUS 2", "BONUS 3");
+    build(
+        &edit,
+        &[
+            "body misses (input): 1",
+            "code misses (key): 1",
+            "functions reused: 2",
+        ],
+    );
+    build(
+        &format!("int other;\n{edit}"),
+        &["body misses (declarations): 2", "functions reused: 3"],
+    );
+}
+
+#[test]
 fn incremental_record_register_classes_follow_same_size_type_changes() {
     let dir = incremental_dir("incremental-record");
     let source = include_str!("run/record_incremental.c");
@@ -1422,7 +1491,14 @@ fn incremental_ignores_damaged_snapshots_and_skips_preprocessing_only() {
     bytes[last] ^= 1;
     for damaged in [&bytes[..], &bytes[..3]] {
         fs::write(&path, damaged).unwrap();
-        incremental_build(&dir, &["input.c"], 1, 0);
+        let result = driver(&dir, &["--incremental", "cache", "--stats", "input.c"]);
+        let stats = text(&result.stderr);
+        assert!(result.status.success(), "{stats}");
+        assert!(
+            stats.contains("rejected function snapshots: 1\n"),
+            "{stats}"
+        );
+        assert!(stats.contains("code misses (no entry): 1\n"), "{stats}");
         incremental_build(&dir, &["input.c"], 1, 1);
         assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(42));
     }
@@ -1537,23 +1613,31 @@ fn persistent_headers_follow_macros_and_include_paths() {
         let stats = text(&cached.stderr);
         assert!(cached.status.success(), "{stats}");
         assert_eq!(objects(), expected);
-        stats
-            .lines()
-            .find_map(|s| s.trim().strip_prefix("persistent header hits: "))
-            .unwrap()
-            .parse::<usize>()
-            .unwrap()
+        assert!(stats.contains("header cache read: "), "{stats}");
+        assert!(stats.contains("header validation: "), "{stats}");
+        let count = |prefix| {
+            stats
+                .lines()
+                .find_map(|s| s.trim().strip_prefix(prefix))
+                .unwrap()
+                .parse::<usize>()
+                .unwrap()
+        };
+        (
+            count("persistent header hits: "),
+            count("header misses (invalid or stale): "),
+        )
     };
 
     let raw = driver(&dir, &["--incremental", "cache", "-E", "first.c"]);
     assert!(raw.status.success(), "{}", text(&raw.stderr));
     assert!(!dir.join("cache").exists());
-    assert_eq!(build(&[], &["first.c"]), 0);
-    let hits = build(&[], &["second.c"]);
+    assert_eq!(build(&[], &["first.c"]), (0, 0));
+    let (hits, _) = build(&[], &["second.c"]);
     assert!(hits > 0);
-    assert_eq!(build(&["-DNDEBUG"], &["first.c"]), hits);
+    assert_eq!(build(&["-DNDEBUG"], &["first.c"]), (hits, 0));
     for jobs in ["-j1", "-j2"] {
-        assert!(build(&[jobs], &["first.c", "second.c"]) >= hits);
+        assert!(build(&[jobs], &["first.c", "second.c"]).0 >= hits);
     }
 
     fs::create_dir_all(dir.join("override")).unwrap();
@@ -1562,17 +1646,17 @@ fn persistent_headers_follow_macros_and_include_paths() {
         "#define assert(x) (value = 7)\n",
     )
     .unwrap();
-    assert_eq!(build(&["-Ioverride"], &["first.c"]), 0);
-    assert!(build(&[], &["first.c"]) > 0);
+    assert_eq!(build(&["-Ioverride"], &["first.c"]), (0, 0));
+    assert!(build(&[], &["first.c"]).0 > 0);
 
     let entry = header_entry(&dir);
     let mut bytes = fs::read(&entry).unwrap();
     *bytes.last_mut().unwrap() ^= 1;
-    let all = build(&[], &["first.c", "second.c"]);
+    let (all, _) = build(&[], &["first.c", "second.c"]);
     for damaged in [&bytes[..], &bytes[..3]] {
         fs::write(&entry, damaged).unwrap();
-        assert_eq!(build(&[], &["first.c", "second.c"]), all - 1);
-        assert_eq!(build(&[], &["first.c", "second.c"]), all);
+        assert_eq!(build(&[], &["first.c", "second.c"]), (all - 1, 1));
+        assert_eq!(build(&[], &["first.c", "second.c"]), (all, 0));
     }
 }
 

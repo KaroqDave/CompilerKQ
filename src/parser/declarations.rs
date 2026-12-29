@@ -420,7 +420,11 @@ impl<'a> Parser<'a, '_> {
         self.variadic = sig.variadic;
         self.last_param = params.last.map(|param| self.text(param));
         if let Some(cache) = &mut cache {
-            if let Some(hit) = cache.begin_body(&mut self.lexer, name, self.funcs.len())? {
+            use crate::stats::Metric;
+            let hit = Metric::BodyCheck.time_without(&[Metric::Refill], || {
+                cache.begin_body(&mut self.lexer, name, self.funcs.len())
+            })?;
+            if let Some(hit) = hit {
                 self.bump()?;
                 for callee in hit.called() {
                     self.funcs[callee.0 as usize].called = true;

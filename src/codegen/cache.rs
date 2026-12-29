@@ -274,20 +274,38 @@ fn decode<'a>(bytes: &'a [u8], header: &[u8]) -> Option<Snapshot<'a>> {
 
 impl<'a> Cache<'a> {
     pub fn open(dir: &Path, input: &str, buffers: &'a mut [Vec<u8>; 2]) -> io::Result<Self> {
+        let read = Metric::CacheRead.start();
         let source = fs::canonicalize(input)?;
         let id = checksum(source.as_os_str().as_encoded_bytes());
         let path = dir.join(format!("{id:016x}.kqcc"));
         let [base, changes] = buffers;
         let pending = header(MAGIC)?;
-        if path.is_file() {
+        let present = path.is_file();
+        if present {
             *base = fs::read(&path)?;
         }
-        let snapshot = decode(base, &pending).unwrap_or_default();
+        drop(read);
+        let unpack = |bytes| {
+            Metric::CacheDecode.time(|| {
+                decode(bytes, &pending).unwrap_or_else(|| {
+                    Metric::SnapshotInvalid.add(1);
+                    Snapshot::default()
+                })
+            })
+        };
+        let snapshot = if present {
+            unpack(base)
+        } else {
+            Snapshot::default()
+        };
+        let read = Metric::CacheRead.start();
         let update = path.with_extension("changes");
         let changes = if !snapshot.entries.is_empty() && update.is_file() {
             read_changes(&update, &base[base.len() - 8..], changes)?;
-            decode(changes, &pending).unwrap_or_default()
+            drop(read);
+            unpack(changes)
         } else {
+            drop(read);
             Snapshot::default()
         };
         Ok(Self {
@@ -326,16 +344,21 @@ impl<'a> Cache<'a> {
         functions: usize,
     ) -> Result<Option<Cached<'a>>, Error> {
         self.context(lexer, false);
+        // Count one reason only after both the update and the base fail.
+        let mut miss = Metric::BodyMissing;
         for snapshot in [&mut self.changes, &mut self.snapshot] {
-            if snapshot.mismatch {
-                continue;
-            }
             let Some(entry) = snapshot.entries.get_mut(name.as_bytes()) else {
                 continue;
             };
-            if entry.body.is_empty() || entry.prefix != self.declarations.len() {
+            if entry.body.is_empty() {
+                miss = Metric::BodyStateful;
                 continue;
             }
+            if snapshot.mismatch || entry.prefix != self.declarations.len() {
+                miss = Metric::BodyContext;
+                continue;
+            }
+            miss = Metric::BodyInvalid;
             let Some(cached) = entry.cached() else {
                 continue;
             };
@@ -347,8 +370,10 @@ impl<'a> Cache<'a> {
                 return Ok(Some(cached));
             }
             // The stream may now be replaying a matched prefix.
+            miss = Metric::BodyChanged;
             break;
         }
+        miss.add(1);
         Ok(None)
     }
 
@@ -372,11 +397,13 @@ impl<'a> Cache<'a> {
         let name = func.name.as_bytes();
         let start = out.asm.code.len();
         let mut reused = None;
+        let mut miss = Metric::CodeMissing;
         for snapshot in [&mut self.changes, &mut self.snapshot] {
             let Some(entry) = snapshot.entries.get_mut(name) else {
                 continue;
             };
             if entry.key != self.key.0 {
+                miss = Metric::CodeChanged;
                 continue;
             }
             let calls = out.calls.len();
@@ -396,6 +423,7 @@ impl<'a> Cache<'a> {
                 reused = Some(entry.fixups);
                 break;
             }
+            miss = Metric::CodeInvalid;
             out.calls.truncate(calls);
             out.asm.addresses.truncate(addresses);
         }
@@ -404,13 +432,14 @@ impl<'a> Cache<'a> {
         let fixups = if let Some(fixups) = reused {
             fixups
         } else {
+            miss.add(1);
             let recording = out.recording.get_or_insert_default();
             recording.start = start;
             recording.bytes.clear();
             Metric::Codegen.time(|| out.generate(func, ast));
             &out.recording.as_ref().unwrap().bytes
         };
-        let _timer = Metric::Cache.start();
+        let _timer = Metric::CachePack.start();
         let mut entry = Entry {
             key: &self.key.0,
             code: &out.asm.code[start..],

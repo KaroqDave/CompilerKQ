@@ -5,6 +5,7 @@ use super::{Failure, Group, LineKind, Lines, Loc, Page, Selection, Token};
 use crate::cache::{self, checksum};
 use crate::lexer::TokenKind;
 use crate::preprocess::tokens::punct;
+use crate::stats::Metric;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -28,7 +29,18 @@ impl Store {
     }
 
     pub fn load(&self, path: &Path, text: &str) -> Option<Saved> {
-        let mut bytes = fs::read(path).ok()?;
+        let Ok(bytes) = Metric::HeaderCacheRead.time(|| fs::read(path)) else {
+            Metric::HeaderMissing.add(1);
+            return None;
+        };
+        let saved = Metric::HeaderCheck.time(|| self.validate(bytes, text));
+        if saved.is_none() {
+            Metric::HeaderInvalid.add(1);
+        }
+        saved
+    }
+
+    fn validate(&self, mut bytes: Vec<u8>, text: &str) -> Option<Saved> {
         let (data, sum) = bytes.split_last_chunk()?;
         // Never trust a path hash or timestamps to identify file contents.
         let payload = data

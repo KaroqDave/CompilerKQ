@@ -484,7 +484,7 @@ def smoke(exe):
         return results
 
 
-def check(name, src, jobs, kqcc, measure=False):
+def check(name, src, jobs, kqcc, measure=False, profile=False):
     print(name, flush=True)
     if any(src.rglob("*.o")):
         raise SystemExit(f"use a fresh source tree without object files: {src}")
@@ -521,9 +521,9 @@ def check(name, src, jobs, kqcc, measure=False):
 
         libraries = redis_libraries(root, jobs, kqcc) if name == "redis-server" else []
         built = compile_objects(root, jobs, kqcc, inputs)
-        if measure and len(built) == len(inputs):
+        if (measure or profile) and len(built) == len(inputs):
             sources = [(root, obj, flags) for obj, flags in inputs]
-            rebuilds.measure(name, root, kqcc, sources + libraries)
+            rebuilds.measure(name, root, kqcc, sources + libraries, profile=profile)
         if name == "busybox":
             # Kbuild scans *.c when deciding whether to regenerate autoconf.h.
             # Leaving our wrappers there would rebuild applet tables and
@@ -577,9 +577,12 @@ def main():
     parser.add_argument("redis", type=Path)
     parser.add_argument("busybox", type=Path)
     parser.add_argument("--kqcc", type=Path, default=REPO / "target/release/kqcc")
-    parser.add_argument("--measure", action="store_true",
-                        help="compare five serial builds (one warm-up, eight timed rounds, "
-                             "then a separate --stats pass)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--measure", action="store_true",
+                      help="compare five serial builds (one warm-up, eight timed rounds, "
+                           "then a separate --stats pass)")
+    mode.add_argument("--profile-cache", action="store_true",
+                      help="sum stages and cache misses for each of the five builds with --stats")
     parser.add_argument("-j", type=int, default=8)
     args = parser.parse_args()
     if args.j < 1:
@@ -588,7 +591,7 @@ def main():
     require_sources(args.redis, "src/server.c")
     require_sources(args.busybox, "applets/applets.c")
     for name, src in [("git", args.git), ("redis-server", args.redis), ("busybox", args.busybox)]:
-        check(name, src, args.j, args.kqcc.resolve(), args.measure)
+        check(name, src, args.j, args.kqcc.resolve(), args.measure, args.profile_cache)
 
 
 if __name__ == "__main__":

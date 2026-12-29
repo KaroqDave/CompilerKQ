@@ -46,7 +46,36 @@ def edited(path, old, new):
         os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
 
 
-def build(kqcc, sources, output, cache=None, *, stats=False):
+def add_profile(totals, report):
+    # Skip diagnostics preceding the report. Preserve indentation so the
+    # table distinguishes subtotals from separate stages.
+    _, marker, body = report.rpartition("  summed stage times (ms):\n")
+    if not marker:
+        raise SystemExit("missing --stats report")
+    fields = {}
+    for line in body.splitlines():
+        label, _, value = line.partition(": ")
+        if label == "  peak RSS":
+            break
+        fields[label[2:]] = float(value) if "." in value else int(value)
+    else:
+        raise SystemExit("incomplete --stats report")
+    if "    function input validation" not in fields or (totals and totals.keys() != fields.keys()):
+        raise SystemExit("incomplete or incompatible --stats report")
+    for label, value in fields.items():
+        totals[label] = totals.get(label, 0) + value
+
+
+def print_profiles(profiles):
+    print("  summed --stats times (ms) and counts per build")
+    print(" " * 40 + "".join(f"{label:>16}" for label in profiles))
+    for field in next(iter(profiles.values())):
+        values = [row[field] for row in profiles.values()]
+        print(f"{field:40}" + "".join(f"{v:16.3f}" if isinstance(v, float) else f"{v:16}"
+                                     for v in values))
+
+
+def build(kqcc, sources, output, cache=None, *, stats=False, totals=None):
     elapsed = peak = reused = 0
     flags = ["--incremental", cache] if cache else []
     if stats:
@@ -61,6 +90,8 @@ def build(kqcc, sources, output, cache=None, *, stats=False):
         if result.returncode:
             raise SystemExit(f"{obj}: {result.stderr}")
         if stats:
+            if totals is not None:
+                add_profile(totals, result.stderr)
             rss = re.search(r"peak RSS:\s+(\d+) kB", result.stderr)
             peak = max(peak, int(rss[1]))
             reused += int(re.search(r"functions reused: (\d+)", result.stderr)[1])
@@ -68,11 +99,12 @@ def build(kqcc, sources, output, cache=None, *, stats=False):
     return objects, elapsed / 1e9, peak / 1024, reused
 
 
-def measure(name, root, kqcc, sources):
+def measure(name, root, kqcc, sources, *, profile=False):
     rounds = 8
     edits = dict(zip(("source edit", "header edit"), EDITS[name]))
     labels = ["clean", "populate cache", "unchanged", *edits]
     samples = {label: [] for label in labels}
+    profiles = {label: {} for label in labels}
     baseline = {directory / obj: (directory / obj).read_bytes() for directory, obj, _ in sources}
     references = {}
     with tempfile.TemporaryDirectory(prefix="kqcc-measure-") as work:
@@ -100,7 +132,8 @@ def measure(name, root, kqcc, sources):
                     print(f"    {file}: {changed} changed objects", flush=True)
                     references[label] = reference
                 objects, seconds, mib, reused = build(
-                    kqcc, sources, output, None if label == "clean" else cache, stats=stats)
+                    kqcc, sources, output, None if label == "clean" else cache, stats=stats,
+                    totals=profiles[label] if profile else None)
             expected = references.get(label, baseline)
             for path, data in objects.items():
                 if not data or data != expected[path]:
@@ -109,6 +142,16 @@ def measure(name, root, kqcc, sources):
                 size = sum(p.stat().st_size for p in cache.rglob("*") if p.is_file())
                 print(f"  {label:18} {mib:8.2f} {size:14} {reused:10}", flush=True)
             return seconds
+
+        if profile:
+            print(f"  {len(sources)} serial compilations per build, one --stats pass")
+            print("  build               RSS MiB    cache bytes     reused")
+            for label in labels:
+                run(label, stats=True)
+                if label == "populate cache":
+                    cache.rename(snapshot)
+            print_profiles(profiles)
+            return
 
         print(f"  {len(sources)} serial compilations per build, 1 warm-up, {rounds} timed rounds",
               flush=True)

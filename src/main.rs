@@ -134,7 +134,7 @@ fn build(opts: &Options) -> Result<(), String> {
     let mut products = Vec::with_capacity(compiled.len());
     for (product, update) in compiled {
         if let Some((path, bytes)) = update {
-            Metric::Cache.time(|| cache::write(&inputs, "function", &path, &bytes))?;
+            Metric::CacheWrite.time(|| cache::write(&inputs, "function", &path, &bytes))?;
         }
         products.push(product);
     }
@@ -257,11 +257,10 @@ fn process(
         return translate(input, src, opts, warnings, None).map(|p| (p, None));
     };
     let mut bytes = Default::default();
-    let mut cache = Metric::Cache
-        .time(|| Cache::open(dir, input, &mut bytes))
+    let mut cache = Cache::open(dir, input, &mut bytes)
         .map_err(|e| format!("kqcc: error: cannot read function cache for '{input}': {e}"))?;
     let result = translate(input, src, opts, warnings, Some(&mut cache))?;
-    let _timer = Metric::Cache.start();
+    let _timer = Metric::CachePack.start();
     Ok((result, cache.finish()))
 }
 

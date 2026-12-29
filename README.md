@@ -270,7 +270,10 @@ syscall
 - **Incremental compilation** with `--incremental <dir>`. Reuse scanned
   system headers across builds and skip parsing unchanged function bodies
   when their dependencies match. For bodies parsed again, reuse machine
-  code when the resolved trees match. `--stats` reports all three counts.
+  code when the resolved trees match. `--stats` reports all three counts,
+  time spent validating inputs and reasons for cache misses. The
+  [cache profiles](CONTRIBUTING.md#step-54-cache-profiles) show how much
+  work remains even when every function reuses its machine code.
   In [tests on Git, Redis and BusyBox](CONTRIBUTING.md#step-50-measurements),
   each object matched a clean build byte for byte, including after edits.
   None of the three reached the goal of 25% faster unchanged rebuilds.
@@ -505,7 +508,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–53 are complete. [Steps 54–58](#faster-clean-and-incremental-builds)
+Steps 1–54 are complete. [Steps 55–58](#faster-clean-and-incremental-builds)
 cover clean builds and incremental rebuilds.
 [Steps 59–61](#tracking-and-reusing-work-across-edits) build on those
 measurements with KQ Ripple, KQ Capsule and KQ Replay. See the
@@ -760,10 +763,11 @@ Preserve warnings, errors and source locations.
       second independent change. Publish the win count, remaining gaps
       and any regressions. Use the same headers and flags throughout.
       [Measurements](CONTRIBUTING.md#step-53-benchmarks).
-- [ ] **54. Find the cost of a cache hit.** Measure input validation,
+- [x] **54. Find the cost of a cache hit.** Measure input validation,
       cache reads and writes, preprocessing, parsing and object emission
       on the three large projects. Explain where time goes even when
       most functions are reused. Break down misses by reason.
+      [Cache profiles](CONTRIBUTING.md#step-54-cache-profiles).
 - [ ] **55. Validate whole-file reuse.** Record the compiler version
       and build identity, effective options, source and header contents
       and include resolutions for each object. Check reuse decisions
