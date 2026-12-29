@@ -274,6 +274,9 @@ syscall
   stage timings, token and macro counts, allocations and peak resident memory.
   The [stdio profile](CONTRIBUTING.md#step-51-profiles) separates directive
   handling from header lookup, reads and macro expansion.
+- **[Release packages](CONTRIBUTING.md#step-74-tagged-release-builds)**
+  for x86-64 Linux include the compiler, licence, sample and build
+  information. The packaging script tests the archive on Debian 12 and 13.
 - **[Makefile support](CONTRIBUTING.md#step-72-makefile-compatibility)**
   for compiling single sources with `-MMD` and user-header dependencies.
   The Lua Makefile builds with adjusted compiler and linker flags.
@@ -630,7 +633,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–73 are complete. [Step 74](#first-public-release) is next.
+Steps 1–74 are complete. [Step 75](#first-public-release) is next.
 See the [performance goals](TODO.md#open-performance-goals) and
 [build results](CONTRIBUTING.md#git-redis-and-busybox).
 
@@ -1018,9 +1021,10 @@ peak memory and cache size, including the cost on a clean build.
       tests and check the messages and source locations for unsupported
       input. Update the compatibility notes with verified build results.
       [Results](CONTRIBUTING.md#step-73-compression-programs-and-diagnostics).
-- [ ] **74. Automate release builds.** Build downloadable x86-64 Linux
+- [x] **74. Automate release builds.** Build downloadable x86-64 Linux
       binaries from a tagged revision. Package the licence and checksums,
       then test the packaged compiler on a clean system.
+      [Results](CONTRIBUTING.md#step-74-tagged-release-builds).
 - [ ] **75. Publish v0.1.0.** Run the release checks, publish the
       binaries and document installation, supported C features, known
       limitations and measured performance, including any missed goals.

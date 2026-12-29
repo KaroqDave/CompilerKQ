@@ -2104,6 +2104,34 @@ uses POSIX declarations explicitly. The harness also checks a remapped
 header name and line number with and without incremental compilation.
 The compiler still rejects calls without a usable declaration.
 
+#### Step 74 tagged release builds
+
+Run [the packaging script](tools/release.sh) from the repository root
+with Git, Bash, GNU tar, gzip, coreutils and Docker on x86-64 Linux.
+The local tag must exist and match the compiler version. The output
+directory receives a compressed archive and a SHA-256 file only after
+both clean-system tests pass.
+
+```sh
+tools/release.sh v0.1.0 target/dist
+(cd target/dist && sha256sum --check *.sha256)
+```
+
+The script feeds `git archive` of the resolved commit to a pinned
+Rust 1.85.1 Debian 12 builder. Cargo uses the committed lockfile with
+`--frozen`. Containers run unprivileged with networking disabled and no
+host directory mounts. Docker may need to pull the images first.
+Each archive includes the compiler, licence, README, changelog, security
+policy, sample program and a BUILDINFO file naming the revision and
+builder. Archive order, ownership, permissions and timestamps are
+normalised. The checksum detects damage in transit.
+
+The trial tag was confined to a disposable clone. The script rejected
+a missing tag and an invalid name. The extracted compiler passed its
+version check, dependency generation, object restoration, linking and
+program execution on Debian 12 and 13 slim images. The highest required
+glibc symbol version in the trial binary was 2.34.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

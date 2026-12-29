@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Automate [tagged release packaging](CONTRIBUTING.md#step-74-tagged-release-builds)
+  and run the extracted compiler on Debian 12 and 13.
+
 - Add [zlib and bzip2 checks](CONTRIBUTING.md#step-73-compression-programs-and-diagnostics)
   and source-located suggestions for missing POSIX declarations.
 
