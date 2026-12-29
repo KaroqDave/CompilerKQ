@@ -136,6 +136,8 @@ fn build(opts: &Options) -> Result<(), String> {
     inputs.extend(opts.pp.headers.lock().unwrap().drain());
     if let Some(cache) = &opts.pp.cache {
         cache.save(&inputs)?;
+        // Publish shared contents before any record that refers to them.
+        Metric::ObjectWrite.time(|| opts.pp.save_blobs(&inputs))?;
     }
     let mut products = Vec::with_capacity(compiled.len());
     for Compiled {

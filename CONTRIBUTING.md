@@ -1719,6 +1719,42 @@ shared-header limit twice. Git's overhead was 31.2% and 19.3% versus
 9.1% and 20.7%. The scheduling and compiler changed between steps.
 These runs establish a baseline without isolating either effect.
 
+#### Step 63 shared header contents
+
+Walk the populated step 62 `.check` records and group header payloads
+by exact byte equality, ignoring their paths. Count every copy after
+the first as a duplicate. The cache columns include all files, measured
+by length in decimal MB. The duplicate columns include only raw text.
+
+| Project | Duplicate MB | Duplicates ≥ 4 KiB (MB) | Cache before (MB) | Cache after (MB) |
+|---|---:|---:|---:|---:|
+| Git | 487.5 | 378.1 | 700.8 | 322.9 |
+| Redis | 96.2 | 80.9 | 150.0 | 69.2 |
+| BusyBox | 710.5 | 559.8 | 869.9 | 310.4 |
+
+Each large header uses a shared `.blob` file. A checksum selects the
+file, a generation identifies the copy and a byte comparison checks
+the current input. A missing, replaced or damaged copy causes a miss.
+Concurrent writers can cause an extra miss. Keep smaller headers in
+the validation record to avoid extra file opens.
+
+The following times in seconds are single `--stats` passes with the
+[profile harness](tools/rebuilds.py), one CPU per project with the
+three projects running concurrently. The earlier step 61 compiler
+has the same code as step 62. These numbers include instrumentation
+and variable VM load. Use step 67 for repeated, isolated timings.
+
+| Project | Compiler | Clean | Populate | Unchanged | Source edit | Header edit |
+|---|---|---:|---:|---:|---:|---:|
+| Git | Before | 54.342 | 38.347 | 6.047 | 5.332 | 44.674 |
+| Git | After | 31.174 | 41.214 | 5.086 | 5.209 | 39.356 |
+| Redis | Before | 14.273 | 20.797 | 2.956 | 2.395 | 8.964 |
+| Redis | After | 7.280 | 9.090 | 2.653 | 1.587 | 8.592 |
+| BusyBox | Before | 72.485 | 43.331 | 6.653 | 10.775 | 42.508 |
+| BusyBox | After | 53.331 | 47.143 | 8.132 | 8.823 | 49.640 |
+
+Objects and diagnostics matched the clean references in all cases.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

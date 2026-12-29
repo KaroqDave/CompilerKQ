@@ -287,6 +287,8 @@ syscall
   from the failed object check.
   On a [whole-object hit](CONTRIBUTING.md#step-56-object-restoration),
   kqcc skips compilation, restores the object and replays its warnings.
+  Object records [share identical headers](CONTRIBUTING.md#step-63-shared-header-contents)
+  of 4 KiB or more. Each check still compares the current bytes.
   In [tests on Git, Redis and BusyBox](CONTRIBUTING.md#step-50-measurements),
   each object matched a clean build byte for byte, including after edits.
   After whole-object reuse, [both step 58 runs](CONTRIBUTING.md#step-58-speed-goals)
@@ -388,7 +390,8 @@ stdout in input order. In either mode, `-o` requires a single input.
 
 Use the same [private cache directory](SECURITY.md#incremental-builds)
 across builds. The first invocation populates it. You can delete the
-directory between builds to start fresh.
+directory between builds to start fresh. This also reclaims old
+header copies left behind by edits.
 
 ```sh
 kqcc --incremental target/kq-cache --stats -j4 main.c helper.c -o program
@@ -588,7 +591,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–62 are complete. [Step 63](#faster-incremental-compilation) is next.
+Steps 1–63 are complete. [Step 64](#faster-incremental-compilation) is next.
 See the [performance goals](TODO.md#open-performance-goals) and
 [build results](CONTRIBUTING.md#git-redis-and-busybox).
 
@@ -913,10 +916,11 @@ peak memory and cache size, including the cost on a clean build.
       Collect peak memory, cache size and reuse counts in separate
       profiling runs. Compare with [step 58](CONTRIBUTING.md#step-58-speed-goals).
       [Results](CONTRIBUTING.md#step-62-reproducible-baselines).
-- [ ] **63. Reduce cache size.** Measure how much space duplicate header
+- [x] **63. Reduce cache size.** Measure how much space duplicate header
       contents take in whole-object records. Share identical contents
       while preserving exact input checks. Test missing and damaged
       entries and compare disk use, population time and rebuild time.
+      [Results](CONTRIBUTING.md#step-63-shared-header-contents).
 - [ ] **64. Extend KQ Capsule.** Handle multiple independent declaration
       changes before a function. Rebind references to current symbols
       and fall back to parsing when a dependency cannot be validated.

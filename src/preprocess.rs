@@ -30,7 +30,14 @@ pub struct Options {
     pub includes: Vec<PathBuf>,
     pub definitions: Vec<(bool, String)>,
     pub cache: Option<Cache>,
+    blobs: validation::Blobs,
     pub headers: std::sync::Mutex<crate::InputFiles>,
+}
+
+impl Options {
+    pub fn save_blobs(&self, inputs: &crate::InputFiles) -> Result<(), String> {
+        self.blobs.save(inputs)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -822,7 +829,7 @@ impl<'a> Preprocessor<'a> {
                         Failure::at(loc, format!("cannot read '{}': {e}", target.display()))
                     })?;
                 if let Some(check) = self.validation {
-                    check.header(&target, included.text());
+                    check.header(&target, included.text(), &self.options.blobs);
                 }
                 return Ok(Some(self.open(target, included, installed)));
             }

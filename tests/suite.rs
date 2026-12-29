@@ -2894,3 +2894,57 @@ fn replay_uses_the_resolved_header_and_current_contents() {
     fs::File::open(&more).unwrap().set_modified(time).unwrap();
     assert_ne!(changed, build());
 }
+
+#[test]
+fn shared_header_records_require_the_original_bytes_and_generation() {
+    let dir = incremental_dir("shared-blob");
+    let source = include_str!("run/pp_shared_blob.c");
+    fs::write(dir.join("input.c"), source).unwrap();
+    fs::write(dir.join("second.c"), source.replace("value.h", "alias.h")).unwrap();
+    let header = format!("#define VALUE 42\n/*{}*/\n", "x".repeat(8192));
+    for name in ["value.h", "alias.h"] {
+        fs::write(dir.join(name), &header).unwrap();
+    }
+    let args = ["-DSHARED_HEADER"];
+    let result = driver(
+        &dir,
+        &[
+            "--incremental",
+            "cache",
+            "-j2",
+            "-c",
+            "-DSHARED_HEADER",
+            "input.c",
+            "second.c",
+        ],
+    );
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let blobs = || {
+        fs::read_dir(dir.join("cache"))
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|s| s == "blob"))
+            .collect::<Vec<_>>()
+    };
+    let files = blobs();
+    assert_eq!(files.len(), 1);
+    let blob = &files[0];
+    check_object_decision(&dir, &args, "matches");
+    let saved = fs::read(blob).unwrap();
+    fs::remove_file(blob).unwrap();
+    check_object_decision(&dir, &args, "misses");
+    check_object_decision(&dir, &args, "matches");
+    fs::write(blob, &saved).unwrap();
+    check_object_decision(&dir, &args, "misses");
+    let mut broken = fs::read(blob).unwrap();
+    *broken.last_mut().unwrap() ^= 1;
+    fs::write(blob, broken).unwrap();
+    check_object_decision(&dir, &args, "misses");
+    check_object_decision(&dir, &args, "matches");
+    let original = fs::read(dir.join("checked.o")).unwrap();
+    fs::write(dir.join("value.h"), header.replace("42", "43")).unwrap();
+    check_object_decision(&dir, &args, "misses");
+    assert_ne!(original, fs::read(dir.join("checked.o")).unwrap());
+    assert_eq!(blobs().len(), 2);
+    check_object_decision(&dir, &args, "matches");
+}

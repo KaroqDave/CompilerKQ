@@ -8,15 +8,61 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
+use std::hash::{BuildHasher, RandomState};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 const LOOKUP: u8 = 1;
 const HEADER: u8 = 2;
 const OUTPUT: u8 = 3;
 const ONCE: u8 = 4;
+const SHARED: u8 = 5;
+// Keep small headers inline to avoid a file lookup for a handful of bytes.
+const MIN_SHARED: usize = 4096;
+
+#[derive(Default)]
+pub(super) struct Blobs(Mutex<HashMap<PathBuf, Vec<u8>>>);
+
+impl Blobs {
+    // A checksum picks a slot. Compare the entire contents before sharing
+    // it. Each replacement gets a fresh generation so old records cannot
+    // silently refer to new bytes, even if the slot is reused.
+    fn stage(&self, path: PathBuf, text: &[u8]) -> Option<[u8; 8]> {
+        let mut pending = self.0.lock().unwrap();
+        if let Some(bytes) = pending.get(&path) {
+            let (generation, content) = bytes.split_first_chunk()?;
+            return (content == text).then_some(*generation);
+        }
+        if let Ok(bytes) = fs::read(&path) {
+            if let Some((generation, content)) = bytes.split_first_chunk() {
+                if content == text {
+                    return Some(*generation);
+                }
+            }
+        }
+        let generation = RandomState::new().hash_one(&path).to_le_bytes();
+        let mut bytes = Vec::with_capacity(text.len() + 8);
+        bytes.extend(generation);
+        bytes.extend_from_slice(text);
+        pending.insert(path, bytes);
+        Some(generation)
+    }
+
+    pub(super) fn save(&self, inputs: &crate::InputFiles) -> Result<(), String> {
+        for (path, bytes) in self.0.lock().unwrap().drain() {
+            crate::cache::write(inputs, "shared header", &path, &bytes)?;
+        }
+        Ok(())
+    }
+}
+
+fn blob_path(record: &Path, id: u64) -> PathBuf {
+    record.with_file_name(format!("{id:016x}.blob"))
+}
+
 type Reads = HashMap<PathBuf, ((u64, u64), Vec<u8>)>;
 
 pub struct Validation {
@@ -67,7 +113,7 @@ impl Validation {
     pub fn start(dir: &Path, input: &str, src: &[u8], options: &Options) -> Option<Self> {
         let source = fs::canonicalize(input).ok()?;
         let path = dir.join(format!("{:016x}.check", checksum(path_bytes(&source))));
-        let mut record = header(b"kqcc-check\x02").ok()?;
+        let mut record = header(b"kqcc-check\x03").ok()?;
         put(&mut record, env!("CARGO_PKG_VERSION").as_bytes());
         put(&mut record, path_bytes(&std::env::current_dir().ok()?));
         put(&mut record, path_bytes(&source));
@@ -85,9 +131,12 @@ impl Validation {
         record.push(0);
         put(&mut record, src);
         let mut reads = Reads::new();
-        let candidate = fs::read(&path)
-            .ok()
-            .and_then(|bytes| Some((validate(&bytes, &record, options, &mut reads)?, bytes)));
+        let candidate = fs::read(&path).ok().and_then(|bytes| {
+            Some((
+                validate(&path, &bytes, &record, options, &mut reads)?,
+                bytes,
+            ))
+        });
         Some(Self {
             path,
             record: RefCell::new(record),
@@ -134,9 +183,19 @@ impl Validation {
         resolution(&mut out, found);
     }
 
-    pub(super) fn header(&self, path: &Path, text: &str) {
+    pub(super) fn header(&self, path: &Path, text: &str, blobs: &Blobs) {
         if self.seen.borrow_mut().insert(path.to_owned()) {
             let mut out = self.record.borrow_mut();
+            if text.len() >= MIN_SHARED {
+                let id = checksum(text.as_bytes());
+                if let Some(generation) = blobs.stage(blob_path(&self.path, id), text.as_bytes()) {
+                    out.push(SHARED);
+                    put(&mut out, path_bytes(path));
+                    out.extend(id.to_le_bytes());
+                    out.extend(generation);
+                    return;
+                }
+            }
             out.push(HEADER);
             put(&mut out, path_bytes(path));
             put(&mut out, text.as_bytes());
@@ -169,7 +228,13 @@ impl Validation {
     }
 }
 
-fn validate(bytes: &[u8], prefix: &[u8], options: &Options, reads: &mut Reads) -> Option<Restored> {
+fn validate(
+    record: &Path,
+    bytes: &[u8],
+    prefix: &[u8],
+    options: &Options,
+    reads: &mut Reads,
+) -> Option<Restored> {
     let (data, sum) = bytes.split_last_chunk()?;
     let mut input = data.strip_prefix(prefix)?;
     if checksum(data) != u64::from_le_bytes(*sum) {
@@ -203,9 +268,23 @@ fn validate(bytes: &[u8], prefix: &[u8], options: &Options, reads: &mut Reads) -
                     return None;
                 }
             }
-            HEADER => {
+            HEADER | SHARED => {
                 let path = Path::new(OsStr::from_bytes(take(&mut input)?));
-                let expected = take(&mut input)?;
+                let blob;
+                let expected = if kind == SHARED {
+                    let (key, rest) = input.split_first_chunk()?;
+                    let id = u64::from_le_bytes(*key);
+                    let (generation, rest) = rest.split_first_chunk::<8>()?;
+                    input = rest;
+                    blob = fs::read(blob_path(record, id)).ok()?;
+                    let content = blob.strip_prefix(generation)?;
+                    if checksum(content) != id {
+                        return None;
+                    }
+                    content
+                } else {
+                    take(&mut input)?
+                };
                 let mut file = fs::File::open(path).ok()?;
                 let info = file.metadata().ok()?;
                 if !info.is_file() || info.len() != expected.len() as u64 {

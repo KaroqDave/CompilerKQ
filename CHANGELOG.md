@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Share [large header contents](CONTRIBUTING.md#step-63-shared-header-contents)
+  across object records. Check the original bytes and rebuild on
+  missing, damaged or replaced cache files.
+
 - Publish [two baseline runs](CONTRIBUTING.md#step-62-reproducible-baselines)
   for clean builds and incremental edits. Run each workload separately
   and report timing ranges, peak memory, cache sizes and function reuse.
