@@ -2,16 +2,15 @@
 
 ## Roadmap
 
-Steps 1–61 are complete. Start with [step 62](README.md#faster-incremental-compilation)
-to establish fresh baselines before changing the compiler. The
-[README roadmap](README.md#roadmap) tracks steps 62–75 through the
-first public release. This page tracks open goals and preserves the
-earlier code review.
+See the [README roadmap](README.md#roadmap) for the next step and
+the plan through the first public release. The
+[step 62 baselines](CONTRIBUTING.md#step-62-reproducible-baselines)
+record the compiler and methodology for the next comparisons.
 
 ## Open performance goals
 
 Use the [step 50 protocol](CONTRIBUTING.md#step-50-measurements) and
-compare two runs on the same machine. The most recent
+compare two runs on the same machine. The original
 [two-run check](CONTRIBUTING.md#step-58-speed-goals) used a shared VM.
 
 - [ ] Beat tcc on at least three of the five serial builds in both runs,

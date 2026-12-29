@@ -292,6 +292,8 @@ syscall
   After whole-object reuse, [both step 58 runs](CONTRIBUTING.md#step-58-speed-goals)
   met the unchanged and one-source targets on all three projects.
   Only Redis met the shared-header limit in both runs.
+  [Step 62](CONTRIBUTING.md#step-62-reproducible-baselines) repeats
+  the benchmarks without running the projects concurrently.
 - **Built-in linker** for x86-64 ELF objects and static archives. Combine
   C sources, object files and `.a` archives into a static executable or
   import functions and data from glibc, libm (`-lm`), libresolv (`-lresolv`)
@@ -535,8 +537,8 @@ With whole-object reuse, unchanged rebuilds took 70–80% less time than
 clean builds across Git, Redis and BusyBox. Single-source edits took
 71–81% less time. Only Redis met the shared-header target in both runs.
 See the [remaining goals](TODO.md#open-performance-goals) and
-[step 61 cache profiles](CONTRIBUTING.md#step-61-kq-replay) for the
-latest measurements and their limits.
+[step 62 baselines](CONTRIBUTING.md#step-62-reproducible-baselines)
+for the follow-up measurements.
 
 ### Earlier serial benchmarks
 
@@ -586,11 +588,8 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–61 are complete. **Next up is step 62**, a fresh baseline for
-[incremental builds](#faster-incremental-compilation) and the
-[comparison with tcc](#competing-with-tcc). Steps 72–75 prepare the
-[first public release](#first-public-release). See the
-[open performance goals](TODO.md#open-performance-goals) and
+Steps 1–62 are complete. [Step 63](#faster-incremental-compilation) is next.
+See the [performance goals](TODO.md#open-performance-goals) and
 [build results](CONTRIBUTING.md#git-redis-and-busybox).
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
@@ -906,13 +905,14 @@ peak memory and cache size, including the cost on a clean build.
 
 ### Faster incremental compilation
 
-- [ ] **62. Establish reproducible baselines.** Repeat the
+- [x] **62. Establish reproducible baselines.** Repeat the
       [step 50 protocol](CONTRIBUTING.md#step-50-measurements) twice
       on the same machine. Run the five serial benchmarks and the Git,
       Redis and BusyBox rebuilds separately to limit interference.
       Record the commit, toolchains, CPU, commands, medians and ranges.
       Collect peak memory, cache size and reuse counts in separate
       profiling runs. Compare with [step 58](CONTRIBUTING.md#step-58-speed-goals).
+      [Results](CONTRIBUTING.md#step-62-reproducible-baselines).
 - [ ] **63. Reduce cache size.** Measure how much space duplicate header
       contents take in whole-object records. Share identical contents
       while preserving exact input checks. Test missing and damaged

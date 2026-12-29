@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Publish [two baseline runs](CONTRIBUTING.md#step-62-reproducible-baselines)
+  for clean builds and incremental edits. Run each workload separately
+  and report timing ranges, peak memory, cache sizes and function reuse.
+
 - Restore whole objects and their warnings with `--incremental` after
   checking compiler identity, command-line options, source bytes,
   include resolutions and header contents. Reuse header reads after

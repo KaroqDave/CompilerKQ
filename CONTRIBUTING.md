@@ -1629,6 +1629,96 @@ so use these samples for diagnosis rather than speed targets.
 
 All objects and diagnostics matched clean builds for the same inputs.
 
+#### Step 62 reproducible baselines
+
+Use the [step 50 procedure](#step-50-measurements) on commit `850e118`.
+This shared AMD EPYC 9V74 VM ran Linux 6.18.64, Python 3.12.14,
+rustc 1.85.1, gcc 14.2.0, clang 19.1.7 and tcc 0.9.27. Run the
+following sequence twice on logical CPU 4. Each case has one warm-up
+and eight timed rounds with rotating order. Do not run projects or
+serial benchmarks concurrently.
+
+```sh
+cargo build --release --locked
+taskset -c 4 tools/benchmark.py --runs 8 \
+    --lua-src lua-5.4.8/src --sqlite-src sqlite-amalgamation-3500400
+taskset -c 4 tools/large_programs.py -j2 --measure git-2.49.0 redis-7.2.7 busybox-1.37.0
+```
+
+As in step 50, point tcc at its locally installed headers and runtime.
+For the project rows we reused the configured copies and compiler
+arguments from the large-program harness, calling its
+[measurement function](tools/rebuilds.py) directly. Each run starts
+with fresh caches. Clean objects are checked against the configured
+build and each edit gets its own clean reference. The projects use
+406, 137 and 571 serial compiler invocations per build respectively.
+
+Median milliseconds with minimum and maximum in parentheses.
+
+| Input | Run | kqcc | tcc | gcc -O0 | clang -O0 |
+|---|---|---:|---:|---:|---:|
+| Return 42 | A | 2.345 (1.496–35.167) | 2.659 (1.943–34.717) | 33.665 (18.676–83.503) | 66.548 (43.675–142.960) |
+| Return 42 | B | 2.901 (1.770–33.480) | 2.219 (1.471–4.381) | 31.109 (19.445–49.967) | 58.405 (47.701–221.894) |
+| stdio | A | 7.178 (4.545–8.577) | 4.865 (3.296–11.604) | 35.793 (27.007–56.049) | 54.979 (49.323–225.581) |
+| stdio | B | 6.145 (4.304–14.804) | 4.318 (3.121–6.561) | 39.215 (29.697–53.923) | 75.869 (50.582–100.380) |
+| Generated 3,000 | A | 371.210 (300.800–589.057) | 314.619 (280.138–471.473) | 33768.238 (30950.081–36710.316) | 8995.732 (8253.766–9535.220) |
+| Generated 3,000 | B | 415.828 (282.511–699.773) | 315.171 (209.978–422.794) | 33389.130 (31671.071–37687.840) | 8870.937 (8197.549–11115.793) |
+| Lua | A | 692.719 (530.389–992.235) | 337.209 (250.675–478.181) | 3768.886 (3213.027–4295.116) | 3461.449 (3143.261–3679.885) |
+| Lua | B | 680.521 (546.972–843.563) | 343.519 (259.570–493.781) | 3732.793 (3361.803–4267.852) | 3965.707 (3125.153–5413.502) |
+| SQLite | A | 460.910 (298.712–670.849) | 188.246 (120.804–482.169) | 9237.146 (8570.846–10990.899) | 3541.732 (2925.107–4960.851) |
+| SQLite | B | 479.592 (390.226–629.985) | 200.126 (169.246–302.521) | 8773.184 (8225.306–10432.362) | 4130.310 (3443.172–4908.036) |
+
+All five output checks passed twice. As in step 58, kqcc beat gcc
+and clang in both runs on every input. The one tcc win was Return 42
+in run A. Step 58 had one win on the generated program in run B.
+Neither comparison produced a repeatable win.
+
+Median seconds with minimum and maximum in parentheses. The change
+is relative to the clean median in the same run. Peak RSS (MiB per
+process), cache size (decimal MB) and functions reused come from a
+separate stats pass. Whole-object hits skip function lookups.
+
+| Project | Run | Build | Median (range) | Change | Peak RSS | Cache MB | Reused functions |
+|---|---|---|---:|---:|---:|---:|---:|
+| Git | A | clean | 24.983 (23.468–31.871) | +0.0% | 9.46 | 0.00 | 0 |
+| Git | A | populate cache | 30.774 (27.607–34.093) | +23.2% | 14.95 | 700.83 | 0 |
+| Git | A | unchanged | 5.235 (4.746–6.173) | -79.0% | 6.33 | 700.83 | 0 |
+| Git | A | source edit | 5.678 (4.390–6.516) | -77.3% | 12.80 | 700.83 | 243 |
+| Git | A | header edit | 32.784 (30.475–34.635) | +31.2% | 16.84 | 700.88 | 66,189 |
+| Git | B | clean | 26.949 (23.501–28.216) | +0.0% | 9.46 | 0.00 | 0 |
+| Git | B | populate cache | 31.457 (27.045–37.426) | +16.7% | 15.01 | 700.83 | 0 |
+| Git | B | unchanged | 5.470 (4.933–7.179) | -79.7% | 6.25 | 700.83 | 0 |
+| Git | B | source edit | 6.020 (5.097–7.749) | -77.7% | 12.80 | 700.83 | 243 |
+| Git | B | header edit | 32.146 (29.264–34.966) | +19.3% | 16.90 | 700.88 | 66,189 |
+| Redis | A | clean | 6.538 (6.014–7.457) | +0.0% | 10.49 | 0.00 | 0 |
+| Redis | A | populate cache | 7.772 (6.413–8.740) | +18.9% | 14.61 | 149.98 | 0 |
+| Redis | A | unchanged | 1.478 (1.112–2.013) | -77.4% | 6.50 | 149.98 | 0 |
+| Redis | A | source edit | 1.754 (1.327–2.294) | -73.2% | 15.48 | 149.98 | 260 |
+| Redis | A | header edit | 6.124 (4.675–6.568) | -6.3% | 15.54 | 149.98 | 6,027 |
+| Redis | B | clean | 6.446 (5.035–7.072) | +0.0% | 10.52 | 0.00 | 0 |
+| Redis | B | populate cache | 7.901 (6.744–9.166) | +22.6% | 14.67 | 149.98 | 0 |
+| Redis | B | unchanged | 1.743 (1.463–2.111) | -73.0% | 6.69 | 149.98 | 0 |
+| Redis | B | source edit | 1.804 (1.279–2.117) | -72.0% | 15.42 | 149.98 | 260 |
+| Redis | B | header edit | 6.640 (5.295–7.169) | +3.0% | 15.67 | 149.98 | 6,027 |
+| BusyBox | A | clean | 36.957 (34.355–40.881) | +0.0% | 25.07 | 0.00 | 0 |
+| BusyBox | A | populate cache | 44.098 (41.308–49.726) | +19.3% | 29.11 | 869.88 | 0 |
+| BusyBox | A | unchanged | 7.267 (5.125–7.635) | -80.3% | 5.83 | 869.88 | 0 |
+| BusyBox | A | source edit | 7.846 (6.407–8.693) | -78.8% | 15.23 | 869.88 | 325 |
+| BusyBox | A | header edit | 46.670 (43.700–51.281) | +26.3% | 30.38 | 871.34 | 17,872 |
+| BusyBox | B | clean | 37.312 (33.729–41.364) | +0.0% | 25.00 | 0.00 | 0 |
+| BusyBox | B | populate cache | 42.709 (39.363–45.731) | +14.5% | 29.11 | 869.88 | 0 |
+| BusyBox | B | unchanged | 7.834 (7.481–9.055) | -79.0% | 5.88 | 869.88 | 0 |
+| BusyBox | B | source edit | 8.174 (7.328–9.642) | -78.1% | 15.23 | 869.88 | 325 |
+| BusyBox | B | header edit | 43.432 (38.182–47.303) | +16.4% | 30.34 | 871.34 | 17,872 |
+
+Every object matched the reference for its inputs. Unchanged builds
+and single-source edits beat the 25% and 20% savings targets in both
+runs on all three projects. As in step 58, only Redis met the 5%
+shared-header limit twice. Git's overhead was 31.2% and 19.3% versus
+8.1% and 11.8% in step 58. BusyBox measured 26.3% and 16.4% versus
+9.1% and 20.7%. The scheduling and compiler changed between steps.
+These runs establish a baseline without isolating either effect.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions
