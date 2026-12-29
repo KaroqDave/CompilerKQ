@@ -280,7 +280,9 @@ syscall
   kqcc skips compilation, restores the object and replays its warnings.
   In [tests on Git, Redis and BusyBox](CONTRIBUTING.md#step-50-measurements),
   each object matched a clean build byte for byte, including after edits.
-  None of the three reached the goal of 25% faster unchanged rebuilds.
+  After whole-object reuse, [both step 58 runs](CONTRIBUTING.md#step-58-speed-goals)
+  met the unchanged and one-source targets on all three projects.
+  Only Redis met the shared-header limit in both runs.
 - **Built-in linker** for x86-64 ELF objects and static archives. Combine
   C sources, object files and `.a` archives into a static executable or
   import functions and data from glibc, libm (`-lm`), libresolv (`-lresolv`)
@@ -521,13 +523,16 @@ beat tcc on Return 42 and the generated program. The closest loss was
 stdio at 4.509 ms against 3.817 ms. The generated program changed
 places with tcc between runs, and kqcc still needs a third win.
 
+In [step 58](CONTRIBUTING.md#step-58-speed-goals), kqcc beat gcc and
+clang on all five inputs twice. It beat tcc on the generated program
+in only one run. No input counted as a win in both runs.
+
 Use `tools/benchmark.py --extended` to measure startup, repeated system
 headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–57 are complete. [Steps 58–58](#faster-clean-and-incremental-builds)
-cover clean builds and incremental rebuilds.
+Steps 1–58 are complete.
 [Steps 59–61](#tracking-and-reusing-work-across-edits) build on those
 measurements with KQ Ripple, KQ Capsule and KQ Replay. See the
 [build results](CONTRIBUTING.md#git-redis-and-busybox)
@@ -805,12 +810,13 @@ Preserve warnings, errors and source locations.
       Test edits to macros, record layouts and inline functions. Report
       the cost of checking and replacing entries when almost all change.
       [Results](CONTRIBUTING.md#step-57-header-edits).
-- [ ] **58. Verify both speed goals.** Repeat step 50 twice on the same
+- [x] **58. Verify both speed goals.** Repeat step 50 twice on the same
       machine. Count a tcc win only if kqcc has a lower median in both
       runs. Report each rebuild target separately, including cache
       population time, disk use and peak memory. Run `cargo test`, the
       five program checks and the Git, Redis and BusyBox comparisons.
       Publish the results and list any missed targets.
+      [Results](CONTRIBUTING.md#step-58-speed-goals).
 
 ### Tracking and reusing work across edits
 

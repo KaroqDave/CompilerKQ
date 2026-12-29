@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Publish two full runs of the serial and incremental benchmarks.
+  Report each target separately, including the missed tcc and
+  shared-header goals.
+
 - Reuse header bytes read during a failed whole-object check. Only
   check canonical header paths where `#pragma once` requires them.
   Report object record write time separately in `--stats`.

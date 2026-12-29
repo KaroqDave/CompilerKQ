@@ -1267,6 +1267,92 @@ records. It excludes the separate function cache. For BusyBox these
 two stages still cost 5.185 seconds when 566 of 571 objects changed.
 The checks avoid stale objects but remain conservative on Redis.
 
+#### Step 58 speed goals
+
+Repeat both [step 50 measurements](#step-50-measurements) twice on the
+same shared VM with the step 57 release compiler (`1e9c30f`). Each run
+has one warm-up and eight timed rounds, rotating the starting case and
+restoring the original warm cache before each rebuild. The two runs
+used the same configured source trees, flags and headers with separate
+caches. As in step 50 the three projects and the serial comparison
+overlapped on CPUs 1–4. Load varies. The times below exclude `--stats`.
+The ranges in parentheses are the minimum and maximum.
+
+**Serial compilation.** Median milliseconds. Count a win only when
+kqcc beats tcc in both runs.
+
+| Input | Run | kqcc | tcc | gcc -O0 | clang -O0 |
+|---|---|---:|---:|---:|---:|
+| Return 42 | A | 2.142 (1.768–2.704) | 1.990 (1.800–2.465) | 20.500 (18.889–28.506) | 41.705 (37.986–45.312) |
+| Return 42 | B | 2.373 (1.440–14.877) | 2.143 (1.630–11.830) | 30.078 (19.073–61.165) | 71.366 (43.224–139.281) |
+| stdio | A | 4.717 (4.333–4.979) | 3.451 (3.362–4.264) | 24.037 (23.218–24.882) | 44.936 (43.423–45.722) |
+| stdio | B | 4.832 (4.520–6.448) | 3.489 (3.433–4.346) | 27.533 (24.373–92.379) | 50.511 (47.664–53.622) |
+| Generated 3,000 | A | 370.366 (292.564–520.447) | 298.079 (273.742–897.824) | 35456.131 (29061.440–39917.303) | 10489.619 (8712.678–14790.294) |
+| Generated 3,000 | B | 339.772 (320.506–1054.526) | 358.021 (290.362–931.440) | 36008.110 (31545.910–42215.942) | 11311.247 (9923.158–13558.823) |
+| Lua | A | 548.655 (492.294–670.171) | 284.027 (251.371–425.183) | 3373.277 (2662.707–3754.696) | 3168.503 (2837.312–4176.139) |
+| Lua | B | 813.548 (622.119–1107.127) | 295.622 (224.524–652.956) | 3984.917 (3601.250–5913.652) | 3724.632 (2771.615–7289.510) |
+| SQLite | A | 449.125 (302.463–753.888) | 215.766 (161.157–303.580) | 10530.497 (7923.760–13964.315) | 4147.803 (3435.945–5074.815) |
+| SQLite | B | 383.665 (314.155–1215.400) | 177.282 (159.910–288.032) | 10881.642 (8851.962–13765.447) | 4253.735 (3105.365–7245.483) |
+
+kqcc beat gcc and clang on every input in both runs. It beat tcc
+on the generated input in run B only. That gives zero of the three
+required repeatable wins. The goal of retaining both Return 42 and
+the generated input also remains open. All five output comparisons
+passed, including Lua and SQLite.
+
+**Rebuilds.** Median seconds. Peak RSS in MiB and cache size in decimal
+MB come from a separate pass. The last column compares each median with
+the clean median for that project in that run. Negative values mean the
+rebuild took less time.
+
+| Project | Run | Build | Median (range) | Peak RSS | Cache MB | Change |
+|---|---|---|---:|---:|---:|---:|
+| Git | A | clean | 24.436 (19.239–28.540) | 9.45 | 0.00 | +0.0% |
+| Git | A | populate cache | 28.091 (23.270–33.509) | 14.75 | 698.39 | +15.0% |
+| Git | A | unchanged | 4.886 (4.272–6.305) | 6.18 | 698.39 | -80.0% |
+| Git | A | source edit | 4.929 (4.416–5.473) | 12.55 | 698.39 | -79.8% |
+| Git | A | header edit | 26.414 (25.275–32.566) | 17.37 | 698.44 | +8.1% |
+| Git | B | clean | 25.587 (22.926–29.828) | 9.39 | 0.00 | +0.0% |
+| Git | B | populate cache | 29.841 (27.242–38.263) | 14.82 | 698.39 | +16.6% |
+| Git | B | unchanged | 5.160 (3.790–6.953) | 6.23 | 698.39 | -79.8% |
+| Git | B | source edit | 5.756 (4.380–10.211) | 12.48 | 698.39 | -77.5% |
+| Git | B | header edit | 28.619 (24.221–34.470) | 17.37 | 698.44 | +11.8% |
+| Redis | A | clean | 7.080 (4.593–8.975) | 10.38 | 0.00 | +0.0% |
+| Redis | A | populate cache | 6.855 (5.796–11.003) | 14.36 | 149.68 | -3.2% |
+| Redis | A | unchanged | 1.413 (0.963–2.531) | 6.37 | 149.68 | -80.0% |
+| Redis | A | source edit | 1.338 (1.060–1.855) | 15.15 | 149.68 | -81.1% |
+| Redis | A | header edit | 4.706 (4.185–6.893) | 15.32 | 149.68 | -33.5% |
+| Redis | B | clean | 4.596 (4.260–7.054) | 10.44 | 0.00 | +0.0% |
+| Redis | B | populate cache | 6.380 (5.311–7.279) | 14.36 | 149.68 | +38.8% |
+| Redis | B | unchanged | 1.365 (1.119–2.548) | 6.50 | 149.68 | -70.3% |
+| Redis | B | source edit | 1.311 (1.010–3.044) | 15.21 | 149.68 | -71.5% |
+| Redis | B | header edit | 4.705 (3.657–6.527) | 14.94 | 149.68 | +2.4% |
+| BusyBox | A | clean | 33.849 (29.193–37.104) | 24.91 | 0.00 | +0.0% |
+| BusyBox | A | populate cache | 35.857 (32.558–42.642) | 28.92 | 869.19 | +5.9% |
+| BusyBox | A | unchanged | 6.672 (5.713–8.534) | 5.75 | 869.19 | -80.3% |
+| BusyBox | A | source edit | 6.890 (6.204–9.497) | 14.98 | 869.19 | -79.6% |
+| BusyBox | A | header edit | 36.943 (34.126–44.520) | 30.13 | 870.30 | +9.1% |
+| BusyBox | B | clean | 34.567 (30.259–42.320) | 24.91 | 0.00 | +0.0% |
+| BusyBox | B | populate cache | 39.610 (35.082–48.377) | 28.91 | 869.19 | +14.6% |
+| BusyBox | B | unchanged | 7.244 (6.381–9.537) | 5.75 | 869.19 | -79.0% |
+| BusyBox | B | source edit | 7.867 (6.535–8.636) | 15.02 | 869.19 | -77.2% |
+| BusyBox | B | header edit | 41.713 (31.349–50.693) | 30.20 | 870.30 | +20.7% |
+
+A pass requires meeting the target in both runs.
+
+| Project | Unchanged (−25%) | One source (−20%) | Shared header (≤ +5%) |
+|---|---|---|---|
+| Git | Pass | Pass | Miss |
+| Redis | Pass | Pass | Pass |
+| BusyBox | Pass | Pass | Miss |
+
+Each project met both the unchanged and single-source goals. Redis
+also met the header limit. Git and BusyBox missed it in both runs.
+Every incremental object matched a clean build for the same inputs.
+The three fresh application builds passed their checks against gcc,
+including four Redis database reloads and all 402 BusyBox applet names.
+Formatting, Clippy, 72 Rust tests and 12 benchmark tests passed.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions
