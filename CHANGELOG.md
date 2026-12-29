@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Extend [KQ Capsule](CONTRIBUTING.md#step-64-multiple-declaration-edits)
+  to multiple independent insertions, removals and replacements of
+  simple declarations. Recheck all referenced names before skipping a body.
+
 - Share [large header contents](CONTRIBUTING.md#step-63-shared-header-contents)
   across object records. Check the original bytes and rebuild on
   missing, damaged or replaced cache files.

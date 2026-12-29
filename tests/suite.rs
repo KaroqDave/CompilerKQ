@@ -2948,3 +2948,49 @@ fn shared_header_records_require_the_original_bytes_and_generation() {
     assert_eq!(blobs().len(), 2);
     check_object_decision(&dir, &args, "matches");
 }
+
+#[test]
+fn capsules_check_both_sides_of_multiple_edits() {
+    let source = include_str!("run/capsule_edits.c");
+    let changed = source
+        .replace("int unused_before;\n", "")
+        .replace(
+            "extern int unused_call(void);",
+            "long unrelated;\nextern int another(void);",
+        )
+        .replace("typedef long UnusedType;", "typedef int OtherType;");
+    for (name, old, new, skipped) in [
+        ("insert", source, changed.as_str(), 3),
+        ("remove", changed.as_str(), source, 3),
+        (
+            "shadow",
+            source,
+            &changed.replace("long unrelated;", "long local_record;"),
+            2,
+        ),
+        (
+            "layout",
+            source,
+            &changed.replace("int value;", "int pad; int value;"),
+            0,
+        ),
+        (
+            "type",
+            source,
+            &changed.replace("int total;", "long total;"),
+            1,
+        ),
+    ] {
+        for prefix in ["", "#define STREAM 1\n"] {
+            let dir = incremental_dir(&format!("edits-{name}-{}", prefix.len()));
+            let file = dir.join("input.c");
+            fs::write(&file, format!("{prefix}{old}")).unwrap();
+            check_incremental_object(&dir, 0);
+            fs::write(&file, format!("{prefix}{new}")).unwrap();
+            check_incremental_object(&dir, skipped);
+            check_incremental_object(&dir, 3);
+            incremental_build(&dir, &["input.c"], 3, 3);
+            assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(42));
+        }
+    }
+}

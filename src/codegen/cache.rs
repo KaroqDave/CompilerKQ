@@ -13,10 +13,10 @@ use super::{Ast, Codegen, DataRef, ExprId, FuncId, Function};
 use crate::cache::{checksum, header};
 use crate::diag::Error;
 use crate::lexer::{Lexer, Token};
-use crate::ripple::Insertion;
+use crate::ripple::Edits;
 use crate::stats::Metric;
 
-const MAGIC: &[u8] = b"kqcc\x03";
+const MAGIC: &[u8] = b"kqcc\x04";
 
 // Retain the complete stream of discriminants, lengths and integer fields.
 // A collision in the table hash must never select another function's code.
@@ -193,37 +193,35 @@ struct Snapshot<'a> {
     entries: HashMap<&'a [u8], Entry<'a>>,
     declarations: &'a [u8],
     mismatch: bool,
-    insertion: Option<Insertion>,
+    cursor: usize,
+    edits: Edits,
 }
 
 impl Snapshot<'_> {
-    fn offset(&self) -> usize {
-        self.insertion.as_ref().map_or(0, |i| i.len)
-    }
-
-    fn compare(&mut self, current: &[u8], start: usize, starts: &[usize]) {
+    fn compare(&mut self, current: &[u8]) {
         if self.mismatch {
             return;
         }
-        let shift = self.offset();
-        let old = &self.declarations[start - shift..];
-        if old.starts_with(&current[start..]) {
-            return;
-        }
-        self.mismatch = true;
-        if self.insertion.is_some() || starts.len() < 2 {
-            return;
-        }
-        let Some(previous) = read_slice(&mut &*old).and_then(|b| b.strip_prefix(&[0])) else {
+        let mut old = &self.declarations[self.cursor..];
+        let Some(previous) = read_slice(&mut old) else {
+            self.mismatch = true;
             return;
         };
-        let Some(change) = Insertion::find(previous, &current[start + 9..], starts) else {
+        let history = &self.declarations[..self.cursor];
+        self.cursor = self.declarations.len() - old.len();
+        if previous == current {
+            self.mismatch = self.edits.referenced(current);
             return;
-        };
-        if !change.referenced(self.declarations) {
-            self.insertion = Some(change);
-            self.mismatch = false;
         }
+        // Only file-scope declarations have parser-confirmed boundaries.
+        let split = |mut chunk| {
+            let starts = read_slice(&mut chunk)?;
+            Some((starts, chunk.strip_prefix(&[0])?))
+        };
+        self.mismatch = match (split(previous), split(current)) {
+            (Some(old), Some(new)) => !self.edits.compare(history, old, new),
+            _ => true,
+        };
     }
 }
 
@@ -315,7 +313,8 @@ fn decode<'a>(bytes: &'a [u8], header: &[u8]) -> Option<Snapshot<'a>> {
         entries,
         declarations,
         mismatch: false,
-        insertion: None,
+        cursor: 0,
+        edits: Edits::default(),
     })
 }
 
@@ -390,15 +389,18 @@ impl<'a> Cache<'a> {
     fn context(&mut self, lexer: &mut Lexer, stateful: bool) {
         let start = self.declarations.len();
         self.declarations.extend([0; 8]);
+        self.declarations
+            .extend(((self.starts.len() * 8) as u64).to_le_bytes());
+        for pos in self.starts.drain(..) {
+            self.declarations.extend(pos.to_le_bytes());
+        }
         self.declarations.push(u8::from(stateful));
         lexer.save_input(&mut self.source_start, &mut self.declarations);
         let len = (self.declarations.len() - start - 8) as u64;
         self.declarations[start..start + 8].copy_from_slice(&len.to_le_bytes());
-        self.snapshot
-            .compare(&self.declarations, start, &self.starts);
-        self.changes
-            .compare(&self.declarations, start, &self.starts);
-        self.starts.clear();
+        let chunk = &self.declarations[start + 8..];
+        self.snapshot.compare(chunk);
+        self.changes.compare(chunk);
     }
 
     pub fn begin_body(
@@ -411,7 +413,6 @@ impl<'a> Cache<'a> {
         // Count one reason only after both the update and the base fail.
         let mut miss = Metric::BodyMissing;
         for snapshot in [&mut self.changes, &mut self.snapshot] {
-            let shift = snapshot.offset();
             let Some(entry) = snapshot.entries.get_mut(name.as_bytes()) else {
                 continue;
             };
@@ -420,11 +421,8 @@ impl<'a> Cache<'a> {
                 continue;
             }
             if snapshot.mismatch
-                || entry.prefix != self.declarations.len() - shift
-                || snapshot
-                    .insertion
-                    .as_ref()
-                    .is_some_and(|i| i.referenced(entry.body))
+                || entry.prefix != snapshot.cursor
+                || snapshot.edits.referenced(entry.body)
             {
                 miss = Metric::BodyContext;
                 continue;
@@ -437,7 +435,7 @@ impl<'a> Cache<'a> {
                 if let Some(trace) = &self.trace {
                     trace.borrow_mut().skipped(name);
                 }
-                if shift != 0 {
+                if !snapshot.edits.is_empty() {
                     Metric::Capsules.add(1);
                     entry.prefix = self.declarations.len();
                 }

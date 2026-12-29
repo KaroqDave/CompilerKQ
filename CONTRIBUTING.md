@@ -1755,6 +1755,24 @@ and variable VM load. Use step 67 for repeated, isolated timings.
 
 Objects and diagnostics matched the clean references in all cases.
 
+#### Step 64 multiple declaration edits
+
+Function snapshots save the parser's file-scope declaration boundaries
+for both source text and expanded tokens. Compare the old and new ranges
+in order. Skip up to 32 individual additions or removals of the simple
+[step 60 forms](#step-60-kq-capsule). Replacing a declaration counts
+as two changes. A different signature, record layout, initialiser or
+ambiguous ordering stops the comparison. A spelling match in retained
+declarations or the candidate body also prevents reuse. This deliberately
+includes some unrelated matches, such as a name inside a longer word.
+
+Run `cargo test capsules`. In [the edit fixture](tests/run/capsule_edits.c),
+changing declarations before and between functions in either direction
+skipped all three bodies. Adding a name shadowed by a local skipped two,
+changing the width of `total` skipped one and changing `struct Record`
+skipped none. Each check compares object bytes and diagnostics with a
+clean compilation. The linked programs returned 42 after rebinding.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

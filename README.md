@@ -26,7 +26,7 @@ gcc and clang.
 | [**KQ Flow**](CONTRIBUTING.md#streaming-preprocessing) | Available | Feeds the parser tokens in batches. An early syntax error can stop preprocessing before it reaches the rest of the file. |
 | [**KQ Header Tape**](CONTRIBUTING.md#shared-header-scanning) | Available | Shares scanned header tokens across source files while each file applies its own macros and conditional directives. |
 | [**KQ Ripple**](CONTRIBUTING.md#step-59-kq-ripple) | Available | Traces a change in a macro or declaration to the functions rebuilt and the objects that changed. |
-| [**KQ Capsule**](CONTRIBUTING.md#step-60-kq-capsule) | Available | Reuses a compiled function when its body and dependencies still match, even if an unrelated declaration changed. |
+| [**KQ Capsule**](CONTRIBUTING.md#step-60-kq-capsule) | Available | Reuses a compiled function when its body and dependencies still match, even if several unrelated declarations changed. |
 | [**KQ Replay**](CONTRIBUTING.md#step-61-kq-replay) | Available | Replays numeric macros and simple typedefs from eligible shared user headers in a multi-file build. |
 
 For example, the [Redis rebuild test](CONTRIBUTING.md#step-49-measurements)
@@ -279,7 +279,8 @@ syscall
   [incremental build guide](#incremental-builds) explains how to
   check reuse and compare the output with a clean build.
   [KQ Capsule](CONTRIBUTING.md#step-60-kq-capsule) can skip bodies
-  after an unrelated scalar declaration or prototype is inserted.
+  across [multiple changes](CONTRIBUTING.md#step-64-multiple-declaration-edits)
+  to unrelated scalar declarations, typedefs and prototypes.
   Add [`--ripple`](CONTRIBUTING.md#step-59-kq-ripple) to both builds
   to trace dependencies, see which functions needed parsing or new code
   and check whether each output changed.
@@ -409,7 +410,7 @@ Preprocessing with `-E` bypasses the disk cache.
 | `objects restored` | Complete objects reused without preprocessing or parsing. Their functions are absent from the function counters. |
 | `functions reused` | Functions that reused machine code, including those parsed again. |
 | `function bodies skipped` | Reused functions whose bodies also skipped parsing. |
-| `capsules reused` | Skipped bodies that survived one unrelated declaration insertion. |
+| `capsules reused` | Skipped bodies that survived independent declaration changes. |
 | `headers replayed` | Eligible user headers replayed from an earlier inclusion in the same multi-file invocation. |
 
 On an object miss, kqcc can reuse scanned system headers from disk.
@@ -591,7 +592,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–63 are complete. [Step 64](#faster-incremental-compilation) is next.
+Steps 1–64 are complete. [Step 65](#faster-incremental-compilation) is next.
 See the [performance goals](TODO.md#open-performance-goals) and
 [build results](CONTRIBUTING.md#git-redis-and-busybox).
 
@@ -921,10 +922,11 @@ peak memory and cache size, including the cost on a clean build.
       while preserving exact input checks. Test missing and damaged
       entries and compare disk use, population time and rebuild time.
       [Results](CONTRIBUTING.md#step-63-shared-header-contents).
-- [ ] **64. Extend KQ Capsule.** Handle multiple independent declaration
+- [x] **64. Extend KQ Capsule.** Handle multiple independent declaration
       changes before a function. Rebind references to current symbols
       and fall back to parsing when a dependency cannot be validated.
       Test insertions, removals, shadowing and changes to record layouts.
+      [Results](CONTRIBUTING.md#step-64-multiple-declaration-edits).
 - [ ] **65. Extend KQ Replay.** Support guarded and nested headers.
       Check include resolution, macro state and scope before replay.
       Compare warnings and source locations with normal processing

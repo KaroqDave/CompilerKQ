@@ -258,41 +258,97 @@ impl Graph {
     }
 }
 
-// A narrow projection of Ripple's declaration ranges for the cache.
-// Only erase a complete new declaration between two parser-confirmed
-// boundaries. These forms cannot allocate data or define a nested type.
-// The remaining declaration history must still match byte for byte.
-pub struct Insertion {
-    pub len: usize,
-    name: Vec<u8>,
-}
+// Compare complete declarations only. Both snapshots carry the parser's
+// boundaries, so a deletion is checked as strictly as an insertion.
+#[derive(Default)]
+pub struct Edits(Vec<Vec<u8>>);
 
-impl Insertion {
-    pub fn find(old: &[u8], new: &[u8], starts: &[usize]) -> Option<Self> {
-        let (&kind, old) = old.split_first()?;
-        let new = new.strip_prefix(&[kind])?;
-        let len = new.len().checked_sub(old.len())?;
-        if len == 0 {
-            return None;
-        }
-        for pair in starts.windows(2) {
-            let (start, end) = (pair[0], pair[1]);
-            if end.checked_sub(start) != Some(len)
-                || new.get(..start) != old.get(..start)
-                || new.get(end..) != old.get(start..)
-            {
-                continue;
-            }
-            let name = simple_name(kind, new.get(start..end)?)?;
-            return Some(Self { len, name });
-        }
-        None
+impl Edits {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     pub fn referenced(&self, input: &[u8]) -> bool {
-        input
-            .windows(self.name.len())
-            .any(|bytes| bytes == self.name)
+        self.0
+            .iter()
+            .any(|name| input.windows(name.len()).any(|bytes| bytes == name))
+    }
+
+    pub fn compare(&mut self, history: &[u8], old: (&[u8], &[u8]), new: (&[u8], &[u8])) -> bool {
+        let (Some(a), Some(b)) = (Ranges::read(old), Ranges::read(new)) else {
+            return false;
+        };
+        if a.kind != b.kind || a.prefix != b.prefix || a.signature != b.signature {
+            return false;
+        }
+        let (mut left, mut right) = (&a.items[..], &b.items[..]);
+        let mut retained = vec![a.prefix, a.signature];
+        while !left.is_empty() || !right.is_empty() {
+            if left.first() == right.first() {
+                retained.push(left[0]);
+                left = &left[1..];
+                right = &right[1..];
+                continue;
+            }
+            // Bound lookahead and name searches on large, unrelated edits.
+            if self.0.len() >= 32 {
+                return false;
+            }
+            let item = if let Some((head, tail)) =
+                left.split_first().filter(|(h, _)| !right.contains(h))
+            {
+                left = tail;
+                head
+            } else if let Some((head, tail)) =
+                right.split_first().filter(|(h, _)| !left.contains(h))
+            {
+                right = tail;
+                head
+            } else {
+                return false;
+            };
+            let Some(name) = simple_name(a.kind, item) else {
+                return false;
+            };
+            if history.windows(name.len()).any(|bytes| bytes == name) {
+                return false;
+            }
+            self.0.push(name);
+        }
+        // Any mention in either the retained history or a candidate body
+        // is ambiguous (including shadowing). Reparse in that case.
+        !retained.iter().any(|bytes| self.referenced(bytes))
+    }
+}
+
+struct Ranges<'a> {
+    kind: u8,
+    prefix: &'a [u8],
+    items: Vec<&'a [u8]>,
+    signature: &'a [u8],
+}
+
+impl<'a> Ranges<'a> {
+    fn read((mut starts, input): (&[u8], &'a [u8])) -> Option<Self> {
+        let (&kind, bytes) = input.split_first()?;
+        let (first, rest) = starts.split_first_chunk()?;
+        starts = rest;
+        let mut start = usize::from_le_bytes(*first);
+        let prefix = bytes.get(..start)?;
+        let mut items = Vec::new();
+        while !starts.is_empty() {
+            let (next, rest) = starts.split_first_chunk()?;
+            starts = rest;
+            let end = usize::from_le_bytes(*next);
+            items.push(bytes.get(start..end)?);
+            start = end;
+        }
+        Some(Self {
+            kind,
+            prefix,
+            items,
+            signature: bytes.get(start..)?,
+        })
     }
 }
 
