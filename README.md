@@ -294,11 +294,9 @@ syscall
   of 4 KiB or more. Each check still compares the current bytes.
   In [tests on Git, Redis and BusyBox](CONTRIBUTING.md#step-50-measurements),
   each object matched a clean build byte for byte, including after edits.
-  After whole-object reuse, [both step 58 runs](CONTRIBUTING.md#step-58-speed-goals)
-  met the unchanged and one-source targets on all three projects.
-  Only Redis met the shared-header limit in both runs.
-  [Step 62](CONTRIBUTING.md#step-62-reproducible-baselines) repeats
-  the benchmarks without running the projects concurrently.
+  In [two isolated runs](CONTRIBUTING.md#step-67-incremental-verification),
+  all three projects met the unchanged and single-source targets twice.
+  Only Redis met the shared-header limit twice.
 - **Built-in linker** for x86-64 ELF objects and static archives. Combine
   C sources, object files and `.a` archives into a static executable or
   import functions and data from glibc, libm (`-lm`), libresolv (`-lresolv`)
@@ -540,12 +538,11 @@ the five serial builds twice on a shared EPYC VM. kqcc beat gcc and clang
 at `-O0` on all five inputs both times. It beat tcc on the generated
 program in one run. The goal is three wins that repeat in both runs.
 
-With whole-object reuse, unchanged rebuilds took 70–80% less time than
-clean builds across Git, Redis and BusyBox. Single-source edits took
-71–81% less time. Only Redis met the shared-header target in both runs.
-See the [remaining goals](TODO.md#open-performance-goals) and
-[step 62 baselines](CONTRIBUTING.md#step-62-reproducible-baselines)
-for the follow-up measurements.
+In the [step 67 rebuilds](CONTRIBUTING.md#step-67-incremental-verification),
+unchanged builds took 75–79% less time than clean builds on Git, Redis
+and BusyBox. Single-source edits saved 71–79%. Only Redis met the
+shared-header target in both runs. See the [remaining goals](TODO.md#open-performance-goals)
+and [step 62 baselines](CONTRIBUTING.md#step-62-reproducible-baselines).
 
 ### Earlier serial benchmarks
 
@@ -595,7 +592,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–66 are complete. [Step 67](#faster-incremental-compilation) is next.
+Steps 1–67 are complete. [Step 68](#competing-with-tcc) is next.
 See the [performance goals](TODO.md#open-performance-goals) and
 [build results](CONTRIBUTING.md#git-redis-and-busybox).
 
@@ -940,11 +937,12 @@ peak memory and cache size, including the cost on a clean build.
       functions reparsed after shared-header edits. Reduce that work
       and measure the cost of checking dependencies on each project.
       [Results](CONTRIBUTING.md#step-66-parsing-after-header-edits).
-- [ ] **67. Verify incremental performance.** Repeat the step 62 rebuilds.
+- [x] **67. Verify incremental performance.** Repeat the step 62 rebuilds.
       On each project, aim for at least 25% less time unchanged and 20%
       less after a single-source edit. Keep a shared-header rebuild
       within 5% of clean build time. Report each target in both runs
       and compare object bytes and diagnostics with clean builds.
+      [Results](CONTRIBUTING.md#step-67-incremental-verification).
 
 ### Competing with tcc
 

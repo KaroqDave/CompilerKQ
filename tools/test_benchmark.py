@@ -47,6 +47,19 @@ class BenchmarkTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "unchanged.*differs from clean"):
                 rebuilds.measure("git", self.root, "kqcc", [(self.root, obj.name, [])])
 
+    def test_rebuild_rejects_lost_warning_without_stats(self):
+        obj = self.root / "git.o"
+        obj.write_bytes(b"clean")
+
+        def missing_warning(kqcc, sources, output, cache=None, *, diagnostics, **kwargs):
+            self.assertFalse(kwargs["stats"])
+            diagnostics[obj] = "" if cache else "input.c:1: warning: example\n"
+            return {obj: b"clean"}, 1, 0, 0
+
+        with patch.object(rebuilds, "build", missing_warning), redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(SystemExit, "populate cache.*diagnostics differ"):
+                rebuilds.measure("git", self.root, "kqcc", [(self.root, obj.name, [])])
+
     def test_rebuild_rounds(self):
         for file, old, _ in rebuilds.EDITS["git"]:
             (self.root / file).write_bytes(old)

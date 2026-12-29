@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Check diagnostics on every measured rebuild. Record [two isolated
+  runs](CONTRIBUTING.md#step-67-incremental-verification) with object
+  equality on all projects and outstanding header costs on Git and BusyBox.
+
 - Restore [literal bytes](CONTRIBUTING.md#step-66-parsing-after-header-edits)
   with cached functions. Avoid reparsing subsequent bodies after line
   number changes that leave the literal data unchanged.

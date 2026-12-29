@@ -141,7 +141,7 @@ def measure(name, root, kqcc, sources, *, profile=False, ripple=False):
                 change = edited(root / file, old, new)
             with change:
                 if label in edits and label not in references:
-                    clean_diagnostics[label] = {} if profile else None
+                    clean_diagnostics[label] = {}
                     reference, *_ = build(kqcc, sources, output, diagnostics=clean_diagnostics[label])
                     changed = sum(data != baseline[path] for path, data in reference.items())
                     if ((label == "source edit" and changed != 1)
@@ -149,7 +149,7 @@ def measure(name, root, kqcc, sources, *, profile=False, ripple=False):
                         raise SystemExit(f"{file}: unexpected number of changed objects: {changed}")
                     print(f"    {file}: {changed} changed objects", flush=True)
                     references[label] = reference
-                diagnostics = {} if profile else None
+                diagnostics = {}
                 trace = {} if ripple and label != "clean" else None
                 objects, seconds, mib, reused = build(
                     kqcc, sources, output, None if label == "clean" else cache, stats=stats,
@@ -172,12 +172,14 @@ def measure(name, root, kqcc, sources, *, profile=False, ripple=False):
                     raise SystemExit("missing Redis macro dependency in Ripple report")
                 print(f"    Ripple {label}: {parsed} parsed, {generated} generated, "
                       f"{changed} changed, {macros} Redis macro reports", flush=True)
-            if profile:
-                if label == "clean":
-                    clean_diagnostics[label] = diagnostics
-                expected_messages = clean_diagnostics.get(label, clean_diagnostics["clean"])
-                for path, messages in diagnostics.items():
-                    if messages != expected_messages[path]:
+            # Compare messages outside the timer, including the timed rounds.
+            # Keep the first clean reference even when later rounds rotate.
+            if label == "clean":
+                clean_diagnostics.setdefault(label, diagnostics)
+            expected_messages = clean_diagnostics.get(label, clean_diagnostics["clean"])
+            if diagnostics != expected_messages:
+                for path in diagnostics.keys() | expected_messages.keys():
+                    if diagnostics.get(path) != expected_messages.get(path):
                         raise SystemExit(f"{name} {label}: {path} diagnostics differ from clean build")
             expected = references.get(label, baseline)
             for path, data in objects.items():

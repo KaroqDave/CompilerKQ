@@ -1838,6 +1838,70 @@ objects) after the shared-header edits.
 
 All objects and diagnostics matched clean builds for the same edits.
 
+#### Step 67 incremental verification
+
+Repeat the [step 62 project procedure](#step-62-reproducible-baselines)
+on `3229ac9` with the same trees and release toolchain. Each run uses
+a fresh cache, one warm-up and eight rotating timed rounds per project,
+one project at a time on CPU 4. The harness now compares diagnostics
+as well as object bytes outside the timed interval, including every
+warm-up, timed round and stats pass. All comparisons passed.
+
+Median seconds with minimum and maximum in parentheses. The change
+is relative to the clean median in the same run. Peak RSS (MiB per
+process), cache size (decimal MB) and functions reused come from a
+separate stats pass. Whole-object hits skip function lookups.
+
+| Project | Run | Build | Median (range) | Change | Peak RSS | Cache MB | Reused functions |
+|---|---|---|---:|---:|---:|---:|---:|
+| Git | A | clean | 26.635 (24.214–28.684) | +0.0% | 9.46 | 0.00 | 0 |
+| Git | A | populate cache | 30.576 (29.118–32.771) | +14.8% | 13.80 | 334.63 | 0 |
+| Git | A | unchanged | 5.508 (4.851–6.360) | -79.3% | 5.12 | 334.63 | 0 |
+| Git | A | source edit | 5.658 (5.167–5.891) | -78.8% | 11.24 | 334.63 | 243 |
+| Git | A | header edit | 29.152 (27.021–31.297) | +9.4% | 14.20 | 367.30 | 66,189 |
+| Git | B | clean | 25.629 (22.925–27.500) | +0.0% | 9.48 | 0.00 | 0 |
+| Git | B | populate cache | 29.665 (27.980–31.740) | +15.7% | 13.71 | 334.63 | 0 |
+| Git | B | unchanged | 5.457 (4.710–10.802) | -78.7% | 5.05 | 334.63 | 0 |
+| Git | B | source edit | 5.440 (4.763–7.013) | -78.8% | 11.30 | 334.63 | 243 |
+| Git | B | header edit | 28.358 (26.087–30.037) | +10.6% | 14.19 | 367.30 | 66,189 |
+| Redis | A | clean | 5.470 (4.846–5.897) | +0.0% | 10.57 | 0.00 | 0 |
+| Redis | A | populate cache | 6.948 (6.690–7.516) | +27.0% | 13.69 | 72.63 | 0 |
+| Redis | A | unchanged | 1.389 (1.039–1.767) | -74.6% | 5.62 | 72.63 | 0 |
+| Redis | A | source edit | 1.568 (1.316–1.742) | -71.3% | 14.68 | 72.63 | 260 |
+| Redis | A | header edit | 5.598 (4.368–6.151) | +2.3% | 13.95 | 73.66 | 6,027 |
+| Redis | B | clean | 6.384 (5.040–6.874) | +0.0% | 10.58 | 0.00 | 0 |
+| Redis | B | populate cache | 6.970 (6.439–8.694) | +9.2% | 13.63 | 72.63 | 0 |
+| Redis | B | unchanged | 1.429 (0.896–3.111) | -77.6% | 5.56 | 72.63 | 0 |
+| Redis | B | source edit | 1.581 (1.161–3.296) | -75.2% | 14.81 | 72.63 | 260 |
+| Redis | B | header edit | 5.117 (4.505–8.221) | -19.8% | 13.86 | 73.66 | 6,027 |
+| BusyBox | A | clean | 34.365 (32.948–41.070) | +0.0% | 25.07 | 0.00 | 0 |
+| BusyBox | A | populate cache | 41.428 (39.525–44.810) | +20.6% | 28.20 | 320.65 | 0 |
+| BusyBox | A | unchanged | 7.136 (6.617–8.403) | -79.2% | 4.69 | 320.65 | 0 |
+| BusyBox | A | source edit | 7.514 (6.651–9.464) | -78.1% | 14.55 | 320.99 | 325 |
+| BusyBox | A | header edit | 42.641 (37.749–45.077) | +24.1% | 28.60 | 323.00 | 17,872 |
+| BusyBox | B | clean | 36.297 (32.691–37.697) | +0.0% | 25.07 | 0.00 | 0 |
+| BusyBox | B | populate cache | 41.690 (39.388–43.007) | +14.9% | 28.27 | 320.65 | 0 |
+| BusyBox | B | unchanged | 7.489 (6.093–8.806) | -79.4% | 4.82 | 320.65 | 0 |
+| BusyBox | B | source edit | 7.797 (6.944–8.809) | -78.5% | 14.49 | 320.99 | 325 |
+| BusyBox | B | header edit | 42.593 (39.176–43.997) | +17.3% | 28.64 | 323.00 | 17,872 |
+
+Each pair below gives run A / run B. Unchanged and single-source goals
+require savings of at least 25% and 20% respectively. The header limit
+allows up to 5% extra time. All three projects passed the first two
+checks in both runs. Only Redis passed the third twice.
+
+| Project | Unchanged | Single source | Shared header |
+|---|---|---|---|
+| Git | pass / pass | pass / pass | miss / miss |
+| Redis | pass / pass | pass / pass | pass / pass |
+| BusyBox | pass / pass | pass / pass | miss / miss |
+
+Compared with step 62, Git's header rebuild improved from 32.784 and
+32.146 seconds to 29.152 and 28.358 seconds. BusyBox improved from
+46.670 and 43.432 to 42.641 and 42.593 seconds. The
+[reduction in parsing](#step-66-parsing-after-header-edits) left the
+cost of preprocessing affected files and validating and updating caches.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

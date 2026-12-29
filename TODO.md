@@ -10,16 +10,16 @@ record the compiler and methodology for the next comparisons.
 ## Open performance goals
 
 Use the [step 50 protocol](CONTRIBUTING.md#step-50-measurements) and
-compare two runs on the same machine. The original
-[two-run check](CONTRIBUTING.md#step-58-speed-goals) used a shared VM.
+compare two runs on the same machine. The [latest rebuilds](CONTRIBUTING.md#step-67-incremental-verification)
+ran one project at a time on the same VM.
 
 - [ ] Beat tcc on at least three of the five serial builds in both runs,
       including Return 42 and the 3,000-function program. No input won
       twice. kqcc beat gcc and clang at `-O0` on all five inputs twice.
 - [ ] Keep Git's shared-header rebuild within 5% of a clean build.
-      The two rebuilds took 8.1% and 11.8% longer.
+      The two rebuilds took 9.4% and 10.6% longer.
 - [ ] Keep BusyBox's shared-header rebuild within the same 5% limit.
-      The two rebuilds took 9.1% and 20.7% longer.
+      The two rebuilds took 24.1% and 17.3% longer.
 
 Redis met the shared-header limit. All three projects met the unchanged
 and single-source targets. Preserve byte-for-byte object equality and
