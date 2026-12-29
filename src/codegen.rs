@@ -95,13 +95,19 @@ impl Codegen {
         }
     }
 
-    pub fn function(&mut self, func: &Function, ast: &Ast, cache: Option<&mut Cache<'_>>) {
+    pub fn function(
+        &mut self,
+        func: &Function,
+        ast: &Ast,
+        parser: &crate::parser::Parser,
+        cache: Option<&mut Cache<'_>>,
+    ) {
         use crate::stats::Metric;
 
         let start = self.asm.code.len();
 
         if let Some(cache) = cache {
-            cache.function(self, func, ast);
+            cache.function(self, func, ast, parser);
         } else {
             Metric::Codegen.time(|| self.generate(func, ast));
         }

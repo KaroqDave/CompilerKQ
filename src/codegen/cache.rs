@@ -12,10 +12,11 @@ use std::{fs, io};
 use super::{Ast, Codegen, DataRef, ExprId, FuncId, Function};
 use crate::cache::{checksum, header};
 use crate::diag::Error;
-use crate::lexer::Lexer;
+use crate::lexer::{Lexer, Token};
+use crate::ripple::Insertion;
 use crate::stats::Metric;
 
-const MAGIC: &[u8] = b"kqcc\x02";
+const MAGIC: &[u8] = b"kqcc\x03";
 
 // Retain the complete stream of discriminants, lengths and integer fields.
 // A collision in the table hash must never select another function's code.
@@ -75,19 +76,17 @@ struct Entry<'a> {
     used: bool,
 }
 
-// A full hit has no expression tree. The declaration prefix fixes the
-// numbering of functions, symbols and static storage at this point.
+// A full hit has no expression tree. Resolve every named reference
+// against the current translation unit before consuming the body.
 pub struct Cached<'a> {
     code: &'a [u8],
-    called: &'a [u8],
+    called: Vec<FuncId>,
     relocations: Vec<(usize, DataRef, bool)>,
 }
 
 impl Cached<'_> {
     pub fn called(&self) -> impl Iterator<Item = FuncId> + '_ {
-        self.called
-            .chunks_exact(4)
-            .map(|id| FuncId(u32::from_le_bytes(id.try_into().unwrap())))
+        self.called.iter().copied()
     }
 
     pub fn emit(self, out: &mut Codegen, id: FuncId) {
@@ -123,8 +122,11 @@ impl<'a> Entry<'a> {
         append(out, self.targets);
     }
 
-    fn resolve(&self, ast: Option<&Ast>, mut bind: impl FnMut(usize, DataRef, bool)) -> Option<()> {
-        let mut targets = self.targets;
+    fn resolve(
+        &self,
+        mut resolve: impl FnMut(u32) -> Option<DataRef>,
+        mut bind: impl FnMut(usize, DataRef, bool),
+    ) -> Option<()> {
         let mut bytes = self.fixups;
         while !bytes.is_empty() {
             let (at, rest) = bytes.split_first_chunk()?;
@@ -132,21 +134,7 @@ impl<'a> Entry<'a> {
             let (index, rest) = rest.split_first_chunk()?;
             let (&kind, rest) = rest.split_first()?;
             bytes = rest;
-            let target = if let Some(ast) = ast {
-                ast.relocation(u32::from_le_bytes(*index))?
-            } else {
-                let (&tag, rest) = targets.split_first()?;
-                let (value, rest) = rest.split_first_chunk()?;
-                targets = rest;
-                let value = u32::from_le_bytes(*value);
-                match tag {
-                    0 => DataRef::Bytes(value),
-                    1 => DataRef::Zero(value),
-                    2 => DataRef::Symbol(value),
-                    3 => DataRef::Function(FuncId(value)),
-                    _ => return None,
-                }
-            };
+            let target = resolve(u32::from_le_bytes(*index))?;
             match (kind, target) {
                 (0, _) if self.code.get(at..)?.starts_with(&[0; 8]) => (),
                 (1, DataRef::Function(_)) if self.code.get(at..)?.starts_with(&[0; 4]) => (),
@@ -157,16 +145,46 @@ impl<'a> Entry<'a> {
         Some(())
     }
 
-    fn cached(&self) -> Option<Cached<'a>> {
+    fn cached(&self, lookup: &impl Fn(bool, &str) -> Option<DataRef>) -> Option<Cached<'a>> {
         let mut cached = Cached {
             code: self.code,
-            called: self.called,
+            called: Vec::new(),
             relocations: Vec::new(),
         };
-        self.resolve(None, |at, target, call| {
-            cached.relocations.push((at, target, call))
-        })?;
-        Some(cached)
+        let mut names = self.called;
+        while !names.is_empty() {
+            let name = std::str::from_utf8(read_slice(&mut names)?).ok()?;
+            let DataRef::Function(id) = lookup(true, name)? else {
+                return None;
+            };
+            cached.called.push(id);
+        }
+        let mut targets = self.targets;
+        self.resolve(
+            |_| {
+                let (&tag, rest) = targets.split_first()?;
+                targets = rest;
+                match tag {
+                    0 | 1 => {
+                        let (value, rest) = targets.split_first_chunk()?;
+                        targets = rest;
+                        let n = u32::from_le_bytes(*value);
+                        Some(if tag == 0 {
+                            DataRef::Bytes(n)
+                        } else {
+                            DataRef::Zero(n)
+                        })
+                    }
+                    2 | 3 => lookup(
+                        tag == 3,
+                        std::str::from_utf8(read_slice(&mut targets)?).ok()?,
+                    ),
+                    _ => None,
+                }
+            },
+            |at, target, call| cached.relocations.push((at, target, call)),
+        )?;
+        targets.is_empty().then_some(cached)
     }
 }
 
@@ -175,11 +193,37 @@ struct Snapshot<'a> {
     entries: HashMap<&'a [u8], Entry<'a>>,
     declarations: &'a [u8],
     mismatch: bool,
+    insertion: Option<Insertion>,
 }
 
 impl Snapshot<'_> {
-    fn compare(&mut self, current: &[u8], start: usize) {
-        self.mismatch |= self.declarations.get(start..current.len()) != Some(&current[start..]);
+    fn offset(&self) -> usize {
+        self.insertion.as_ref().map_or(0, |i| i.len)
+    }
+
+    fn compare(&mut self, current: &[u8], start: usize, starts: &[usize]) {
+        if self.mismatch {
+            return;
+        }
+        let shift = self.offset();
+        let old = &self.declarations[start - shift..];
+        if old.starts_with(&current[start..]) {
+            return;
+        }
+        self.mismatch = true;
+        if self.insertion.is_some() || starts.len() < 2 {
+            return;
+        }
+        let Some(previous) = read_slice(&mut &*old).and_then(|b| b.strip_prefix(&[0])) else {
+            return;
+        };
+        let Some(change) = Insertion::find(previous, &current[start + 9..], starts) else {
+            return;
+        };
+        if !change.referenced(self.declarations) {
+            self.insertion = Some(change);
+            self.mismatch = false;
+        }
     }
 }
 
@@ -194,6 +238,7 @@ pub struct Cache<'a> {
     header_len: usize,
     declarations: Vec<u8>,
     source_start: usize,
+    starts: Vec<usize>,
     body: Vec<u8>,
     called: Vec<u8>,
     targets: Vec<u8>,
@@ -249,7 +294,7 @@ fn decode<'a>(bytes: &'a [u8], header: &[u8]) -> Option<Snapshot<'a>> {
         let body = read_slice(&mut bytes)?;
         let called = read_slice(&mut bytes)?;
         let targets = read_slice(&mut bytes)?;
-        if code.is_empty() || prefix > declarations.len() || called.len() % 4 != 0 {
+        if code.is_empty() || prefix > declarations.len() {
             return None;
         }
         entries.insert(
@@ -270,6 +315,7 @@ fn decode<'a>(bytes: &'a [u8], header: &[u8]) -> Option<Snapshot<'a>> {
         entries,
         declarations,
         mismatch: false,
+        insertion: None,
     })
 }
 
@@ -320,6 +366,7 @@ impl<'a> Cache<'a> {
             changes,
             declarations: Vec::new(),
             source_start: 0,
+            starts: Vec::new(),
             body: Vec::new(),
             called: Vec::new(),
             targets: Vec::new(),
@@ -328,6 +375,14 @@ impl<'a> Cache<'a> {
             header_len: pending.len(),
             pending,
         })
+    }
+
+    pub fn declaration(&mut self, lexer: &Lexer, token: Token) {
+        if let Some(trace) = &self.trace {
+            trace.borrow_mut().declaration(token.start);
+        }
+        self.starts
+            .push(lexer.declaration_start(token, self.source_start));
     }
 
     // Compare the entire visible declaration history once, in order.
@@ -339,20 +394,24 @@ impl<'a> Cache<'a> {
         lexer.save_input(&mut self.source_start, &mut self.declarations);
         let len = (self.declarations.len() - start - 8) as u64;
         self.declarations[start..start + 8].copy_from_slice(&len.to_le_bytes());
-        self.snapshot.compare(&self.declarations, start);
-        self.changes.compare(&self.declarations, start);
+        self.snapshot
+            .compare(&self.declarations, start, &self.starts);
+        self.changes
+            .compare(&self.declarations, start, &self.starts);
+        self.starts.clear();
     }
 
     pub fn begin_body(
         &mut self,
         lexer: &mut Lexer,
         name: &str,
-        functions: usize,
+        lookup: impl Fn(bool, &str) -> Option<DataRef>,
     ) -> Result<Option<Cached<'a>>, Error> {
         self.context(lexer, false);
         // Count one reason only after both the update and the base fail.
         let mut miss = Metric::BodyMissing;
         for snapshot in [&mut self.changes, &mut self.snapshot] {
+            let shift = snapshot.offset();
             let Some(entry) = snapshot.entries.get_mut(name.as_bytes()) else {
                 continue;
             };
@@ -360,20 +419,27 @@ impl<'a> Cache<'a> {
                 miss = Metric::BodyStateful;
                 continue;
             }
-            if snapshot.mismatch || entry.prefix != self.declarations.len() {
+            if snapshot.mismatch
+                || entry.prefix != self.declarations.len() - shift
+                || snapshot
+                    .insertion
+                    .as_ref()
+                    .is_some_and(|i| i.referenced(entry.body))
+            {
                 miss = Metric::BodyContext;
                 continue;
             }
             miss = Metric::BodyInvalid;
-            let Some(cached) = entry.cached() else {
+            let Some(cached) = entry.cached(&lookup) else {
                 continue;
             };
-            if cached.called().any(|id| id.0 as usize >= functions) {
-                continue;
-            }
             if lexer.skip_body(&mut self.source_start, entry.body)? {
                 if let Some(trace) = &self.trace {
                     trace.borrow_mut().skipped(name);
+                }
+                if shift != 0 {
+                    Metric::Capsules.add(1);
+                    entry.prefix = self.declarations.len();
                 }
                 entry.used = true;
                 return Ok(Some(cached));
@@ -386,20 +452,31 @@ impl<'a> Cache<'a> {
         Ok(None)
     }
 
-    pub fn end_body(&mut self, lexer: &mut Lexer, stateful: bool, called: &[FuncId]) {
+    pub fn end_body<'n>(
+        &mut self,
+        lexer: &mut Lexer,
+        stateful: bool,
+        called: impl Iterator<Item = &'n str>,
+    ) {
         self.body.clear();
         self.called.clear();
         if stateful {
             self.context(lexer, true);
         } else {
             lexer.save_input(&mut self.source_start, &mut self.body);
-            for id in called {
-                self.called.extend(id.0.to_le_bytes());
+            for name in called {
+                append(&mut self.called, name.as_bytes());
             }
         }
     }
 
-    pub(super) fn function(&mut self, out: &mut Codegen, func: &Function, ast: &Ast) {
+    pub(super) fn function(
+        &mut self,
+        out: &mut Codegen,
+        func: &Function,
+        ast: &Ast,
+        parser: &crate::parser::Parser,
+    ) {
         let timer = Metric::Cache.start();
         self.key.0.clear();
         ast.code_key(func, &mut self.key);
@@ -418,9 +495,10 @@ impl<'a> Cache<'a> {
             let calls = out.calls.len();
             let addresses = out.asm.addresses.len();
             if entry
-                .resolve(Some(ast), |at, target, call| {
-                    bind(out, start + at, target, call)
-                })
+                .resolve(
+                    |id| ast.relocation(id),
+                    |at, target, call| bind(out, start + at, target, call),
+                )
                 .is_some()
             {
                 out.asm.code.extend_from_slice(entry.code);
@@ -469,16 +547,21 @@ impl<'a> Cache<'a> {
         if !self.body.is_empty() {
             self.targets.clear();
             entry
-                .resolve(Some(ast), |_, target, _| {
-                    let (tag, value) = match target {
-                        DataRef::Bytes(n) => (0, n),
-                        DataRef::Zero(n) => (1, n),
-                        DataRef::Symbol(n) => (2, n),
-                        DataRef::Function(id) => (3, id.0),
-                    };
-                    self.targets.push(tag);
-                    self.targets.extend(value.to_le_bytes());
-                })
+                .resolve(
+                    |id| ast.relocation(id),
+                    |_, target, _| match target {
+                        DataRef::Bytes(n) | DataRef::Zero(n) => {
+                            self.targets
+                                .push(u8::from(matches!(target, DataRef::Zero(_))));
+                            self.targets.extend(n.to_le_bytes());
+                        }
+                        DataRef::Symbol(_) | DataRef::Function(_) => {
+                            self.targets
+                                .push(2 + u8::from(matches!(target, DataRef::Function(_))));
+                            append(&mut self.targets, parser.symbol_name(target).as_bytes());
+                        }
+                    },
+                )
                 .expect("generated relocation");
             entry.targets = &self.targets;
         }

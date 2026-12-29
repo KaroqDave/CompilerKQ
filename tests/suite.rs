@@ -1661,7 +1661,7 @@ fn incremental_stats_separate_body_checks_from_code_reuse() {
     );
     build(
         &format!("int other;\n{edit}"),
-        &["body misses (declarations): 2", "functions reused: 3"],
+        &["capsules reused: 2", "functions reused: 3"],
     );
 }
 
@@ -2676,4 +2676,67 @@ fn ripple_can_start_after_a_whole_object_hit() {
     fs::write(&input, source).unwrap();
     assert!(text(&driver(&dir, &args).stderr).contains("body f -> [f]"));
     assert!(!driver(&dir, &["--ripple", "input.c"]).status.success());
+}
+
+#[test]
+fn capsules_rebind_shifted_symbols_and_validate_bodies() {
+    for (name, inserted, prefix) in [
+        ("object", "int unrelated;", ""),
+        ("prototype", "extern int unrelated(void);", ""),
+        ("typedef", "typedef long Unrelated;", "#define UNUSED 1\n"),
+        (
+            "expanded",
+            "#define ADD int unrelated;\nADD",
+            "#define UNUSED 1\n",
+        ),
+    ] {
+        let dir = incremental_dir(&format!("capsule-{name}"));
+        let src = include_str!("run/capsule.c");
+        let file = dir.join("input.c");
+        fs::write(&file, format!("{prefix}{src}")).unwrap();
+        check_incremental_object(&dir, 0);
+        let change = format!("{prefix}{inserted}\n{src}");
+        fs::write(&file, &change).unwrap();
+        let result = driver(
+            &dir,
+            &[
+                "--incremental",
+                "cache",
+                "--stats",
+                "--ripple",
+                "-c",
+                "input.c",
+            ],
+        );
+        let stats = text(&result.stderr);
+        assert!(
+            result.status.success() && stats.contains("capsules reused: 3"),
+            "{name} {stats}"
+        );
+        assert!(stats.contains("parsed=[] generated=[]"));
+        check_incremental_object(&dir, 3);
+        incremental_build(&dir, &["input.c"], 3, 3);
+        assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(42));
+        fs::write(&file, change.replace("x + counter", "x - counter")).unwrap();
+        check_incremental_object(&dir, 2);
+        check_incremental_object(&dir, 3);
+        fs::write(&file, change.replace("int member", "long pad; int member")).unwrap();
+        check_incremental_object(&dir, 0);
+        check_incremental_object(&dir, 3);
+        fs::write(&file, change.replace("compute(int x)", "compute(double x)")).unwrap();
+        check_incremental_object(&dir, 0);
+    }
+}
+
+#[test]
+fn capsules_reject_new_shadowing_and_initialized_storage() {
+    let dir = incremental_dir("capsule-shadow");
+    let file = dir.join("input.c");
+    let src = "int f(void) { int local = 1; return local; }";
+    fs::write(&file, src).unwrap();
+    check_incremental_object(&dir, 0);
+    fs::write(&file, format!("int local;\n{src}")).unwrap();
+    check_incremental_object(&dir, 0);
+    fs::write(&file, format!("int other = 1;\nint local;\n{src}")).unwrap();
+    check_incremental_object(&dir, 0);
 }

@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Store symbol dependencies with KQ Capsule. Rebind calls and references by
+  name and reuse eligible functions across an unrelated declaration insertion.
+
 - Add `--ripple` to trace incremental macro, declaration and layout
   changes, list reparsed bodies and regenerated functions, and compare
   the resulting bytes with the previous traced build.

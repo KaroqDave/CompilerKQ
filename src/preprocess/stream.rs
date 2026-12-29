@@ -161,6 +161,15 @@ impl<'a> Stream<'a> {
         self.history = Some(History::default());
     }
 
+    pub fn declaration_start(&self, token: Token) -> usize {
+        let len = if variable_spelling(token.kind) {
+            5 + token.len as usize
+        } else {
+            1
+        };
+        self.history.as_ref().unwrap().encoded.len() - len
+    }
+
     pub fn save_tokens(&mut self, out: &mut Vec<u8>) {
         let history = self.history.as_mut().unwrap();
         debug_assert!(history.replay.is_empty());

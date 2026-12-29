@@ -125,8 +125,8 @@ impl<'a> Parser<'a, '_> {
                 }
                 return Ok(None);
             }
-            if let Some(trace) = cache.as_deref().and_then(|c| c.trace.as_ref()) {
-                trace.borrow_mut().declaration(self.tok.start);
+            if let Some(cache) = cache.as_deref_mut() {
+                cache.declaration(&self.lexer, self.tok);
             }
             // An empty declaration often remains after macro expansion.
             if self.eat(TokenKind::Semi)? {
@@ -396,6 +396,7 @@ impl<'a> Parser<'a, '_> {
         }
         let id = FuncId(self.funcs.len() as u32);
         self.funcs.push(FuncInfo {
+            name,
             ty,
             defined: false,
             called: false,
@@ -433,7 +434,13 @@ impl<'a> Parser<'a, '_> {
         if let Some(cache) = &mut cache {
             use crate::stats::Metric;
             let hit = Metric::BodyCheck.time_without(&[Metric::Refill], || {
-                cache.begin_body(&mut self.lexer, name, self.funcs.len())
+                cache.begin_body(&mut self.lexer, name, |function, symbol| {
+                    if function {
+                        self.func_ids.get(symbol).copied().map(DataRef::Function)
+                    } else {
+                        self.globals.get(symbol).map(|&(_, target)| target)
+                    }
+                })
             })?;
             if let Some(hit) = hit {
                 self.bump()?;
@@ -493,7 +500,14 @@ impl<'a> Parser<'a, '_> {
         if let Some(cache) = cache {
             let effects = self.effects.as_ref().unwrap();
             let stateful = effects.declares || storage != (self.data.bytes.len(), self.data.bss);
-            cache.end_body(&mut self.lexer, stateful, &effects.called);
+            cache.end_body(
+                &mut self.lexer,
+                stateful,
+                effects
+                    .called
+                    .iter()
+                    .map(|id| self.funcs[id.0 as usize].name),
+            );
         }
         self.bump()?;
         self.finish_labels(ast)?;

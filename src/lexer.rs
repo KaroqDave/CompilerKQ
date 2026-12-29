@@ -179,6 +179,14 @@ impl<'a, 'input> Lexer<'a, 'input> {
         &self.src[start as usize..][..token.len as usize]
     }
 
+    pub fn declaration_start(&self, token: Token, base: usize) -> usize {
+        match &self.input {
+            Input::Source => token.start as usize - base,
+            Input::Stream(stream) => stream.declaration_start(token),
+            Input::Declaration(..) => unreachable!(),
+        }
+    }
+
     pub fn record_input(&mut self) {
         if let Input::Stream(stream) = &mut self.input {
             stream.record();

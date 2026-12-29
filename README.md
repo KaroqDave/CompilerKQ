@@ -26,13 +26,14 @@ gcc and clang.
 | [**KQ Flow**](CONTRIBUTING.md#streaming-preprocessing) | Available | Feeds the parser tokens in batches. An early syntax error can stop preprocessing before it reaches the rest of the file. |
 | [**KQ Header Tape**](CONTRIBUTING.md#shared-header-scanning) | Available | Shares scanned header tokens across source files while each file applies its own macros and conditional directives. |
 | [**KQ Ripple**](#tracking-and-reusing-work-across-edits) | Available | Traces a change in a macro or declaration to the functions rebuilt and the objects that changed. |
-| [**KQ Capsule**](#tracking-and-reusing-work-across-edits) | Planned · 60 | Reuses a compiled function when its body and dependencies still match, even if an unrelated declaration changed. |
+| [**KQ Capsule**](#tracking-and-reusing-work-across-edits) | Available | Reuses a compiled function when its body and dependencies still match, even if an unrelated declaration changed. |
 | [**KQ Replay**](#tracking-and-reusing-work-across-edits) | Planned · 61 | Restores a header's macro definitions and declarations when its inputs match, skipping repeated preprocessing and parsing. |
 
 For example, the [Redis rebuild test](CONTRIBUTING.md#step-49-measurements)
 changed one macro in `server.h`. Only 4 of 137 object files changed.
-KQ Ripple would show which functions kqcc revisited and why. KQ Capsule
-and KQ Replay would help it skip work on unaffected functions and headers.
+[KQ Ripple](CONTRIBUTING.md#step-59-kq-ripple) traced that change to
+four translation units. The compiler parsed 1,454 bodies again and
+regenerated machine code for seven functions.
 
 ## Examples
 
@@ -274,6 +275,8 @@ syscall
   time spent validating inputs and reasons for cache misses. The
   [cache profiles](CONTRIBUTING.md#step-54-cache-profiles) show how much
   work remains even when every function reuses its machine code.
+  [KQ Capsule](CONTRIBUTING.md#step-60-kq-capsule) can skip bodies
+  after an unrelated scalar declaration or prototype is inserted.
   Add [`--ripple`](CONTRIBUTING.md#step-59-kq-ripple) to both builds
   to trace dependencies, see which functions needed parsing or new code
   and check whether each output changed.
@@ -394,9 +397,9 @@ found through `-I` or next to a user source, the validation record stores
 the contents but kqcc scans the tokens again.
 
 kqcc parses each file's declarations. It can skip a function body when
-both the body and the preceding declarations match. A change to a
-declaration can cause later bodies to be parsed again, even if they do
-not use that name. Functions that add static data or declare external
+both the body and the preceding declarations match. KQ Capsule also
+allows one unrelated declaration insertion for simple types. Other
+declaration changes can still cause later bodies to be parsed again. Functions that add static data or declare external
 symbols are always parsed. `-E` skips the disk cache. See the measurements
 for [headers](CONTRIBUTING.md#persistent-header-cache) and
 [functions](CONTRIBUTING.md#incremental-parsing).
@@ -536,9 +539,9 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–59 are complete.
-[Steps 60–61](#tracking-and-reusing-work-across-edits) build on those
-measurements with KQ Capsule and KQ Replay. See the
+Steps 1–60 are complete.
+[Step 61](#tracking-and-reusing-work-across-edits) builds on those
+measurements with KQ Replay. See the
 [build results](CONTRIBUTING.md#git-redis-and-busybox)
 and [rebuild measurements](CONTRIBUTING.md#step-50-measurements).
 
@@ -836,13 +839,14 @@ peak memory and cache size, including the cost on a clean build.
       [source and header edits](tools/rebuilds.py), including the Redis
       macro change. Measure the overhead with tracing on and off.
       [Results](CONTRIBUTING.md#step-59-kq-ripple).
-- [ ] **60. KQ Capsule.** Extend the [function cache](src/codegen/cache.rs)
+- [x] **60. KQ Capsule.** Extend the [function cache](src/codegen/cache.rs)
       to store each function's dependencies with its machine code and
       relocations. Use Ripple to identify candidates after a whole-file
       cache miss. Validate the body and dependencies, then bind references
       to the current symbols. Recompile if any check fails. Test an
       unrelated declaration inserted before a function, a changed field
       offset and a changed calling convention.
+      [Results](CONTRIBUTING.md#step-60-kq-capsule).
 - [ ] **61. KQ Replay.** Start with a header whose tokens are already on
       [KQ Header Tape](src/preprocess/tape.rs). Record the effects of
       preprocessing and parsing it, including macro changes and declarations.

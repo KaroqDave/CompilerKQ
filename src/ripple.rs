@@ -257,3 +257,83 @@ impl Graph {
         result
     }
 }
+
+// A narrow projection of Ripple's declaration ranges for the cache.
+// Only erase a complete new declaration between two parser-confirmed
+// boundaries. These forms cannot allocate data or define a nested type.
+// The remaining declaration history must still match byte for byte.
+pub struct Insertion {
+    pub len: usize,
+    name: Vec<u8>,
+}
+
+impl Insertion {
+    pub fn find(old: &[u8], new: &[u8], starts: &[usize]) -> Option<Self> {
+        let (&kind, old) = old.split_first()?;
+        let new = new.strip_prefix(&[kind])?;
+        let len = new.len().checked_sub(old.len())?;
+        if len == 0 {
+            return None;
+        }
+        for pair in starts.windows(2) {
+            let (start, end) = (pair[0], pair[1]);
+            if end.checked_sub(start) != Some(len)
+                || new.get(..start) != old.get(..start)
+                || new.get(end..) != old.get(start..)
+            {
+                continue;
+            }
+            let name = simple_name(kind, new.get(start..end)?)?;
+            return Some(Self { len, name });
+        }
+        None
+    }
+
+    pub fn referenced(&self, input: &[u8]) -> bool {
+        input
+            .windows(self.name.len())
+            .any(|bytes| bytes == self.name)
+    }
+}
+
+fn simple_name(kind: u8, input: &[u8]) -> Option<Vec<u8>> {
+    use TokenKind::*;
+    let mut encoded = Vec::new();
+    let mut bytes = input;
+    if kind == 0 {
+        let mut lexer = Lexer::new(input);
+        loop {
+            let t = lexer.next_token().ok()?;
+            if t.kind == Eof {
+                break;
+            }
+            encoded.push(t.kind as u8);
+            if t.kind == Ident {
+                encoded.extend(t.len.to_le_bytes());
+                encoded.extend(lexer.bytes(t));
+            } else if !matches!(
+                t.kind,
+                KwExtern | KwTypedef | KwInt | KwLong | KwVoid | LParen | RParen | Semi
+            ) {
+                return None;
+            }
+        }
+        bytes = &encoded;
+    }
+    let rest = bytes
+        .strip_prefix(&[KwExtern as u8])
+        .or_else(|| bytes.strip_prefix(&[KwTypedef as u8]))
+        .unwrap_or(bytes);
+    let (&ty, rest) = rest.split_first()?;
+    if ty != KwInt as u8 && ty != KwLong as u8 {
+        return None;
+    }
+    let (len, rest) = rest.strip_prefix(&[Ident as u8])?.split_first_chunk()?;
+    let (name, rest) = rest.split_at_checked(u32::from_le_bytes(*len) as usize)?;
+    if name.is_empty()
+        || (rest != [Semi as u8] && rest != [LParen as u8, KwVoid as u8, RParen as u8, Semi as u8])
+    {
+        return None;
+    }
+    Some(name.to_vec())
+}

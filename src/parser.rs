@@ -36,7 +36,7 @@ pub struct Parser<'a, 'input> {
     /// The token being looked at; not consumed yet.
     tok: Token,
 
-    funcs: Vec<FuncInfo>,
+    funcs: Vec<FuncInfo<'a>>,
     func_ids: HashMap<&'a str, FuncId>,
     redirects: Vec<(FuncId, &'a str)>,
     globals: HashMap<&'a str, (Ty, DataRef)>,
@@ -116,7 +116,8 @@ struct ParsedExpr {
     string_literal: bool,
 }
 
-struct FuncInfo {
+struct FuncInfo<'a> {
+    name: &'a str,
     ty: Ty,
     defined: bool,
     called: bool,
@@ -201,6 +202,14 @@ impl<'a, 'input> Parser<'a, 'input> {
             declarators: Default::default(),
             pending_exprs: Vec::new(),
             pending_stmts: Vec::new(),
+        }
+    }
+
+    pub fn symbol_name(&self, target: DataRef) -> &str {
+        match target {
+            DataRef::Function(id) => self.funcs[id.0 as usize].name,
+            DataRef::Symbol(n) => self.symbols[n as usize].name,
+            _ => unreachable!(),
         }
     }
 

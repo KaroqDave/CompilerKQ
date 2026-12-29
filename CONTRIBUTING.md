@@ -1450,6 +1450,64 @@ function cache. Times are milliseconds.
 Recording all expanded tokens and building the dependency graph
 roughly doubled the cost of verification. Keep tracing opt-in.
 
+#### Step 60 KQ Capsule
+
+The function cache now stores the names of called functions and
+relocation targets alongside machine code and the body. The parser
+resolves those names in the current translation unit before it skips
+the body. A new tentative object or prototype can change the numeric
+IDs. The old IDs have no authority over a new translation unit.
+
+Use Ripple's file-scope declaration boundaries even when the optional
+report is off. Accept one inserted declaration of an independent
+`int` or `long` object, typedef or no-argument prototype. Compare the
+remaining history exactly and rule out the inserted name anywhere in
+the saved declarations and in the candidate body. This conservative
+test can reject a substring or a shadowed name. Such an insertion
+cannot change the offsets of previously allocated static data.
+Check the full body as raw source or expanded tokens, including
+token boundaries. Count this path under `capsules reused` in `--stats`.
+
+A changed layout, parameter type or other unproved edit falls back
+to parsing. Machine code then requires an exact match of the resolved
+tree and ABI key, with relocations bound through the current tree.
+Bodies that allocate static data or introduce persistent declarations
+still need parsing. Tests exercise ID shifts, a new field before an
+accessed member, integer versus floating-point arguments, shadowing
+and edits to a previously reused body.
+
+For a focused check, generate a tentative `int value`, a function
+`int add(int n) {return n+value;}` and 3,000 functions returning
+`add(x + i)`, with a different integer literal for each i. Insert
+`int extra;` at the beginning. On CPU 2 alternate steps 59 and 60
+for one warm-up and nine timed invocations of `-c --incremental`,
+restoring each compiler's warm cache each time. Check the object
+against a fresh compile. Use a separate `--stats` pass for counts.
+
+| Compiler | Median ms | Range ms | Bodies skipped | Functions reused |
+|---|---:|---:|---:|---:|
+| Step 59 | 67.40 | 46.33–138.66 | 0 | 3,001 |
+| Step 60 | 40.11 | 15.31–77.79 | 3,001 | 3,001 |
+
+The ranges overlap. The body counts give the clearest evidence of
+work saved. The [step 58](#step-58-speed-goals) project edits below
+change bodies and macros and did not trigger this insertion path.
+
+One instrumented pass per case on the [step 50 VM](#step-50-measurements).
+Times in seconds sum serial compiler invocations, including startup.
+Peak memory is the largest RSS in MiB for one invocation. Cache sizes
+are decimal MB after population. Each cell for a build shows time / peak
+memory. Projects ran concurrently on CPUs 1–3. Shared VM load varies,
+so use these samples for diagnosis rather than speed targets.
+
+| Project | Clean | Populate | Unchanged | Source edit | Header edit | Cache MB |
+|---|---:|---:|---:|---:|---:|---:|
+| Git | 48.647 / 9.40 | 36.433 / 14.84 | 5.204 / 6.31 | 4.359 / 12.73 | 32.672 / 17.55 | 700.8 |
+| Redis | 12.097 / 10.46 | 14.622 / 14.57 | 3.523 / 6.44 | 3.239 / 15.40 | 8.828 / 15.47 | 150.0 |
+| BusyBox | 68.882 / 25.00 | 39.843 / 29.08 | 5.532 / 5.74 | 6.725 / 15.16 | 42.116 / 30.25 | 869.9 |
+
+All objects and diagnostics matched clean builds for the same inputs.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

@@ -228,7 +228,9 @@ fn compile(
         Metric::Parse.time(|| parser.next_function(&mut ast, cache.as_deref_mut()))?
     {
         match definition {
-            parser::Definition::Parsed(func) => codegen.function(&func, &ast, cache.as_deref_mut()),
+            parser::Definition::Parsed(func) => {
+                codegen.function(&func, &ast, &parser, cache.as_deref_mut())
+            }
             parser::Definition::Cached(id, hit) => hit.emit(&mut codegen, id),
         }
         Metric::Functions.add(1);
