@@ -1,7 +1,8 @@
 # Repository Guidelines
 
-kqcc is a C compiler for x86-64 Linux, written in Rust. It reads one C file and
-writes a statically linked ELF executable directly, with no assembler or linker.
+kqcc is a C compiler for x86-64 Linux, written in Rust. It preprocesses and
+compiles C files in parallel, writes ELF objects and links executables with
+its built-in linker. Incremental builds can reuse objects, headers and functions.
 
 ## Where things are
 

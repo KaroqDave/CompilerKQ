@@ -1,20 +1,37 @@
 # Security Policy
 
-kqcc reads the source file and files named by `#include`. It may invoke gcc
-to locate installed headers and to link an object against the system C
-library. It writes temporary files next to the requested output. Compile
-untrusted source only in an isolated environment without sensitive files:
-a header name can be an absolute path, and `-E` can print included contents.
+kqcc reads C sources, included files, object files and archives. It may
+run gcc to locate installed headers. Its built-in linker writes ELF
+executables directly. kqcc stages each output in a private temporary
+directory next to its destination.
+
+Compile untrusted inputs in isolation, without access to sensitive files.
+An include can name an absolute path, and `-E` can print its contents.
+Use a trusted `PATH` for header discovery.
+
+## Incremental builds
+
+Keep the directory passed to `--incremental` private and separate from
+inputs and outputs. A cache can contain source and header text, paths,
+command-line definitions, warnings and machine code. `--ripple` also
+saves a copy of the previous traced output. Avoid publishing these files
+in bug reports or sharing a writable cache across trust boundaries.
+
+Cache checks detect stale inputs and accidental corruption. They do
+not authenticate the writer. Use a fresh directory or omit
+`--incremental` if the cache came from an untrusted source.
+`--verify-objects` still uses the header and function caches.
 
 ## What counts as a security issue
 
-- Source code that makes kqcc write outside the requested output and its
-  temporary working directory.
+- Inputs that make kqcc write outside the requested outputs, cache and
+  temporary directories.
 - Source code that makes kqcc execute arbitrary commands while compiling.
 - Memory corruption in kqcc itself.
 
-These are bugs, but not security issues. Please report them as ordinary
-[issues](https://github.com/KaroqDave/CompilerKQ/issues):
+Please report the following as ordinary
+[issues](https://github.com/KaroqDave/CompilerKQ/issues) unless they
+also have a security impact.
 
 - kqcc crashing, hanging or using excessive memory on some input.
 - kqcc generating wrong code.

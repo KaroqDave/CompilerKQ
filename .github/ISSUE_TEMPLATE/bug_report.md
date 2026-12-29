@@ -18,6 +18,11 @@ The smallest file that shows the problem.
 $ kqcc file.c -o file
 ```
 
+For an incremental build, include the initial command, the exact edit
+and the rebuild command. Does a clean build behave differently? If
+available, include the relevant `--stats` or `--ripple` lines after
+removing private information. Keep the cache directory private.
+
 **What happened**
 
 The output of kqcc, or how the compiled program misbehaves.

@@ -16,13 +16,18 @@ cargo build
 cargo test
 ```
 
-Before opening a pull request, run what CI runs:
+CI runs formatting and Clippy on stable Rust and the tests on both
+stable and Rust 1.85. Run these checks before opening a pull request.
 
 ```sh
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
 ```
+
+For changes to the benchmark or profiling tools, also run
+`python3 tools/test_benchmark.py`. These tests check the measurements
+and comparisons without requiring the upstream project trees.
 
 ## Rules for a change
 
@@ -38,8 +43,9 @@ thing kqcc accepts, and one to `tests/errors` for each new error it reports.
 must produce an error. Accepting it and generating wrong code is the worst
 thing a compiler can do.
 
-**Follow the roadmap.** The [roadmap](README.md#roadmap) is worked through in
-order. If you want to add something from a later step, open an issue first.
+**Follow the roadmap.** The [roadmap](README.md#roadmap) records the
+completed steps. See [open performance goals](TODO.md#open-performance-goals)
+for outstanding work. Discuss new roadmap proposals in an issue first.
 
 ## Adding a test
 
@@ -70,6 +76,30 @@ int main(void) { return 42 }
 Keep each test to one behaviour and name the file after it. Multi-file
 driver and linker checks belong in `tests/suite.rs`. The mixed-object tests
 link each combination with both kqcc and gcc.
+
+### Testing incremental changes
+
+Use the [traced edit](README.md#tracing-an-edit) for a quick check.
+For driver tests in [`tests/suite.rs`](tests/suite.rs), create a private
+directory with `incremental_dir` and keep the source path fixed between
+builds. Check these paths separately.
+
+1. Compile without `--incremental` for the expected bytes, exit status
+   and diagnostics. Repeat that reference build for each edited input.
+2. Populate an empty cache. Rebuild unchanged with `--stats` and check
+   `objects restored`. Remove the output between builds to test that
+   the cache can recreate it.
+3. Add `--verify-objects` to exercise the header and function caches
+   on a predicted hit. Check `whole-object mismatches` explicitly. The
+   compiler uses the freshly generated result even on a mismatch.
+4. Change one input at a time. Compare objects byte for byte and check
+   warnings, errors and source locations against the clean reference.
+   Keep the diagnostic text separate from stats and Ripple reports.
+
+To test [KQ Replay](#step-61-kq-replay), pass multiple sources to one
+invocation with `-j1` for deterministic counts. Repeat with parallel
+workers to check outputs and diagnostic order. Separate compiler
+processes do not share the in-memory tape.
 
 ## Tools beyond the test suite
 
@@ -160,6 +190,16 @@ recording the arguments for each object. It runs `kqcc -c` with the
 project's include paths and macro definitions, then replaces each object
 that compiled successfully. The upstream build tools recreate archives.
 kqcc links all three executables with an empty `PATH`.
+
+For incremental measurements, choose one option per invocation of
+`tools/large_programs.py`. Each uses the [same edits](tools/rebuilds.py)
+and compares objects with clean builds.
+
+| Option | Purpose |
+|---|---|
+| [`--measure`](#step-50-measurements) | Time clean builds, cache population, unchanged builds and both edits. Collect memory and cache size separately. |
+| [`--profile-cache`](#step-54-cache-profiles) | Sum stage times and reuse counters and compare diagnostics with clean builds. |
+| [`--profile-ripple`](#step-59-kq-ripple) | Run the cache profile with tracing, check output changes and require a report for the Redis macro edit. |
 
 The script reports the first error per rejected source, grouping identical
 diagnostics and listing the affected files for errors in headers.
@@ -466,7 +506,7 @@ tools/large_programs.py -j16 --measure git-2.49.0 redis-7.2.7 busybox-1.37.0
 ```
 
 Each cell gives wall time in seconds and peak resident memory in MiB
-for one pass on the [benchmark machine](README.md#compilation-benchmarks).
+for one pass on the [benchmark machine](README.md#earlier-serial-benchmarks).
 The initial build uses up to 16 jobs. Each measured pass runs one
 `kqcc --stats -c` process at a time for every target C file, including
 the 44 Redis library files. Time sums the invocations, including startup,
@@ -496,7 +536,7 @@ clean compilation of the same inputs byte for byte.
 | Redis | `server.c` | `server.h` | 4 |
 | BusyBox | `shell/ash.c` | `include/libbb.h` | 566 |
 
-The five [serial benchmarks](README.md#compilation-benchmarks) used
+The five [serial benchmarks](README.md#earlier-serial-benchmarks) used
 the CPU 4 command below. Each cell gives the median and range of eight
 runs in milliseconds. All output and cross-build checks passed.
 
@@ -603,7 +643,7 @@ tools/benchmark.py
 
 For a quick check, use `--runs 1 --functions 10`. Pass either or both source
 directories from [Real programs](#real-programs) to time full builds as well.
-The [README results](README.md#compilation-benchmarks) used this command
+The [README results](README.md#earlier-serial-benchmarks) used this command
 with the process pinned to logical CPU 4. Choose an available CPU on your
 machine or leave out `taskset -c 4`.
 
@@ -687,11 +727,22 @@ scan) and definedness tests. Allocations include zeroed requests, with
 reallocations reported separately. Peak RSS is the whole process's resident
 high-water mark from Linux `/proc`, not just the heap.
 
-With `--incremental`, `function bodies skipped` counts definitions that
+With `--incremental`, start with the [object counters](#step-56-object-restoration).
+A restored object contributes no function work. A verified hit counts
+as a match, but only a restoration counts under `objects restored`.
+`validation reads reused` counts header reads that the preprocessor
+reused from validation.
+The `whole-object validation` and `object cache write` timers separate
+the checks from publishing a record. [Header replay](#step-61-kq-replay)
+reports recording and validation separately. The parser can still check
+a declaration normally when a name is already in scope.
+
+`function bodies skipped` counts definitions that
 needed no body parse. These also count towards `functions reused`, which
-includes machine code reused after parsing. The parsing timer includes
-`function input validation`, which checks the declaration prefix,
-references and source bytes or expanded body tokens. The comparison
+includes machine code reused after parsing. [`capsules reused`](#step-60-kq-capsule)
+counts the subset skipped across an independent declaration insertion.
+The parsing timer includes `function input validation`, which checks the
+declaration prefix, references and source bytes or expanded body tokens. The comparison
 can request new tokens. Their preprocessing time stays under preprocessing.
 Recording tokens during normal parsing stays under parsing.
 
@@ -1101,11 +1152,12 @@ four Redis database reloads and the names of all 402 BusyBox applets.
 
 #### Step 55 whole-file validation
 
-With `--incremental`, the [validator](src/preprocess/validation.rs) checks
-each C file compiled to an object, including objects in multi-input
-links. It skips `-E`, direct single-source executables and prebuilt link
-inputs. The driver always uses the newly compiled result. The existing
-header and function caches remain active.
+Step 55 introduced [validation](src/preprocess/validation.rs) for C
+sources compiled to objects, including multi-input links. It skipped
+`-E`, direct single-source executables and prebuilt inputs. This first
+version always compiled the object. Today, use `--verify-objects` with
+`--incremental` to reproduce that comparison. By default a match
+[restores the object](#step-56-object-restoration).
 
 A successful compilation can produce a `.check` file. A hash of the
 canonical source path locates it. The record contains the following
@@ -1119,8 +1171,9 @@ information, with lengths for variable-sized fields and a checksum.
   change an individual object.
 - Each include request with its origin and search rules, including
   `#include_next`, failed `__has_include` probes and includes skipped by
-  guards. Record the selected path, system header status and canonical
-  target. The last matters when symlinks affect `#pragma once`.
+  guards. Record the selected path and system header status. Since
+  [step 57](#step-57-header-edits), the validator stores canonical
+  header paths only for `#pragma once` checks.
 - The exact contents used by the preprocessor for each distinct header
   path, followed by the object bytes and ordered warning messages.
 
@@ -1135,8 +1188,9 @@ in a header, makes it time-dependent. No new record is saved for it.
 After compilation, a predicted match must agree byte for byte with the
 fresh record. A disagreement counts as a mismatch. Writes wait until
 all workers finish discovering inputs and use the same atomic replacement
-and input checks as the function cache. The `whole-object validation`
-timer covers the initial check, final comparison and record writes.
+and input checks as the function cache. In the step 55 measurements,
+the `whole-object validation` timer included record writes. Current
+builds [time writes separately](#profiling-kqcc).
 Collecting dependencies while preprocessing counts under preprocessing.
 
 Run the [step 54 profile command](#step-54-cache-profiles). For every
@@ -1578,7 +1632,7 @@ All objects and diagnostics matched clean builds for the same inputs.
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions
-and eight-round serial command as the [README](README.md#compilation-benchmarks).
+and eight-round serial command as the [README](README.md#earlier-serial-benchmarks).
 Each cell gives the median and range in milliseconds. This build beat
 tcc on one input and took 15.9% longer on the generated program.
 
@@ -1687,7 +1741,7 @@ declarators and removes any new signatures from the index.
 | SQLite | 112.217 | 107.493 |
 
 These are median times for release builds of `4fbd5d1` and step 18
-on logical CPU 4 of the [README machine](README.md#compilation-benchmarks).
+on logical CPU 4 of the [README machine](README.md#earlier-serial-benchmarks).
 Use the five serial benchmark inputs and flags, one `-c` process per
 source with incremental caching off. After one warm-up, alternate the
 starting compiler for 12 rounds with `benchmark.py`'s `sample` and
@@ -1722,7 +1776,7 @@ Each cell gives the median and range in milliseconds.
 
 #### Preprocessor measurements
 
-Step 9 used the command above on the [README benchmark machine](README.md#compilation-benchmarks).
+Step 9 used the command above on the [README benchmark machine](README.md#earlier-serial-benchmarks).
 Each row adds changes to the previous build. Times are medians in milliseconds
 for fresh serial builds, including process startup. All four compilers ran in
 each round.
@@ -1943,7 +1997,7 @@ timer includes validation, replay and cache I/O.
 | SQLite 3.50.4 engine | 84.498 | 89.114 | 83.757 | 84.037 |
 
 These are median times for a release build on logical CPU 4 of the
-[README machine](README.md#compilation-benchmarks). Each case had one
+[README machine](README.md#earlier-serial-benchmarks). Each case had one
 warm-up and 15 timed `-c` invocations, rotating the starting case each
 round. Use the generated benchmark file and `sqlite3.c` alone. Give
 the empty-cache case a fresh directory every time. For the edit case,
@@ -2026,7 +2080,7 @@ the same input checks as the function cache.
 | Lua 5.4.8, 34 files | 181.042 | 178.361 | 180.243 | 169.287 |
 
 These are medians for release builds of `011a2c0` and step 20 on logical
-CPU 4 of the [README machine](README.md#compilation-benchmarks). Use
+CPU 4 of the [README machine](README.md#earlier-serial-benchmarks). Use
 [stdio.c](tests/run/stdio.c), `part0.c` and all nine header inputs from
 `benchmark.py`'s `frontend_inputs`, and the usual Lua sources and flags.
 Run one `-c` process per file. Give each incremental case its own cache
@@ -2068,7 +2122,7 @@ next function.
 | SQLite | 107.916 | 107.891 | 5.534 | 5.129 |
 
 These are medians for release builds on logical CPU 4 of the
-[README machine](README.md#compilation-benchmarks). Use the five serial
+[README machine](README.md#earlier-serial-benchmarks). Use the five serial
 benchmark inputs and flags with one `-c` process per file and caching off.
 Use `benchmark.py`'s `sample` and `measure` with one warm-up and 12 timed
 rounds, alternating which compiler runs first. Repeat separately with
@@ -2083,7 +2137,7 @@ The generated program, Lua and SQLite also passed the gcc comparisons.
 #### Step 28 benchmarks
 
 The [eight-round serial run](#compilation-benchmarks) used the release
-build of `be67b79` on logical CPU 4 of the [README machine](README.md#compilation-benchmarks).
+build of `be67b79` on logical CPU 4 of the [README machine](README.md#earlier-serial-benchmarks).
 Each cell gives the median and range in milliseconds. All five programs
 passed the output checks, including reading Lua bytecode and SQLite
 databases across all four builds.
@@ -2241,5 +2295,10 @@ ran, and what happened. The most useful reports are:
   with gcc.
 - **A crash:** kqcc should never panic, whatever it is given.
 - **A bad error message:** one that is misleading or points at the wrong place.
+
+For an incremental bug, include the initial inputs, the edit and the
+commands in order. Say whether a clean build or `--verify-objects`
+changes the result. Review reports for private paths and definitions
+before sharing them. Keep cache files private.
 
 For security issues, see [SECURITY.md](SECURITY.md).

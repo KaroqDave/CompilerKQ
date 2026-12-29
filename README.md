@@ -25,9 +25,9 @@ gcc and clang.
 | [**KQ Atoms**](CONTRIBUTING.md#identifier-lookup) | Available | Looks up typedefs and enum constants by scope and uses numeric IDs to track macros disabled during expansion. |
 | [**KQ Flow**](CONTRIBUTING.md#streaming-preprocessing) | Available | Feeds the parser tokens in batches. An early syntax error can stop preprocessing before it reaches the rest of the file. |
 | [**KQ Header Tape**](CONTRIBUTING.md#shared-header-scanning) | Available | Shares scanned header tokens across source files while each file applies its own macros and conditional directives. |
-| [**KQ Ripple**](#tracking-and-reusing-work-across-edits) | Available | Traces a change in a macro or declaration to the functions rebuilt and the objects that changed. |
-| [**KQ Capsule**](#tracking-and-reusing-work-across-edits) | Available | Reuses a compiled function when its body and dependencies still match, even if an unrelated declaration changed. |
-| [**KQ Replay**](#tracking-and-reusing-work-across-edits) | Available | Replays numeric macros and simple typedefs from eligible shared user headers in a multi-file build. |
+| [**KQ Ripple**](CONTRIBUTING.md#step-59-kq-ripple) | Available | Traces a change in a macro or declaration to the functions rebuilt and the objects that changed. |
+| [**KQ Capsule**](CONTRIBUTING.md#step-60-kq-capsule) | Available | Reuses a compiled function when its body and dependencies still match, even if an unrelated declaration changed. |
+| [**KQ Replay**](CONTRIBUTING.md#step-61-kq-replay) | Available | Replays numeric macros and simple typedefs from eligible shared user headers in a multi-file build. |
 
 For example, the [Redis rebuild test](CONTRIBUTING.md#step-49-measurements)
 changed one macro in `server.h`. Only 4 of 137 object files changed.
@@ -276,8 +276,8 @@ syscall
   when their dependencies match. For bodies parsed again, reuse machine
   code when the resolved trees match. `--stats` reports all three counts,
   time spent validating inputs and reasons for cache misses. The
-  [cache profiles](CONTRIBUTING.md#step-54-cache-profiles) show how much
-  work remains even when every function reuses its machine code.
+  [incremental build guide](#incremental-builds) explains how to
+  check reuse and compare the output with a clean build.
   [KQ Capsule](CONTRIBUTING.md#step-60-kq-capsule) can skip bodies
   after an unrelated scalar declaration or prototype is inserted.
   Add [`--ripple`](CONTRIBUTING.md#step-59-kq-ripple) to both builds
@@ -318,8 +318,9 @@ Other differences from C11:
   asking gcc for its include directory. Linking uses no external tools.
 - Dynamic executables use `/lib64/ld-linux-x86-64.so.2` and the installed
   glibc libraries. Self-contained programs need neither headers nor libc.
-- `-lz` uses the installed `libz.so.1`. The tests need zlib development
-  files, gcc, GNU `ar`, GNU `timeout` and `sh`.
+- `-lz` uses the installed `libz.so.1`. The tests need glibc 2.34 or
+  newer, zlib and glibc resolver development files, gcc, GNU `ar`,
+  GNU `timeout` and `sh`.
 
 ## Build
 
@@ -339,8 +340,9 @@ cargo install --path .
 ## Usage
 
 ```
-kqcc [options] <file.c|file.o|file.a> ...
+usage: kqcc [options] <file.c|file.o|file.a> ...
 
+options:
   -o <output>    write to <output> (default: a.out, <file>.o or stdout)
   -E             preprocess only
   -c             write a relocatable ELF object without linking
@@ -380,41 +382,70 @@ With `-c`, each source produces a separate object in the current directory.
 Two files with the same output name are an error. With `-E`, results go to
 stdout in input order. In either mode, `-o` requires a single input.
 
-For incremental builds, use the same private cache directory each time.
+### Incremental builds
+
+Use the same [private cache directory](SECURITY.md#incremental-builds)
+across builds. The first invocation populates it. You can delete the
+directory between builds to start fresh.
 
 ```sh
 kqcc --incremental target/kq-cache --stats -j4 main.c helper.c -o program
 ```
 
-This works with executables and `-c`. The first build populates the cache.
-For C files compiled to objects, including multi-input links, kqcc
-first checks the compiler, options, source, include searches and header
-contents. A match restores the entire object and its warnings. Use
-`--verify-objects` to recompile and compare instead. With `--stats`,
-`objects restored` counts the files that skipped compilation.
+With `-c` or a multi-input link, kqcc checks each C source, the compiler,
+options, include searches and header contents. A match restores the
+object and its warnings. A direct single-source executable skips the
+whole-object check. Expanding `__DATE__` or `__TIME__` also rules out
+object restoration. The other caches can still help in these cases.
+Preprocessing with `-E` bypasses the disk cache.
 
-On a miss, kqcc can reuse scanned system header tokens after checking
-the bytes. Each source has independent macro state. For headers found
-through `-I` or next to a user source, the validation record stores the
-contents. Within the same invocation, KQ Header Tape shares tokens and
-KQ Replay can restore a header's declarations and macro definitions.
+| What to check in `--stats` | What it counts |
+|---|---|
+| `objects restored` | Complete objects reused without preprocessing or parsing. Their functions are absent from the function counters. |
+| `functions reused` | Functions that reused machine code, including those parsed again. |
+| `function bodies skipped` | Reused functions whose bodies also skipped parsing. |
+| `capsules reused` | Skipped bodies that survived one unrelated declaration insertion. |
+| `headers replayed` | Eligible user headers replayed from an earlier inclusion in the same multi-file invocation. |
 
-kqcc parses each file's declarations. It can skip a function body when
-both the body and the preceding declarations match. KQ Capsule also
-allows one unrelated declaration insertion for simple types. Other
-declaration changes can still cause later bodies to be parsed again. Functions that add static data or declare external
-symbols are always parsed. `-E` skips the disk cache. See the measurements
-for [headers](CONTRIBUTING.md#persistent-header-cache) and
-[functions](CONTRIBUTING.md#incremental-parsing).
+On an object miss, kqcc can reuse scanned system headers from disk.
+It checks declarations, references and body input before skipping a
+function. A body that adds static data or declares external symbols
+still needs parsing. If the resolved tree and calling convention match,
+kqcc can reuse its machine code and bind references to current symbols.
 
-Expanding `__DATE__` or `__TIME__` rules out whole-object reuse.
-The existing function and header caches still operate in that case.
+### Tracing an edit
 
-The directory contains source and header text, paths, command-line
-definitions, tokens, machine code and warnings. Validation records
-repeat shared header contents for each object and can be large.
-Use a directory you trust and keep it separate from sources and outputs.
-You can delete it between builds.
+From the repository root after `cargo build --release`, run this example
+to change a macro without editing the test fixture. Use `--ripple` on
+both builds to capture the baseline and compare it with the edit.
+
+```sh
+work=$(mktemp -d)
+cc=target/release/kqcc
+cp tests/run/ripple.c "$work/input.c"
+"$cc" --incremental "$work/cache" --ripple -c "$work/input.c" -o "$work/input.o"
+sed -i 's/SCALE 3/SCALE 4/' "$work/input.c"
+"$cc" --incremental "$work/cache" --ripple -c "$work/input.c" -o "$work/input.o"
+"$cc" -c "$work/input.c" -o "$work/clean.o"
+cmp "$work/input.o" "$work/clean.o"
+```
+
+Ripple writes its report to stderr and requires `--incremental` with
+compilation enabled. The second report includes `macro SCALE -> [value]` and
+`output=changed parsed=[value] generated=[value]`. The macro line
+identifies a possible dependency. The two lists show actual parser and
+code generator work. The `output` field compares the bytes with the
+last traced build.
+A successful `cmp` prints nothing. The example leaves its files in
+`$work`.
+
+For a predicted object hit, add `--verify-objects --stats` to the
+incremental command to recompile and compare the object and warnings.
+Check `whole-object mismatches` in the report. Verification keeps
+the function and header caches enabled. Omit `--incremental` for
+a fully clean comparison.
+
+### Linking and outputs
 
 Pass ordinary GNU `ar` archives by path, after the files that use them.
 At each `.a` argument, kqcc extracts members that define unresolved
@@ -495,6 +526,22 @@ programs and check things the test suite cannot see.
 
 ## Compilation benchmarks
 
+The [step 58 comparison](CONTRIBUTING.md#step-58-speed-goals) repeated
+the five serial builds twice on a shared EPYC VM. kqcc beat gcc and clang
+at `-O0` on all five inputs both times. It beat tcc on the generated
+program in one run. The goal is three wins that repeat in both runs.
+
+With whole-object reuse, unchanged rebuilds took 70–80% less time than
+clean builds across Git, Redis and BusyBox. Single-source edits took
+71–81% less time. Only Redis met the shared-header target in both runs.
+See the [remaining goals](TODO.md#open-performance-goals) and
+[step 61 cache profiles](CONTRIBUTING.md#step-61-kq-replay) for the
+latest measurements and their limits.
+
+### Earlier serial benchmarks
+
+The table below records the step 49 baseline on a different machine.
+
 Median wall time in **milliseconds** for a serial build from C source to
 object files, with one process per source and incremental caching off.
 Each compiler had one warm-up and eight timed runs. The timer includes
@@ -534,19 +581,14 @@ beat tcc on Return 42 and the generated program. The closest loss was
 stdio at 4.509 ms against 3.817 ms. The generated program changed
 places with tcc between runs, and kqcc still needs a third win.
 
-In [step 58](CONTRIBUTING.md#step-58-speed-goals), kqcc beat gcc and
-clang on all five inputs twice. It beat tcc on the generated program
-in only one run. No input counted as a win in both runs.
-
 Use `tools/benchmark.py --extended` to measure startup, repeated system
 headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–61 are complete. The [speed goals](CONTRIBUTING.md#step-58-speed-goals)
-for tcc and two shared-header rebuilds remain open. See the
-[build results](CONTRIBUTING.md#git-redis-and-busybox)
-and [rebuild measurements](CONTRIBUTING.md#step-50-measurements).
+Steps 1–61 are complete. See the [open performance goals](TODO.md#open-performance-goals),
+[build results](CONTRIBUTING.md#git-redis-and-busybox) and
+[rebuild measurements](CONTRIBUTING.md#step-58-speed-goals).
 
 - [x] **1. A running program.** `return 42` becomes a static ELF executable.
 - [x] **2. Expressions and control flow.** Arithmetic, local variables, `if`,

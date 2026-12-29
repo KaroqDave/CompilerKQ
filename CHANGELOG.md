@@ -8,36 +8,20 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- Replay simple user headers from KQ Header Tape during multi-file
-  compilation. Recheck macro state and scope before reusing declarations.
-  Report validation time and replay counts with `--stats`.
-
-- Store symbol dependencies with KQ Capsule. Rebind calls and references by
-  name and reuse eligible functions across an unrelated declaration insertion.
-
-- Add `--ripple` to trace incremental macro, declaration and layout
-  changes, list reparsed bodies and regenerated functions, and compare
-  the resulting bytes with the previous traced build.
-
-- Publish two full runs of the serial and incremental benchmarks.
-  Report each target separately, including the missed tcc and
-  shared-header goals.
-
-- Reuse header bytes read during a failed whole-object check. Only
-  check canonical header paths where `#pragma once` requires them.
-  Report object record write time separately in `--stats`.
-
-- Restore validated objects and replay warnings with `--incremental`.
-  Use `--verify-objects` to compile again and check a predicted hit.
-
-- Validate whole-object reuse during incremental compilation. Check
-  source and header bytes, include searches, compiler identity and
-  options, then compare the fresh object and warnings with the previous
-  record. Continue compiling every source. Report decisions in `--stats`.
-
-- Report incremental cache timings and miss reasons in `--stats`.
-  Use `tools/large_programs.py --profile-cache` to compare clean builds,
-  cache population and three rebuilds of Git, Redis and BusyBox.
+- Restore whole objects and their warnings with `--incremental` after
+  checking compiler identity, command-line options, source bytes,
+  include resolutions and header contents. Reuse header reads after
+  a miss. See [incremental builds](README.md#incremental-builds).
+- Report validation and cache write times, reuse counts and miss
+  reasons with `--stats`. Use `--verify-objects` to recompile predicted
+  hits and compare the results while keeping the function and header
+  caches active.
+- Rebind calls and references by name with [KQ Capsule](CONTRIBUTING.md#step-60-kq-capsule).
+  Eligible bodies can skip parsing after one unrelated declaration insertion.
+- Replay simple typedefs and numeric macros from small shared user
+  headers during multi-file builds with [KQ Replay](CONTRIBUTING.md#step-61-kq-replay).
+- Publish [two runs of the speed checks](CONTRIBUTING.md#step-58-speed-goals)
+  and track [remaining targets](TODO.md#open-performance-goals).
 
 - Skip copying ordinary comment-only lines during preprocessing.
   Remove the temporary output directory without walking it after a
@@ -176,6 +160,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Trace candidate dependencies with [`--ripple`](README.md#tracing-an-edit).
+  See which bodies were parsed, which functions needed new machine code
+  and which outputs changed byte for byte.
+- Compare cache behaviour and check reported object changes with
+  `tools/large_programs.py --profile-cache` and `--profile-ripple`.
+
 - Search static archives in groups and import resolver symbols with
   `-lresolv`. Link BusyBox using kqcc with an empty PATH.
 
@@ -183,7 +173,7 @@ All notable changes to this project are documented here. The format follows
   then test commands, scripting and persistence.
 
 - Build all 44 C members of the four Redis dependency archives. Add
-  __builtin_clzll and integer __atomic_compare_exchange_n.
+  `__builtin_clzll` and integer `__atomic_compare_exchange_n`.
 
 - Require all 571 BusyBox C objects. Check archive contents, the applet
   list, shell pipelines, file searches and compressed tar round trips.
@@ -218,8 +208,7 @@ All notable changes to this project are documented here. The format follows
   and `u8` strings and encode `\u` and `\U` escapes.
 
 - Compile Redis's `server.o` with kqcc. Compare commands over a private
-  Unix socket and load each build's database with both servers. Only
-  `networking.o` still needs gcc for 64-byte record alignment.
+  Unix socket and load each build's database with both servers.
 
 - Support packed records without bit-fields, `__builtin_clzl` and
   integer results in GNU statement expressions. Compile Redis's dictionary,
@@ -251,8 +240,8 @@ All notable changes to this project are documented here. The format follows
   unmodified Git 2.49.0 executable.
 
 - Test Git, Redis and BusyBox against gcc with `tools/large_programs.py`.
-  [Build results](CONTRIBUTING.md#git-redis-and-busybox) cover the remaining
-  blockers and the flags used to compile the `git` executable.
+  [Build results](CONTRIBUTING.md#git-redis-and-busybox) cover build
+  flags, object counts and comparisons with gcc.
 - Accept named variadic macros such as `#define F(args...) f(args)` and
   `register` at the start of a parameter declaration. Define `__linux`
   alongside `__linux__`.
@@ -298,7 +287,7 @@ All notable changes to this project are documented here. The format follows
 - Preprocess includes, macros, conditionals and line directives. Use `-E`
   for expanded output, `-I` for include paths and `-D`/`-U` for macros.
 - Compile calls through the system's `<stdio.h>`, including `puts` and
-  `printf`, and link external symbols through gcc.
+  `printf`, and resolve their libc imports with the built-in linker.
 - Write relocatable x86-64 ELF objects with `-c` for use with `gcc -no-pie`.
 
 - Object pointers, pointer arithmetic, fixed-size arrays and indexing.
