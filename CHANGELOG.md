@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Replay [guarded headers](CONTRIBUTING.md#step-65-guarded-and-nested-headers)
+  and guard setup before nested includes. Resolve each child with the
+  current translation unit's macros and search path.
+
 - Extend [KQ Capsule](CONTRIBUTING.md#step-64-multiple-declaration-edits)
   to multiple independent insertions, removals and replacements of
   simple declarations. Recheck all referenced names before skipping a body.

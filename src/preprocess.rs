@@ -668,20 +668,15 @@ impl<'a> Preprocessor<'a> {
             frame.input.line.clear();
             frame.input.boundary = false;
             self.stack.push(frame);
-            if let Some(child) = include {
+            if let Some(mut child) = include {
                 // Lookup, guard, once and depth checks have already run.
                 let file = child.input.file;
-                if !raw
-                    && !child.system
-                    && self.rescan.idle()
-                    && self.output.tokens.is_empty()
-                    && self.files[file as usize].contents.replay(
-                        file,
+                if !raw && !child.system && self.rescan.idle() && self.output.tokens.is_empty() {
+                    self.files[file as usize].contents.replay(
+                        &mut child.input,
                         &mut self.macros,
                         &mut self.output,
-                    )
-                {
-                    return Ok(());
+                    );
                 }
                 self.stack.push(child);
             }

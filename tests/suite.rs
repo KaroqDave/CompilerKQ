@@ -2994,3 +2994,93 @@ fn capsules_check_both_sides_of_multiple_edits() {
         }
     }
 }
+
+#[test]
+fn replay_rechecks_nested_includes_guards_and_diagnostics() {
+    let dir = incremental_dir("replay-nested");
+    fs::create_dir_all(dir.join("pp")).unwrap();
+    let outer = include_str!("run/pp/replay_outer.h");
+    let inner = include_str!("run/pp/replay_inner.h");
+    let source = include_str!("run/pp_replay_nested.c");
+    fs::write(dir.join("first.c"), source).unwrap();
+    fs::write(dir.join("pp/replay_outer.h"), outer).unwrap();
+    for (before, after, addition, hits, ok) in [
+        ("", "", "", 2, true),
+        ("#include \"pp/replay_inner.h\"\n", "", "", 2, true),
+        ("#define OUTER_H\n", "", "", 1, true),
+        (
+            "",
+            "#undef OUTER_H\n#include \"pp/replay_outer.h\"\n",
+            "",
+            3,
+            true,
+        ),
+        ("", "", "#warning nested warning\n", 1, true),
+        ("int Points;\n", "", "", 2, false),
+        ("#define EXTRA 17\n", "", "", 1, false),
+    ] {
+        fs::write(
+            dir.join("pp/replay_inner.h"),
+            inner.replace("#endif", &format!("{addition}#endif")),
+        )
+        .unwrap();
+        fs::write(dir.join("second.c"), format!("{before}{source}{after}")).unwrap();
+        let first = driver(&dir, &["-c", "first.c"]);
+        let single = driver(&dir, &["-c", "second.c", "-o", "ref.o"]);
+        assert!(first.status.success());
+        assert_eq!(single.status.success(), ok, "{}", text(&single.stderr));
+        for jobs in ["-j1", "-j2"] {
+            let result = driver(&dir, &[jobs, "-c", "first.c", "second.c", "--stats"]);
+            assert_eq!(result.status, single.status, "{}", text(&result.stderr));
+            let report = text(&result.stderr);
+            assert_eq!(
+                report.split("kqcc: stats").next().unwrap().as_bytes(),
+                [first.stderr.as_slice(), single.stderr.as_slice()].concat()
+            );
+            if ok {
+                if jobs == "-j1" {
+                    assert!(
+                        report.contains(&format!("headers replayed: {hits}\n")),
+                        "{report}"
+                    );
+                }
+                assert_eq!(
+                    fs::read(dir.join("ref.o")).unwrap(),
+                    fs::read(dir.join("second.o")).unwrap()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn replay_resolves_macro_selected_children_again() {
+    let dir = incremental_dir("replay-select");
+    let outer = include_str!("run/pp/replay_outer.h").replace("\"replay_inner.h\"", "SELECT");
+    let inner = include_str!("run/pp/replay_inner.h");
+    fs::write(dir.join("outer.h"), outer).unwrap();
+    fs::write(dir.join("left.h"), inner).unwrap();
+    fs::write(dir.join("right.h"), inner.replace("EXTRA 2", "EXTRA 42")).unwrap();
+    for name in ["left", "right"] {
+        fs::write(dir.join(format!("{name}.c")), format!("#define SELECT \"{name}.h\"\n#include \"outer.h\"\nPoints value(void) {{ return EXTRA; }}")).unwrap();
+    }
+    let result = driver(&dir, &["-c", "-j1", "left.c", "right.c", "--stats"]);
+    assert!(
+        result.status.success() && text(&result.stderr).contains("headers replayed: 1\n"),
+        "{}",
+        text(&result.stderr)
+    );
+    assert_ne!(
+        fs::read(dir.join("left.o")).unwrap(),
+        fs::read(dir.join("right.o")).unwrap()
+    );
+    assert!(
+        driver(&dir, &["-c", "right.c", "-o", "ref.o"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        fs::read(dir.join("ref.o")).unwrap(),
+        fs::read(dir.join("right.o")).unwrap()
+    );
+}

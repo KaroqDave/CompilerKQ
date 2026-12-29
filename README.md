@@ -270,7 +270,8 @@ syscall
   limit. Each file has its own preprocessor, parser and code generator.
   [KQ Replay](CONTRIBUTING.md#step-61-kq-replay) reuses simple typedefs
   and numeric macro definitions from small shared user headers when
-  their inputs match.
+  their inputs match. It also recognises [guarded headers](CONTRIBUTING.md#step-65-guarded-and-nested-headers)
+  and resolves nested includes again after restoring an opening guard.
 - **Incremental compilation** with `--incremental <dir>`. Reuse scanned
   system headers across builds and skip parsing unchanged function bodies
   when their dependencies match. For bodies parsed again, reuse machine
@@ -411,7 +412,7 @@ Preprocessing with `-E` bypasses the disk cache.
 | `functions reused` | Functions that reused machine code, including those parsed again. |
 | `function bodies skipped` | Reused functions whose bodies also skipped parsing. |
 | `capsules reused` | Skipped bodies that survived independent declaration changes. |
-| `headers replayed` | Eligible user headers replayed from an earlier inclusion in the same multi-file invocation. |
+| `headers replayed` | Full header replays and opening guards replayed before nested includes in the same multi-file invocation. |
 
 On an object miss, kqcc can reuse scanned system headers from disk.
 It checks declarations, references and body input before skipping a
@@ -592,7 +593,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–64 are complete. [Step 65](#faster-incremental-compilation) is next.
+Steps 1–65 are complete. [Step 66](#faster-incremental-compilation) is next.
 See the [performance goals](TODO.md#open-performance-goals) and
 [build results](CONTRIBUTING.md#git-redis-and-busybox).
 
@@ -927,10 +928,11 @@ peak memory and cache size, including the cost on a clean build.
       and fall back to parsing when a dependency cannot be validated.
       Test insertions, removals, shadowing and changes to record layouts.
       [Results](CONTRIBUTING.md#step-64-multiple-declaration-edits).
-- [ ] **65. Extend KQ Replay.** Support guarded and nested headers.
+- [x] **65. Extend KQ Replay.** Support guarded and nested headers.
       Check include resolution, macro state and scope before replay.
       Compare warnings and source locations with normal processing
       across different include orders and worker counts.
+      [Results](CONTRIBUTING.md#step-65-guarded-and-nested-headers).
 - [ ] **66. Skip unnecessary parsing after header edits.** Use
       [KQ Ripple](CONTRIBUTING.md#step-59-kq-ripple) to identify
       functions reparsed after shared-header edits. Reduce that work

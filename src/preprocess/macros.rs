@@ -62,14 +62,19 @@ pub(super) struct SavedMacro {
 }
 
 impl Macros {
-    pub(super) fn save_number(&self, name: &Spelling, number: &Spelling) -> Option<SavedMacro> {
+    pub(super) fn save_literal(
+        &self,
+        name: &Spelling,
+        number: Option<&Spelling>,
+    ) -> Option<SavedMacro> {
         let (_, definition) = self.definitions.get(name)?;
-        let [part] = definition.body.as_slice() else {
+        if definition.parameters.is_some() {
             return None;
-        };
-        if definition.parameters.is_some() || part.kind != TokenKind::Number || &part.text != number
-        {
-            return None;
+        }
+        match (definition.body.as_slice(), number) {
+            ([], None) => (),
+            ([part], Some(n)) if part.kind == TokenKind::Number && &part.text == n => (),
+            _ => return None,
         }
         Some(SavedMacro {
             name: name.clone(),

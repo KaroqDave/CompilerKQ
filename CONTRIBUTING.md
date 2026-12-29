@@ -1773,6 +1773,28 @@ changing the width of `total` skipped one and changing `struct Record`
 skipped none. Each check compares object bytes and diagnostics with a
 clean compilation. The linked programs returned 42 after rebinding.
 
+#### Step 65 guarded and nested headers
+
+KQ Replay recognises a matching `#ifndef`, empty or numeric `#define`
+and final `#endif` around an eligible single-page header. Restore the
+guard only if its name and all required macro names are absent. Normal
+scope and redeclaration checks still apply to the emitted typedefs.
+
+If the first directive inside the guard is an include, restore only
+the opening guard and resume at that directive. Expand its argument,
+resolve its path and check guard, depth and once state as usual. Each
+child can replay independently. The `headers replayed` counter includes
+such partial replays. Warnings in the remaining input are processed
+in the current translation unit.
+
+Run `cargo test replay`. With one worker a second inclusion of
+[the nested fixture](tests/run/pp_replay_nested.c) across translation
+units replayed both headers. The tests vary include order, redefine
+and undefine guards, select different children with a macro, and compare
+objects, warnings and errors including locations with separate compiles.
+Two workers may finish in either order, so only the serial tests require
+a particular hit count.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

@@ -1,14 +1,15 @@
-//! Reuse a completed, single-page user header in this compiler invocation.
-//! The tape owns the plan, so another resolved path or another build cannot
-//! accidentally select it. Unsupported directives (including nested includes
-//! and warnings) make the entire header ineligible.
+//! Replay a single-page user header after resolving its path. For a guarded
+//! wrapper, replay only the opening guard and resume at the first include.
+//! This leaves nested searches, diagnostics and macro effects in order.
 use super::{Contents, Page, Tape};
 use crate::preprocess::macros::{Macros, SavedMacro};
-use crate::preprocess::{Output, Spelling, TokenKind};
+use crate::preprocess::{FileInput, Group, Guard, Output, Spelling, TokenKind};
 use crate::stats::Metric;
 use crate::types::Ty;
 
 pub(super) struct Replay {
+    guard: Option<Spelling>,
+    nested: Option<crate::diag::Loc>,
     absent: Vec<Spelling>,
     definitions: Vec<SavedMacro>,
     output: Output,
@@ -35,22 +36,22 @@ impl Contents {
 
     pub(in crate::preprocess) fn replay(
         &self,
-        file: u32,
+        input: &mut FileInput,
         macros: &mut Macros,
         out: &mut Output,
-    ) -> bool {
+    ) {
         let Self::Shared(header) = self else {
-            return false;
+            return;
         };
         let Some(Some(plan)) = header.replay.get() else {
-            return false;
+            return;
         };
         let valid = Metric::ReplayCheck.time(|| {
             (out.position() as usize + plan.output.bytes.len() + 2 < u32::MAX as usize)
                 && plan.absent.iter().all(|word| !macros.defined(word))
         });
         if !valid {
-            return false;
+            return;
         }
         // No mutations until every precondition holds. Remap positions to
         // this inclusion, retaining normal tokens for diagnostics, body
@@ -58,6 +59,27 @@ impl Contents {
         for definition in &plan.definitions {
             macros.restore(definition);
         }
+        let file = input.file;
+        Metric::Replayed.add(1);
+        if let Some(name) = &plan.guard {
+            if let Some(mut loc) = plan.nested {
+                loc.file = file;
+                input.lines.index = 2;
+                input.groups.push(Group {
+                    parent: true,
+                    active: true,
+                    taken: true,
+                    seen_else: false,
+                    loc,
+                });
+                input.guard = Guard::Defined(name.to_string());
+                return;
+            }
+            input.guard = Guard::Closed(name.to_string());
+        }
+        // Keep the frame until the parser has consumed its tokens. The
+        // normal end-of-file path registers its guard and pops the frame.
+        input.boundary = true;
         let start = out.position();
         out.bytes.extend_from_slice(&plan.output.bytes);
         out.aliases.extend_from_slice(&plan.output.aliases);
@@ -72,24 +94,75 @@ impl Contents {
                 loc.file = file;
                 (pos + start, loc)
             }));
-        Metric::Replayed.add(1);
-        true
     }
+}
+
+fn opening_guard(page: &Page, macros: &Macros) -> Option<(Spelling, SavedMacro)> {
+    let [first, second, _, .., last] = &*page.lines else {
+        return None;
+    };
+    let [hash, directive, name] = &page.tokens[first.tokens.clone()] else {
+        return None;
+    };
+    let [mark, define, word, body @ ..] = &page.tokens[second.tokens.clone()] else {
+        return None;
+    };
+    let [end, endif] = &page.tokens[last.tokens.clone()] else {
+        return None;
+    };
+    if hash.text.as_bytes() != b"#"
+        || directive.text.as_bytes() != b"ifndef"
+        || mark.text.as_bytes() != b"#"
+        || define.text.as_bytes() != b"define"
+        || word.text != name.text
+        || name.kind != TokenKind::Ident
+        || name.text.as_bytes().starts_with(b"__")
+        || matches!(name.text.as_bytes(), b"defined" | b"_Pragma")
+        || end.text.as_bytes() != b"#"
+        || endif.text.as_bytes() != b"endif"
+    {
+        return None;
+    }
+    let value = match body {
+        [] => None,
+        [t] if t.kind == TokenKind::Number && t.space => Some(&t.text),
+        _ => return None,
+    };
+    Some((name.text.clone(), macros.save_literal(&name.text, value)?))
 }
 
 impl Replay {
     fn capture(page: &Page, macros: &Macros, aliases: &[Ty]) -> Option<Self> {
-        if aliases.is_empty() || page.block.is_some() {
+        if page.block.is_some() || page.lines.iter().any(|line| line.error.is_some()) {
             return None;
         }
         let mut output = Output::default();
         let mut absent = Vec::new();
         let mut definitions = Vec::new();
-        let mut aliases = aliases.iter();
-        for line in &page.lines {
-            if line.error.is_some() {
-                return None;
+        let tokens = |i: usize| &page.tokens[page.lines[i].tokens.clone()];
+        let mut lines = &page.lines[..];
+        let mut guard = None;
+        if let Some((name, definition)) = opening_guard(page, macros) {
+            definitions.push(definition);
+            absent.push(name.clone());
+            guard = Some(name);
+            lines = &lines[2..lines.len() - 1];
+            if matches!(tokens(2), [hash, include, ..] if hash.text.as_bytes() == b"#" && include.text.as_bytes() == b"include")
+            {
+                return Some(Self {
+                    guard,
+                    nested: Some(tokens(0)[0].loc),
+                    absent,
+                    definitions,
+                    output,
+                });
             }
+        }
+        if aliases.is_empty() {
+            return None;
+        }
+        let mut aliases = aliases.iter();
+        for line in lines {
             let tokens = &page.tokens[line.tokens.clone()];
             let [first, second, name, last] = tokens else {
                 return None;
@@ -104,7 +177,7 @@ impl Replay {
                 && second.text.as_bytes() == b"define"
                 && last.kind == TokenKind::Number
             {
-                definitions.push(macros.save_number(&name.text, &last.text)?);
+                definitions.push(macros.save_literal(&name.text, Some(&last.text))?);
                 absent.push(name.text.clone());
                 continue;
             }
@@ -141,6 +214,8 @@ impl Replay {
             return None;
         }
         Some(Self {
+            guard,
+            nested: None,
             absent,
             definitions,
             output,
