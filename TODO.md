@@ -2,10 +2,9 @@
 
 ## Roadmap
 
-The [README roadmap](README.md#roadmap) covers steps 1–75 through
-v0.1.0. The remaining performance goals are below. Use the
-[step 62 baselines](CONTRIBUTING.md#step-62-reproducible-baselines)
-to reproduce the comparisons.
+Steps 1–75 shipped in v0.1.0. The [v0.2.0 roadmap](README.md#v020)
+covers steps 76–100. Start with step 76 by benchmarking the `v0.1.0`
+tag using the [step 62 procedure](CONTRIBUTING.md#step-62-reproducible-baselines).
 
 ## Open performance goals
 
@@ -13,8 +12,14 @@ Use the [step 50 protocol](CONTRIBUTING.md#step-50-measurements) and
 compare two runs on the same machine. The [latest rebuilds](CONTRIBUTING.md#step-67-incremental-verification)
 ran one project at a time on the same VM.
 
-- [ ] Beat tcc on at least three of the five serial builds in both runs,
-      including Return 42 and the 3,000-function program. In [step 71](CONTRIBUTING.md#step-71-serial-verification),
+- [ ] Cut elapsed time by at least 85% for unchanged builds and 80%
+      after a single-source edit on Git, Redis and BusyBox, relative
+      to each clean build. Step 67 measured savings of 75–79% and
+      71–79% respectively, rounded to the nearest percentage point.
+- [ ] Beat tcc on at least three of the five serial builds in both runs.
+      Target Return 42, stdio and the 3,000-function program while
+      staying ahead of gcc and clang at `-O0` on all five.
+      In [step 71](CONTRIBUTING.md#step-71-serial-verification),
       Return 42 won twice and the generated program once. kqcc beat
       gcc and clang at `-O0` on all five inputs twice.
 - [ ] Keep Git's shared-header rebuild within 5% of a clean build.
@@ -22,9 +27,9 @@ ran one project at a time on the same VM.
 - [ ] Keep BusyBox's shared-header rebuild within the same 5% limit.
       The two rebuilds took 24.1% and 17.3% longer.
 
-Redis met the shared-header limit. All three projects met the unchanged
-and single-source targets. Preserve byte-for-byte object equality and
-diagnostics when improving these times. The
+Redis met the shared-header limit. All three projects met the earlier
+unchanged and single-source targets. Preserve byte-for-byte object
+equality, diagnostics and Make dependencies when improving these times. The
 [Ripple results](CONTRIBUTING.md#step-59-kq-ripple) show how much work
 each edit triggered. The [Capsule](CONTRIBUTING.md#step-60-kq-capsule)
 and [Replay](CONTRIBUTING.md#step-61-kq-replay) comparisons cover
