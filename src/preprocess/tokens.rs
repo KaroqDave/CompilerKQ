@@ -302,11 +302,31 @@ impl Lines {
                     part.strip_suffix('\\').or_else(|| part.strip_suffix("??/"))
                 };
                 let part = splice.unwrap_or(part);
+                // A line inside a block comment needs no copy or source
+                // mapping if it cannot close the comment. A splice can
+                // split the closing delimiter, so keep those lines together.
+                if self.block.is_some() && !special && splice.is_none() && self.buffer.len() == i {
+                    self.runs.pop();
+                    break;
+                }
                 if special && part.contains("??") {
                     self.append_translated(part.as_bytes());
-                } else if splice.is_none() && self.runs.len() == 1 && !special {
-                    return self.logical(part);
                 } else {
+                    if splice.is_none() && self.runs.len() == 1 {
+                        if !special {
+                            return self.logical(part);
+                        }
+                        // A whole-line comment contributes no tokens. Use
+                        // the first closing delimiter, even if more follow.
+                        let trimmed = part.trim_ascii_start();
+                        if trimmed.starts_with("//")
+                            || trimmed.strip_prefix("/*").is_some_and(|body| {
+                                scan::block_end(body.as_bytes()) == Some(body.len())
+                            })
+                        {
+                            return self.logical("");
+                        }
+                    }
                     self.buffer.extend_from_slice(part.as_bytes());
                 }
                 if splice.is_none() {

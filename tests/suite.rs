@@ -1033,8 +1033,10 @@ fn output_cannot_replace_source() {
 #[test]
 fn failed_write_preserves_previous_output() {
     let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let src = tmp.join("write_failure.c");
-    let exe = tmp.join("write_failure.kqcc");
+    let dir = tmp.join("write-failure");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("write_failure.c");
+    let exe = dir.join("write_failure.kqcc");
     let body = "x++;".repeat(300);
     fs::write(
         &src,
@@ -1058,10 +1060,12 @@ fn failed_write_preserves_previous_output() {
     assert_eq!(result.status.code(), Some(1), "{}", text(&result.stderr));
     assert!(text(&result.stderr).contains("cannot write"));
     assert_eq!(fs::read(&exe).unwrap(), b"previous output");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
 
     let result = run(Command::new(KQCC).arg(&src).arg("-o").arg(&exe));
     assert!(result.status.success(), "{}", text(&result.stderr));
     assert_eq!(run_program(&exe).status.code(), Some(44));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
 }
 
 /// Compiles `source` with kqcc and returns the compiler's result and, when

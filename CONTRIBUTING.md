@@ -853,6 +853,115 @@ For each change, compare `-E` output, diagnostics, exit status and
 build matched on all 37 stdio, Lua and SQLite sources and 138
 preprocessor cases from `tests/run` and `tests/errors`.
 
+#### Step 53 benchmarks
+
+On the [step 50 VM](#step-50-measurements), use the same Rust 1.85.1
+release profile, headers, flags and compiler versions throughout.
+Pin the [serial benchmark](tools/benchmark.py) to CPU 4, compile each
+source in its own process with caching off and rotate the starting
+compiler after each timed round. Both five-input runs report
+median wall times and ranges in milliseconds over eight rounds after
+one warm-up, without `--stats`.
+
+**Starting point.** The first run included step 51 (`22eb435`), the
+intermediate build with header text reuse, step 52 (`9a4c8fa`) and tcc.
+Step 52 beat tcc on Return 42 only.
+
+| Input | Step 51 | Text reuse | Step 52 | tcc |
+|---|---:|---:|---:|---:|
+| Return 42 | 2.032 (1.569–3.468) | 2.246 (1.450–3.157) | 1.807 (1.536–2.221) | 1.994 (1.418–5.530) |
+| stdio | 5.628 (4.632–6.844) | 4.928 (4.575–5.342) | 5.143 (4.160–5.818) | 2.812 (2.532–3.410) |
+| Generated 3,000 | 281.948 (250.629–371.075) | 303.647 (267.285–355.153) | 301.207 (261.749–337.435) | 262.564 (238.539–348.252) |
+| Lua | 677.206 (565.561–825.243) | 625.344 (543.152–683.606) | 651.139 (534.408–761.868) | 285.864 (245.574–344.853) |
+| SQLite | 413.222 (327.897–816.063) | 465.023 (349.552–769.849) | 564.123 (332.922–835.473) | 240.440 (134.315–426.163) |
+
+**Choosing the changes.** Separate step 52 `--stats` runs put line scanning
+and tokenisation first among the timed preprocessing tasks for stdio
+(0.597 ms), Lua (123.759 ms) and SQLite (63.782 ms). The next largest
+for stdio was directive processing at 0.389 ms. For Return 42, writing
+the output took 0.229 ms against 0.029 ms for parsing. These are medians
+of 60 rounds for the small inputs and eight for Lua and SQLite, summing
+each stage over all sources before taking the median.
+
+- [Line scanning](src/preprocess/tokens.rs) skips copying whole-line
+  comments and ordinary lines inside block comments. Splices and
+  trigraphs still use the full translation path. A block comment
+  followed by code retains the code's source location.
+- [Output writing](src/main.rs) still writes a temporary file in a
+  private directory and renames it into place. A successful rename
+  leaves an empty directory that can be removed without listing it.
+  On failure the driver also removes the temporary file.
+
+**Focused checks.** Compare all three builds with `benchmark.sample`
+and `benchmark.measure`. Use 300 rounds each for Return 42 and stdio,
+and 100 for a source that includes a comment-only header and returns
+42. The header repeats 5,000 groups of a single-line block comment,
+a line comment and an eight-line block comment. Each body line has
+64 letters. Repeat separately with `--stats` for half as many rounds.
+
+| Input | Build 52 | Scanner only | Build 53 | Stage | Stage 52 | Scanner only | Stage 53 |
+|---|---:|---:|---:|---|---:|---:|---:|
+| Return 42 | 1.884 | 1.839 | 1.841 | Output write | 0.424 | 0.406 | 0.385 |
+| stdio | 5.692 | 5.833 | 5.632 | Scanning | 0.683 | 0.629 | 0.627 |
+| Comment header | 6.029 | 5.636 | 5.460 | Scanning | 1.678 | 1.107 | 1.070 |
+
+**All five inputs.** To compare the changes in the same rounds, add
+the step 52 binary and a build with only the scanner change to the
+compiler list in `tools/benchmark.py`. Use the [eight-round command](#compilation-benchmarks)
+with the [local tcc paths](#step-50-measurements). Step 53 includes both
+changes. Ranges in parentheses give the minimum and maximum.
+
+| Input | Step 52 | Scanner only | Step 53 |
+|---|---:|---:|---:|
+| Return 42 | 2.215 (1.291–3.372) | 3.312 (1.585–6.221) | 3.062 (1.868–8.543) |
+| stdio | 4.324 (3.981–7.708) | 4.637 (3.996–6.279) | 4.509 (3.881–7.221) |
+| Generated 3,000 | 315.751 (223.636–496.788) | 356.247 (265.760–751.801) | 325.778 (262.145–743.672) |
+| Lua | 634.604 (601.988–816.610) | 687.141 (519.366–1238.081) | 801.825 (538.309–842.482) |
+| SQLite | 514.196 (296.426–731.030) | 452.422 (318.179–873.331) | 506.319 (325.276–797.782) |
+
+| Input | Step 53 | gcc -O0 | clang -O0 | tcc |
+|---|---:|---:|---:|---:|
+| Return 42 | 3.062 | 32.898 (19.321–40.174) | 53.965 (44.136–86.048) | 3.228 (1.517–7.484) |
+| stdio | 4.509 | 23.763 (20.873–25.477) | 43.457 (40.951–63.248) | 3.817 (2.869–5.810) |
+| Generated 3,000 | 325.778 | 34147.063 (27348.528–36659.134) | 9457.758 (7043.698–10588.759) | 360.083 (225.635–610.477) |
+| Lua | 801.825 | 3616.156 (3245.416–4310.494) | 3894.648 (3276.313–4789.090) | 366.544 (251.780–498.460) |
+| SQLite | 506.319 | 8767.425 (7654.010–10222.721) | 4009.870 (3317.327–4544.137) | 210.273 (160.837–296.139) |
+
+Step 53 beat gcc and clang on all five inputs. It beat tcc on Return 42
+by 0.166 ms and the generated program by 34.305 ms. That is two wins,
+one short of the target. It trailed tcc by 0.692 ms on stdio, 435.281 ms
+on Lua and 296.046 ms on SQLite. The scanner alone beat tcc only on the
+generated input. Step 52 also had two wins in these rounds. The generated
+input changed places with tcc between runs, so these results do not
+establish a repeatable second win.
+
+**Regressions and repeat runs.** Relative to step 52 in the same eight
+rounds, step 53 took 38.2% longer on Return 42, 4.3% longer on stdio,
+3.2% longer on the generated program and 26.4% longer on Lua. SQLite
+took 1.5% less time. The 300-round comparison above showed small gains
+on both short inputs. To check the other three, alternate just step 52
+and step 53 for 24 rounds after one warm-up.
+
+| Input | Step 52 (ms) | Step 53 (ms) | Rounds faster in step 53 |
+|---|---:|---:|---:|
+| Generated 3,000 | 324.080 (268.004–532.703) | 306.315 (252.946–423.280) | 15/24 |
+| Lua | 620.250 (475.277–982.388) | 624.212 (494.830–1092.853) | 14/24 |
+| SQLite | 354.896 (268.625–546.472) | 357.934 (252.467–460.634) | 11/24 |
+
+Lua's median was 0.6% slower in this comparison. The wide ranges and
+changes in direction leave the overall effect on build times uncertain.
+In eight separate `--stats` rounds, median scanning time fell from
+106.576 to 95.516 ms on Lua and from 73.483 to 68.388 ms on SQLite.
+Parsing dominated the generated program at 248.611 and 248.598 ms.
+It spent no measurable time scanning preprocessor lines.
+
+All five program checks passed, including the Lua and SQLite comparisons.
+The scanner build and the combined build matched step 52 on all 39
+benchmark sources and 140 preprocessor test cases. The checks compared
+`-E` output, `-c` object bytes, diagnostics and exit status. Another 120
+generated cases with mixed comments, splices, trigraphs and line endings
+gave the same `-E` results before and after both changes.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

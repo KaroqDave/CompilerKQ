@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Skip copying ordinary comment-only lines during preprocessing.
+  Remove the temporary output directory without walking it after a
+  successful rename. [Compare the five builds with tcc](CONTRIBUTING.md#step-53-benchmarks).
+
 - Reuse header text on repeated includes within one translation unit.
   Skip macro table searches for identifiers whose initial and length
   rule out a match.

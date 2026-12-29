@@ -224,7 +224,9 @@ syscall
   Within one translation unit, kqcc [reuses header text](CONTRIBUTING.md#step-52-header-processing)
   by resolved path. Each inclusion applies the current macros. A matching
   `#ifndef`, `#define` and `#endif` lets kqcc skip the header entirely
-  while the guard macro remains defined.
+  while the guard macro remains defined. The
+  [scanner](CONTRIBUTING.md#step-53-benchmarks) skips copying ordinary
+  comment-only lines and keeps source locations for code after comments.
   When one invocation processes several C files, they share scanned header
   tokens. Each file evaluates directives and expands macros independently.
   The parser requests tokens in batches. Macro expansion and inclusion
@@ -493,12 +495,17 @@ EPYC VM put kqcc ahead of tcc on the generated program and ahead of
 gcc and clang on all five inputs. The machines and compiler versions
 differ, so compare compilers within each run.
 
+In [step 53](CONTRIBUTING.md#step-53-benchmarks) on the same VM, kqcc
+beat tcc on Return 42 and the generated program. The closest loss was
+stdio at 4.509 ms against 3.817 ms. The generated program changed
+places with tcc between runs, and kqcc still needs a third win.
+
 Use `tools/benchmark.py --extended` to measure startup, repeated system
 headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–52 are complete. [Steps 53–58](#faster-clean-and-incremental-builds)
+Steps 1–53 are complete. [Steps 54–58](#faster-clean-and-incremental-builds)
 cover clean builds and incremental rebuilds.
 [Steps 59–61](#tracking-and-reusing-work-across-edits) build on those
 measurements with KQ Ripple, KQ Capsule and KQ Replay. See the
@@ -748,10 +755,11 @@ Preserve warnings, errors and source locations.
       with fewer copies or repeated checks. Compare preprocessed output,
       diagnostics and objects before and after each change.
       [Measurements](CONTRIBUTING.md#step-52-header-processing).
-- [ ] **53. Check progress against tcc.** Rerun all five inputs after
+- [x] **53. Check progress against tcc.** Rerun all five inputs after
       each improvement. Profile the largest remaining cost and try a
       second independent change. Publish the win count, remaining gaps
       and any regressions. Use the same headers and flags throughout.
+      [Measurements](CONTRIBUTING.md#step-53-benchmarks).
 - [ ] **54. Find the cost of a cache hit.** Measure input validation,
       cache reads and writes, preprocessing, parsing and object emission
       on the three large projects. Explain where time goes even when

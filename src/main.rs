@@ -515,6 +515,11 @@ fn write_output(inputs: &InputFiles, output: &Path, bytes: &[u8], mode: Mode) ->
         .open(&temp)
         .and_then(|mut file| file.write_all(bytes))
         .and_then(|()| fs::rename(&temp, output));
-    let _ = fs::remove_dir_all(dir);
+    // A successful rename leaves the directory empty. On failure only
+    // the temporary file can remain, so neither path needs a directory walk.
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    let _ = fs::remove_dir(dir);
     result
 }
