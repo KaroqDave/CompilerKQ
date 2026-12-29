@@ -309,11 +309,9 @@ syscall
   kqcc skips compilation, restores the object and replays its warnings.
   Object records [share identical headers](CONTRIBUTING.md#step-63-shared-header-contents)
   of 4 KiB or more. Each check still compares the current bytes.
-  In [tests on Git, Redis and BusyBox](CONTRIBUTING.md#step-50-measurements),
-  each object matched a clean build byte for byte, including after edits.
-  In [two isolated runs](CONTRIBUTING.md#step-67-incremental-verification),
-  all three projects met the unchanged and single-source targets twice.
-  Only Redis met the shared-header limit twice.
+  In [two v0.1.0 runs](CONTRIBUTING.md#step-76-release-baselines) on Git,
+  Redis and BusyBox, object bytes and diagnostics matched clean builds
+  for unchanged inputs, single-source edits and shared-header edits.
 - **Built-in linker** for x86-64 ELF objects and static archives. Combine
   C sources, object files and `.a` archives into a static executable or
   import functions and data from glibc, libdl (`-ldl`), libm (`-lm`), libresolv (`-lresolv`)
@@ -609,17 +607,16 @@ programs and check things the test suite cannot see.
 These results measure how long each compiler took to build the programs.
 Each report identifies the revision tested.
 
-The [step 71 comparison](CONTRIBUTING.md#step-71-serial-verification)
-repeated five serial builds on a shared EPYC VM. kqcc beat gcc and
-clang at `-O0` on every input both times. It beat tcc on Return 42
-twice and on the generated program once. Only one of the three
-targeted repeat wins was achieved.
+The [v0.1.0 baselines](CONTRIBUTING.md#step-76-release-baselines)
+cover two runs on a Ryzen 9 9950X3D under WSL2. kqcc beat gcc and
+clang at `-O0` on all five serial inputs twice. It beat tcc only on
+Return 42.
 
-In the [step 67 rebuilds](CONTRIBUTING.md#step-67-incremental-verification),
-unchanged builds took 75–79% less time than clean builds on Git, Redis
-and BusyBox. Single-source edits saved 71–79%. Only Redis met the
-shared-header target in both runs. See the [remaining goals](TODO.md#open-performance-goals)
-and [step 62 baselines](CONTRIBUTING.md#step-62-reproducible-baselines).
+On Git, Redis and BusyBox, unchanged builds took 69–72% less time
+than clean builds. Single-source edits saved 68–71%. Only Redis met
+the [shared-header target](TODO.md#open-performance-goals) in both
+runs. Git and BusyBox took 19–26% longer than a clean build after
+a shared-header edit.
 
 ### Earlier serial benchmarks
 
@@ -669,7 +666,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–75 shipped in v0.1.0. [Step 76](#v020) starts the v0.2.0 roadmap.
+Steps 1–75 shipped in v0.1.0. [Step 77](#v020) is next for v0.2.0.
 See the [performance goals](TODO.md#open-performance-goals) and
 [build results](CONTRIBUTING.md#git-redis-and-busybox).
 
@@ -1074,10 +1071,11 @@ flags and source changes each one still needs.
 
 #### Faster incremental compilation
 
-- [ ] **76. Establish v0.1.0 baselines.** Build the `v0.1.0` tag and repeat
+- [x] **76. Establish v0.1.0 baselines.** Build the `v0.1.0` tag and repeat
       the [step 62 procedure](CONTRIBUTING.md#step-62-reproducible-baselines)
       twice on the same machine. Record the toolchains, commands, timing
       ranges, memory, cache sizes and reuse counts for later comparisons.
+      [Results](CONTRIBUTING.md#step-76-release-baselines).
 - [ ] **77. Profile incremental builds.** Separate cache validation,
       preprocessing and disk I/O costs for Git, Redis and BusyBox.
       Identify where shared-header edits cost more than clean builds.

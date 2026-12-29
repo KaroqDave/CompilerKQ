@@ -2181,6 +2181,125 @@ the archive's `BUILDINFO` matches the tag. Publish the archive and
 checksum together. Test the [installation commands](README.md#install-v010)
 with the downloaded files.
 
+#### Step 76 release baselines
+
+We built the `v0.1.0` tag (`9fb0487`) and repeated the
+[step 62 procedure](#step-62-reproducible-baselines) twice on logical CPU 4
+of an AMD Ryzen 9 9950X3D running Ubuntu 24.04 under WSL2. The kernel
+was Linux 6.18.58.1-microsoft-standard-WSL2, with glibc 2.39, Python
+3.12.3, rustc and Cargo 1.101.0, gcc 13.3.0, clang 18.1.3 and tcc
+0.9.27 (Ubuntu build `0.9.27+git20200814.62c30a4a-1`).
+
+Export the tag to the Linux filesystem and unpack the [Lua and SQLite
+sources](#real-programs) and [three project releases](#git-redis-and-busybox)
+alongside it. Set `work` to the absolute path of that directory and run
+the following from the repository.
+
+```sh
+set -e
+mkdir "$work/kqcc"
+git archive v0.1.0 | tar -xC "$work/kqcc"
+cd "$work"
+(cd kqcc && cargo build --release --locked --target-dir target)
+for run in A B; do
+    taskset -c 4 kqcc/tools/benchmark.py --runs 8 \
+        --lua-src lua-5.4.8/src --sqlite-src sqlite-amalgamation-3500400
+    taskset -c 4 kqcc/tools/large_programs.py -j2 --measure \
+        git-2.49.0 redis-7.2.7 busybox-1.37.0
+done
+```
+
+These commands assume installed compilers. For the serial runs here,
+clang and tcc came from Ubuntu packages extracted under `$work/compilers`.
+We put their `usr/bin` first on `PATH` and set `LD_LIBRARY_PATH` to their
+`usr/lib/x86_64-linux-gnu` directory. In a copy of `benchmark.py`, we
+passed `-B$LD_LIBRARY_PATH/tcc` to tcc and supplied
+`$LD_LIBRARY_PATH/tcc/libtcc1.a` directly to the linker because
+`tcc -print-search-dirs` reported the system installation path.
+
+Each case had one warm-up and eight timed rounds with rotating order.
+The serial comparison used one process per source with caching off.
+The table gives median milliseconds with minimum and maximum in
+parentheses. Linking and output checks ran outside the timer.
+
+| Input | Run | kqcc | tcc | gcc -O0 | clang -O0 |
+|---|---|---:|---:|---:|---:|
+| Return 42 | A | 0.825 (0.792–0.902) | 0.960 (0.929–1.078) | 8.058 (7.765–8.561) | 15.406 (14.750–16.479) |
+| Return 42 | B | 0.761 (0.722–0.803) | 0.933 (0.842–0.993) | 7.542 (7.127–7.870) | 14.663 (14.395–15.060) |
+| stdio | A | 1.998 (1.943–2.135) | 1.667 (1.649–1.797) | 10.304 (10.052–11.472) | 18.062 (17.221–18.638) |
+| stdio | B | 1.880 (1.826–1.976) | 1.552 (1.455–1.647) | 9.490 (9.001–9.601) | 16.430 (15.951–16.911) |
+| Generated 3,000 | A | 108.943 (102.078–116.594) | 100.174 (96.315–110.032) | 7926.271 (7727.726–8608.488) | 2511.942 (2336.288–2705.168) |
+| Generated 3,000 | B | 109.324 (104.647–114.604) | 101.620 (96.129–110.763) | 8140.398 (7927.196–8735.049) | 2507.448 (2416.147–2681.426) |
+| Lua | A | 197.083 (195.249–200.034) | 110.247 (108.715–112.280) | 1014.448 (1004.478–1043.844) | 922.215 (904.935–962.254) |
+| Lua | B | 207.563 (197.121–214.474) | 118.003 (116.175–120.085) | 1073.127 (1041.789–1093.988) | 982.689 (919.211–1016.653) |
+| SQLite | A | 127.797 (117.629–128.229) | 67.198 (61.416–68.868) | 2463.536 (2318.179–2499.446) | 930.821 (860.522–945.821) |
+| SQLite | B | 127.141 (121.743–137.208) | 69.183 (62.580–74.445) | 2461.530 (2392.067–2597.145) | 934.853 (868.796–982.504) |
+
+All five program checks passed twice, including cross-reading Lua
+bytecode and SQLite databases. kqcc beat gcc and clang at `-O0` on all
+five inputs in both runs. It beat tcc only on Return 42. On the
+generated input, kqcc took 8.8 ms longer than tcc in A and 7.7 ms
+longer in B.
+
+For the [project rebuilds](#step-50-measurements), each run started
+with fresh project copies and caches. Git, Redis and BusyBox used
+406, 137 and 571 serial compiler invocations per build respectively.
+Each [edit](tools/rebuilds.py) started from the same warm cache as the
+unchanged build. The source edits changed one object apiece. The
+header edits changed 406 Git objects, 4 Redis objects and 566 BusyBox
+objects in both runs. All object bytes and diagnostics matched clean
+builds of the same inputs. All three projects passed the gcc smoke
+comparisons twice with every target C object compiled by kqcc.
+
+Times are median seconds with minimum and maximum in parentheses.
+Change is relative to the clean median for that project and run.
+A separate `--stats` pass measured peak RSS per process in MiB,
+cache size in decimal MB and total functions reused. Restoring a
+whole object skips function lookups, so an unchanged build can
+report zero reused functions.
+
+| Project | Run | Build | Median (range) | Change | Peak RSS | Cache MB | Reused functions |
+|---|---|---|---:|---:|---:|---:|---:|
+| Git | A | clean | 7.103 (6.575–7.876) | +0.0% | 10.38 | 0.00 | 0 |
+| Git | A | populate cache | 9.066 (8.318–9.412) | +27.6% | 14.55 | 333.77 | 0 |
+| Git | A | unchanged | 2.226 (1.888–2.303) | -68.7% | 5.95 | 333.77 | 0 |
+| Git | A | source edit | 2.141 (1.943–2.301) | -69.9% | 12.16 | 333.77 | 243 |
+| Git | A | header edit | 8.930 (7.917–9.564) | +25.7% | 14.98 | 366.36 | 66,189 |
+| Git | B | clean | 6.735 (5.899–7.456) | +0.0% | 10.45 | 0.00 | 0 |
+| Git | B | populate cache | 8.157 (7.892–8.976) | +21.1% | 14.61 | 333.77 | 0 |
+| Git | B | unchanged | 1.956 (1.695–2.239) | -71.0% | 5.89 | 333.77 | 0 |
+| Git | B | source edit | 1.936 (1.788–2.303) | -71.3% | 12.16 | 333.77 | 243 |
+| Git | B | header edit | 8.055 (7.502–9.208) | +19.6% | 15.03 | 366.36 | 66,189 |
+| Redis | A | clean | 1.620 (1.462–1.766) | +0.0% | 11.63 | 0.00 | 0 |
+| Redis | A | populate cache | 1.896 (1.654–2.030) | +17.0% | 14.33 | 72.09 | 0 |
+| Redis | A | unchanged | 0.476 (0.448–0.530) | -70.6% | 6.64 | 72.09 | 0 |
+| Redis | A | source edit | 0.517 (0.462–0.541) | -68.1% | 15.65 | 72.09 | 260 |
+| Redis | A | header edit | 1.491 (1.381–1.582) | -8.0% | 14.62 | 73.12 | 6,027 |
+| Redis | B | clean | 1.768 (1.676–1.872) | +0.0% | 11.67 | 0.00 | 0 |
+| Redis | B | populate cache | 2.092 (1.821–2.170) | +18.3% | 14.33 | 72.09 | 0 |
+| Redis | B | unchanged | 0.530 (0.474–0.539) | -70.0% | 6.64 | 72.09 | 0 |
+| Redis | B | source edit | 0.571 (0.556–0.590) | -67.7% | 15.60 | 72.09 | 260 |
+| Redis | B | header edit | 1.661 (1.591–1.679) | -6.1% | 14.60 | 73.12 | 6,027 |
+| BusyBox | A | clean | 10.646 (9.202–11.568) | +0.0% | 25.98 | 0.00 | 0 |
+| BusyBox | A | populate cache | 12.390 (10.730–12.998) | +16.4% | 28.84 | 319.85 | 0 |
+| BusyBox | A | unchanged | 3.022 (2.623–3.441) | -71.6% | 5.64 | 319.85 | 0 |
+| BusyBox | A | source edit | 3.053 (2.530–3.464) | -71.3% | 15.28 | 320.19 | 325 |
+| BusyBox | A | header edit | 12.659 (11.234–13.661) | +18.9% | 29.53 | 322.19 | 17,872 |
+| BusyBox | B | clean | 9.876 (9.285–11.398) | +0.0% | 25.89 | 0.00 | 0 |
+| BusyBox | B | populate cache | 11.222 (10.691–13.506) | +13.6% | 28.87 | 319.85 | 0 |
+| BusyBox | B | unchanged | 2.971 (2.742–3.170) | -69.9% | 5.64 | 319.85 | 0 |
+| BusyBox | B | source edit | 2.993 (2.677–3.382) | -69.7% | 15.26 | 320.19 | 325 |
+| BusyBox | B | header edit | 12.084 (11.282–13.666) | +22.4% | 29.26 | 322.19 | 17,872 |
+
+Unchanged builds saved 68.7–71.6% and single-source edits saved
+67.7–71.3% across the two runs. Both fall short of the 85% and 80%
+[goals](TODO.md#open-performance-goals). Only Redis stayed within
+5% of clean time after a shared-header edit in both runs. Use these
+measurements for comparisons on this machine. The earlier
+[incremental](#step-67-incremental-verification) and
+[serial](#step-71-serial-verification) results used a different VM
+and toolchain.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions
