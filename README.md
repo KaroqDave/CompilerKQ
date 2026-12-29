@@ -106,6 +106,8 @@ syscall
   is signed; `short` is 16 bits, `int` 32, and `long` and `long long` 64.
   [Integer expressions](CONTRIBUTING.md#step-70-integer-expressions)
   have shorter parsing and emission paths for common `int` operations.
+  The [serial comparison](CONTRIBUTING.md#step-71-serial-verification)
+  covers these operations in a 3,000-function program.
   Enum objects use `unsigned int` or `unsigned long` for nonnegative ranges
   and `int` or `long` for ranges that include negative values. As in gcc 16,
   the constants have type `int` if all values fit. Otherwise they take the
@@ -542,10 +544,11 @@ programs and check things the test suite cannot see.
 
 ## Compilation benchmarks
 
-The [step 58 comparison](CONTRIBUTING.md#step-58-speed-goals) repeated
-the five serial builds twice on a shared EPYC VM. kqcc beat gcc and clang
-at `-O0` on all five inputs both times. It beat tcc on the generated
-program in one run. The goal is three wins that repeat in both runs.
+The [step 71 comparison](CONTRIBUTING.md#step-71-serial-verification)
+repeated five serial builds on a shared EPYC VM. kqcc beat gcc and
+clang at `-O0` on every input both times. It beat tcc on Return 42
+twice and on the generated program once. Only one of the three
+targeted repeat wins was achieved.
 
 In the [step 67 rebuilds](CONTRIBUTING.md#step-67-incremental-verification),
 unchanged builds took 75–79% less time than clean builds on Git, Redis
@@ -601,7 +604,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–70 are complete. [Step 71](#competing-with-tcc) is next.
+Steps 1–71 are complete. [Step 72](#first-public-release) is next.
 See the [performance goals](TODO.md#open-performance-goals) and
 [build results](CONTRIBUTING.md#git-redis-and-busybox).
 
@@ -970,11 +973,12 @@ peak memory and cache size, including the cost on a clean build.
       Reduce the largest measured costs and check generated programs
       against gcc, including mixed-object calling conventions.
       [Results](CONTRIBUTING.md#step-70-integer-expressions).
-- [ ] **71. Repeat the five serial benchmarks.** Use one process per
+- [x] **71. Repeat the five serial benchmarks.** Use one process per
       source with caching off. Count a win only when kqcc beats tcc
       in both runs. Aim for three wins including Return 42 and the
       generated program, and stay ahead of gcc and clang at `-O0`
       on all five inputs. Verify the programs and publish the results.
+      [Results](CONTRIBUTING.md#step-71-serial-verification).
 
 ### First public release
 

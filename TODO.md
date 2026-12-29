@@ -14,8 +14,9 @@ compare two runs on the same machine. The [latest rebuilds](CONTRIBUTING.md#step
 ran one project at a time on the same VM.
 
 - [ ] Beat tcc on at least three of the five serial builds in both runs,
-      including Return 42 and the 3,000-function program. No input won
-      twice. kqcc beat gcc and clang at `-O0` on all five inputs twice.
+      including Return 42 and the 3,000-function program. In [step 71](CONTRIBUTING.md#step-71-serial-verification),
+      Return 42 won twice and the generated program once. kqcc beat
+      gcc and clang at `-O0` on all five inputs twice.
 - [ ] Keep Git's shared-header rebuild within 5% of a clean build.
       The two rebuilds took 9.4% and 10.6% longer.
 - [ ] Keep BusyBox's shared-header rebuild within the same 5% limit.

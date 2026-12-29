@@ -2003,6 +2003,37 @@ inputs, with higher SQLite wall and user CPU medians. All 38 sources
 matched for preprocessing, diagnostics and object bytes. The regression
 suite checks mixed gcc objects including variadic arguments and records.
 
+#### Step 71 serial verification
+
+Repeat the [step 62 serial command](#step-62-reproducible-baselines)
+twice on commit `d916b16`, CPU 4 and the same toolchains. Use one
+compiler process per source, no cache, a warm-up and eight rotating
+rounds. Sum the object compilation times within each build. Link and
+verify the programs separately. All program checks passed, including
+cross-reading Lua bytecode and SQLite databases.
+
+Median milliseconds with minimum and maximum in parentheses.
+
+| Input | Run | kqcc | tcc | gcc -O0 | clang -O0 |
+|---|---|---:|---:|---:|---:|
+| Return 42 | A | 3.050 (2.236–5.552) | 3.374 (2.303–8.734) | 33.131 (23.504–53.070) | 62.736 (48.526–104.212) |
+| Return 42 | B | 2.147 (1.663–3.407) | 2.257 (1.620–3.863) | 26.082 (21.980–42.792) | 49.453 (42.805–51.919) |
+| stdio | A | 9.772 (5.371–28.864) | 6.681 (3.186–10.970) | 49.806 (26.357–92.988) | 84.069 (66.695–161.073) |
+| stdio | B | 4.738 (3.744–9.734) | 4.140 (3.383–8.475) | 30.254 (22.814–53.127) | 52.514 (48.175–79.780) |
+| Generated 3,000 | A | 247.157 (214.099–499.032) | 272.036 (215.897–575.311) | 28568.849 (27378.270–31134.592) | 8326.487 (7655.577–10244.890) |
+| Generated 3,000 | B | 313.781 (223.925–629.811) | 262.443 (211.469–302.630) | 30400.004 (27876.513–31651.248) | 8915.736 (7586.808–9880.215) |
+| Lua | A | 613.573 (541.297–735.459) | 309.661 (237.278–427.755) | 3442.095 (3013.456–4623.848) | 3534.409 (2919.684–4198.517) |
+| Lua | B | 720.801 (562.137–994.627) | 357.521 (286.759–402.037) | 3637.614 (3413.455–3986.140) | 4026.219 (3040.661–4275.368) |
+| SQLite | A | 402.891 (264.319–502.685) | 162.344 (130.143–216.482) | 8314.692 (6774.069–9297.052) | 3498.655 (3035.216–4201.533) |
+| SQLite | B | 439.738 (354.283–781.850) | 202.511 (145.070–610.007) | 8822.621 (7755.963–12593.353) | 3481.763 (3066.468–5925.237) |
+
+Return 42 beat tcc in both runs. The generated case beat tcc in A
+and lost in B. The other three lost twice. That gives one repeat win
+against the goal of three including both Return 42 and the generated
+case. kqcc beat gcc and clang at `-O0` on all five inputs twice.
+These are compile times on a shared VM. They say nothing about the
+execution speed of the resulting binaries.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

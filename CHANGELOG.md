@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Publish [two serial runs](CONTRIBUTING.md#step-71-serial-verification).
+  kqcc beat gcc and clang at `-O0` on all five workloads twice and
+  beat tcc twice on Return 42.
+
 - Shorten [integer expression parsing and emission](CONTRIBUTING.md#step-70-integer-expressions)
   for ordinary locals, constants and binary operations.
 
