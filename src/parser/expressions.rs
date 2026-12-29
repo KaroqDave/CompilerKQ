@@ -1081,10 +1081,7 @@ impl Parser<'_, '_> {
                     }
                     self.node(ast, expr, ty, 0)?
                 } else if is_call {
-                    return Err(Error::at(
-                        tok.start,
-                        format!("call to undeclared function '{name}'"),
-                    ));
+                    return Err(undeclared_call(tok.start, name));
                 } else {
                     return Err(Error::at(
                         tok.start,
@@ -1248,4 +1245,20 @@ impl ParsedExpr {
         }
         self.ty.promote()
     }
+}
+
+// Suggest the relevant header without guessing which declarations a
+// particular libc exposes. Never infer a prototype from a function name.
+fn undeclared_call(pos: u32, name: &str) -> Error {
+    let hint = match name {
+        "read" | "write" | "close" | "lseek" => ". Check that <unistd.h> is included",
+        "fileno" | "fdopen" | "popen" | "pclose" => {
+            ". Check <stdio.h> and define _POSIX_C_SOURCE=200809L before including headers"
+        }
+        "lstat" => {
+            ". Check <sys/stat.h> and define _POSIX_C_SOURCE=200809L before including headers"
+        }
+        _ => "",
+    };
+    Error::at(pos, format!("call to undeclared function '{name}'{hint}"))
 }

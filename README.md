@@ -254,6 +254,8 @@ syscall
 - **Real programs** tested against gcc include the Lua 5.4.8 interpreter and
   bytecode compiler and the SQLite 3.50.4 engine and shell.
   [Build and compare them locally](CONTRIBUTING.md#real-programs).
+  The [compression checks](CONTRIBUTING.md#step-73-compression-programs-and-diagnostics)
+  cover the zlib 1.3.1 example and all three bzip2 1.0.8 samples.
   kqcc compiled all 406 target C files for Git 2.49.0 and linked the
   executable with its built-in linker and `-lz`. Repository operations
   matched gcc, including packing and reading back a tree and blob.
@@ -628,7 +630,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–72 are complete. [Step 73](#first-public-release) is next.
+Steps 1–73 are complete. [Step 74](#first-public-release) is next.
 See the [performance goals](TODO.md#open-performance-goals) and
 [build results](CONTRIBUTING.md#git-redis-and-busybox).
 
@@ -1011,10 +1013,11 @@ peak memory and cache size, including the cost on a clean build.
       block real builds, test their behaviour against gcc and document
       unsupported flags and any remaining build adjustments.
       [Results](CONTRIBUTING.md#step-72-makefile-compatibility).
-- [ ] **73. Improve diagnostics and compatibility coverage.** Test
+- [x] **73. Improve diagnostics and compatibility coverage.** Test
       additional real-world C projects. Reduce failures to regression
       tests and check the messages and source locations for unsupported
       input. Update the compatibility notes with verified build results.
+      [Results](CONTRIBUTING.md#step-73-compression-programs-and-diagnostics).
 - [ ] **74. Automate release builds.** Build downloadable x86-64 Linux
       binaries from a tagged revision. Package the licence and checksums,
       then test the packaged compiler on a clean system.

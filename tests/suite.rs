@@ -3273,3 +3273,28 @@ fn dependency_options_protect_inputs_and_reject_unsupported_modes() {
         assert_eq!(fs::read_to_string(dir.join("input.c")).unwrap(), source);
     }
 }
+
+#[test]
+fn missing_posix_declarations_keep_remapped_header_locations() {
+    let dir = incremental_dir("posix-diagnostic");
+    let source = "#include \"calls.h\"\nint main(void) { return wrapper(); }";
+    fs::write(dir.join("input.c"), source).unwrap();
+    fs::write(
+        dir.join("calls.h"),
+        "#line 90 \"port.h\"\nint wrapper(void) { return read(0,0,0); }",
+    )
+    .unwrap();
+    for flags in [&[][..], &["--incremental", "cache"]] {
+        let out = run(Command::new(KQCC)
+            .current_dir(&dir)
+            .args(flags)
+            .arg("input.c"));
+        let error = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(error.contains("port.h:90:28: error: call to undeclared function 'read'. Check that <unistd.h> is included"),"{error}");
+        assert!(
+            error.contains("   90 | int wrapper(void) { return read(0,0,0); }"),
+            "{error}"
+        );
+    }
+}

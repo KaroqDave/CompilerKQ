@@ -2075,6 +2075,35 @@ the [large-program harness](tools/large_programs.py). Run
 `cargo test make_dependencies` to compare against gcc, including
 spaces, dollar signs, phony rules and mixed raw and quoted targets.
 
+#### Step 73 compression programs and diagnostics
+
+Unpack [zlib 1.3.1](https://zlib.net/fossils/zlib-1.3.1.tar.gz) and
+[bzip2 1.0.8](https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz).
+From the repository root, run the [compression checks](tools/compression.py).
+
+```sh
+cargo build --release --locked
+python3 tools/compression.py /path/to/zlib-1.3.1 /path/to/bzip2-1.0.8
+```
+
+The script compiles unmodified sources in one invocation per project
+and compiler, with `-std=c11 -O0 -I. -D_DEFAULT_SOURCE`. Build outputs
+and test files go in temporary directories. kqcc links its own binaries.
+
+| Project | Sources | Additional flag | Result against gcc |
+|---|---:|---|---|
+| zlib example | 16 | `-DHAVE_UNISTD_H` | Matched stdout, stderr and successful exit including seek, sync and dictionary checks |
+| bzip2 | 8 | `-D_FILE_OFFSET_BITS=64` | Matched all three upstream compressed files and decoded bytes, including small-memory decoding for sample 3 |
+
+Without the relevant headers and feature macros, zlib's `gzread.c`
+failed on `read` at line 22, column 15 and bzip2's `bzip2.c` on
+`fileno` at line 369, column 18. The reduced [read](tests/errors/posix_read.c)
+and [fileno](tests/errors/posix_fileno.c) tests require the call location
+and a header hint. [The positive case](tests/run/posix_declarations.c)
+uses POSIX declarations explicitly. The harness also checks a remapped
+header name and line number with and without incremental compilation.
+The compiler still rejects calls without a usable declaration.
+
 #### Step 17 benchmarks
 
 The step 17 compiler at `4fbd5d1` used the same machine, compiler versions

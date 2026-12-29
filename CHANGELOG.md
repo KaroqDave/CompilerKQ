@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Add [zlib and bzip2 checks](CONTRIBUTING.md#step-73-compression-programs-and-diagnostics)
+  and source-located suggestions for missing POSIX declarations.
+
 - Support [GNU Make dependency files](CONTRIBUTING.md#step-72-makefile-compatibility)
   with `-MMD`, `-MF`, `-MP`, `-MT` and `-MQ`. Accept `-O0`, `-std=c11`,
   `-pthread` and `-ldl` for compatible builds.
