@@ -26,6 +26,10 @@ pub struct Image {
     pub functions: Vec<Option<Range<usize>>>,
 }
 
+/// Largest record copied with plain moves. `rep movsb` is shorter but slow
+/// to start, which dominates when small records are passed by value.
+const INLINE_COPY: u32 = 64;
+
 /// Linux system call number of `exit_group`.
 const SYS_EXIT_GROUP: i32 = 231;
 
@@ -676,11 +680,10 @@ impl Codegen {
         if let Width::Block(size) = width {
             self.asm.mov64(Reg::Rsi, Reg::Rax);
             self.asm.address(Reg::Rdi, mem);
-            // rep movsb advances both addresses, but assignment yields the
+            // The copy may advance both addresses, but assignment yields the
             // destination. Exact self-assignment also works without a check.
             self.asm.mov64(Reg::Rax, Reg::Rdi);
-            self.asm.mov_imm(Reg::Rcx, size as i32);
-            self.asm.rep_movsb();
+            self.asm.copy_block(size);
         } else {
             self.asm.store(mem, width, Reg::Rax);
         }
@@ -1107,7 +1110,7 @@ impl Asm {
                 self.op_mem(0x89, reg, mem, false);
             }
             Width::Bits(field) => self.store_field(mem, field, reg),
-            Width::Block(_) => unreachable!("aggregate stores use rep movsb"),
+            Width::Block(_) => unreachable!("aggregate stores use copy_block"),
             Width::Void => unreachable!("void objects have no storage"),
             _ => self.op_mem(0x89, reg, mem, width.wide()),
         }
@@ -1155,6 +1158,31 @@ impl Asm {
 
     fn rep_stosb(&mut self) {
         self.code.extend([0xF3, 0xAA]);
+    }
+
+    /// Copies `size` bytes from [rsi] to [rdi]. Clobbers rcx, and rsi and rdi
+    /// too when the block is large. Never touches a byte outside the block.
+    fn copy_block(&mut self, size: u32) {
+        if size > INLINE_COPY {
+            self.mov_imm(Reg::Rcx, size as i32);
+            self.rep_movsb();
+            return;
+        }
+        let mut at = 0;
+        while at < size {
+            // Load into rcx, ecx, cx or cl, then store the same width.
+            let (step, load, store): (u32, &[u8], &[u8]) = match size - at {
+                8.. => (8, &[0x48, 0x8B], &[0x48, 0x89]),
+                4.. => (4, &[0x8B], &[0x89]),
+                2.. => (2, &[0x0F, 0xB7], &[0x66, 0x89]),
+                _ => (1, &[0x0F, 0xB6], &[0x88]),
+            };
+            self.code.extend(load);
+            self.code.extend([0x4E, at as u8]); // [rsi + at]
+            self.code.extend(store);
+            self.code.extend([0x4F, at as u8]); // [rdi + at]
+            at += step;
+        }
     }
 
     fn rep_movsb(&mut self) {

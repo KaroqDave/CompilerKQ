@@ -12,6 +12,12 @@ All notable changes to this project are documented here. The format follows
   from two runs of the five serial builds and the Git, Redis and BusyBox
   rebuilds, including memory, cache sizes and function reuse.
 
+### Changed
+
+- Copy records of up to 64 bytes with plain moves instead of `rep movsb`.
+  This covers assignment, arguments, results, `va_arg` and `va_copy`.
+  Programs that pass small records by value run faster.
+
 ## 0.1.0 - 2026-12-29
 
 ### Changed

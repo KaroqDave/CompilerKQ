@@ -230,8 +230,7 @@ impl Codegen {
                 self.asm.load(Reg::Rdi, Mem::Slot(slot), Width::Pointer);
                 // The caller also receives its original buffer address in rax.
                 self.asm.mov64(Reg::Rax, Reg::Rdi);
-                self.asm.mov_imm(Reg::Rcx, size as i32);
-                self.asm.rep_movsb();
+                self.asm.copy_block(size);
             } else {
                 self.push_record(abi.width);
                 self.pop_record(abi, Registers::default(), &RESULT_REGS, Reg::Rcx);
@@ -273,8 +272,7 @@ impl Codegen {
         self.pushed += bytes as usize / 8;
         self.asm.mov64(Reg::Rsi, Reg::Rax);
         self.asm.mov64(Reg::Rdi, Reg::Rsp);
-        self.asm.mov_imm(Reg::Rcx, size as i32);
-        self.asm.rep_movsb();
+        self.asm.copy_block(size);
     }
 
     pub(super) fn va_expr(&mut self, ast: &Ast, expr: Expr) {
@@ -323,8 +321,7 @@ impl Codegen {
                 self.operands(ast, dst, src);
                 self.asm.mov64(Reg::Rdi, Reg::Rax);
                 self.asm.mov64(Reg::Rsi, Reg::Rcx);
-                self.asm.mov_imm(Reg::Rcx, 24);
-                self.asm.rep_movsb();
+                self.asm.copy_block(24);
             }
             // No resources to release, but the operand may have side effects.
             Expr::VaEnd(list) => self.expr(ast, list),
@@ -371,8 +368,7 @@ impl Codegen {
         self.asm.va_overflow(abi, size.next_multiple_of(8));
         self.asm.mov64(Reg::Rsi, Reg::Rdx);
         self.asm.address(Reg::Rdi, Mem::Slot(slot));
-        self.asm.mov_imm(Reg::Rcx, size as i32);
-        self.asm.rep_movsb();
+        self.asm.copy_block(size);
         self.place(done);
         self.asm.address(Reg::Rax, Mem::Slot(slot));
     }
