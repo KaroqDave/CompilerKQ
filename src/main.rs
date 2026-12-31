@@ -28,6 +28,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
+use cache::usage;
 use codegen::{Cache, Codegen};
 use diag::Error;
 use parser::{Parser, TranslationUnit};
@@ -57,6 +58,10 @@ options:
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
   --incremental <dir>  reuse objects and functions
+  --cache-limit <size>  remove the least recently used entries above a size
+                 such as 500M or 2G
+  --cache-report <dir>  show the size and use of a cache directory
+  --cache-clean <dir>   remove entries that no current source can use
   --ripple       trace incremental dependencies and output changes
   --verify-objects  recompile and verify whole-object matches
   --stats        report compilation times and counters on stderr
@@ -85,10 +90,17 @@ struct Options {
     ripple: bool,
     verify_objects: bool,
     incremental: Option<PathBuf>,
+    cache_limit: Option<u64>,
+    cache_task: Option<CacheTask>,
     output: Option<PathBuf>,
     mode: Mode,
     pp: preprocess::Options,
     deps: dependencies::Dependencies,
+}
+
+enum CacheTask {
+    Report(PathBuf),
+    Clean(PathBuf),
 }
 
 enum Product {
@@ -128,7 +140,22 @@ fn main() -> ExitCode {
 
 type InputFiles = HashSet<(u64, u64)>;
 
+fn manage_cache(task: &CacheTask, limit: Option<u64>) -> Result<(), String> {
+    let (CacheTask::Report(dir) | CacheTask::Clean(dir)) = task;
+    let result = match task {
+        CacheTask::Report(_) => usage::report(dir, limit),
+        CacheTask::Clean(_) => usage::clean(dir, limit).and_then(|()| usage::report(dir, limit)),
+    };
+    let write = |text: String| io::stdout().lock().write_all(text.as_bytes());
+    result
+        .map_err(|e| format!("kqcc: error: cannot read cache '{}': {e}", dir.display()))
+        .and_then(|text| write(text).map_err(|e| format!("kqcc: error: cannot write stdout: {e}")))
+}
+
 fn build(opts: &Options) -> Result<(), String> {
+    if let Some(task) = &opts.cache_task {
+        return manage_cache(task, opts.cache_limit);
+    }
     // A missing input must not let an earlier cache read error mask
     // the source diagnostic. Single-file builds need no preflight walk.
     let cache_enabled = opts.incremental.is_none()
@@ -138,13 +165,21 @@ fn build(opts: &Options) -> Result<(), String> {
     // Workers record the identity of each open input, including headers.
     let inputs = std::mem::take(&mut *opts.pp.inputs.lock().unwrap());
     let mut products = Vec::with_capacity(compiled.len());
+    let (mut counts, mut grew) = ((0, 0), false);
     for Compiled {
         product,
         functions: update,
         trace,
         validation,
+        restored,
     } in compiled
     {
+        match restored {
+            Some(true) => counts.0 += 1,
+            Some(false) => counts.1 += 1,
+            None => (),
+        }
+        grew |= update.is_some() || validation.is_some() || trace.is_some();
         if let Some((path, bytes)) = update {
             Metric::CacheWrite.time(|| cache::write(&inputs, "function", &path, &bytes))?;
         }
@@ -155,6 +190,16 @@ fn build(opts: &Options) -> Result<(), String> {
             cache::write(&inputs, "ripple", &path, &bytes)?;
         }
         products.push(product);
+    }
+    if let Some(dir) = &opts.incremental {
+        if counts != (0, 0) {
+            usage::count(dir, counts.0, counts.1, &inputs);
+        }
+        if let Some(limit) = opts.cache_limit.filter(|_| grew) {
+            Metric::CacheWrite
+                .time(|| usage::limit(dir, limit, &inputs))
+                .map_err(|e| format!("kqcc: error: cannot limit cache '{}': {e}", dir.display()))?;
+        }
     }
     let write = |path: &Path, bytes: &[u8]| {
         Metric::Write
@@ -268,6 +313,8 @@ struct Compiled {
     functions: Option<(PathBuf, Vec<u8>)>,
     trace: Option<(PathBuf, Vec<u8>)>,
     validation: Option<(PathBuf, Vec<u8>)>,
+    // Whether a whole-object record matched, if one was looked for.
+    restored: Option<bool>,
 }
 
 impl Compiled {
@@ -277,6 +324,7 @@ impl Compiled {
             functions: None,
             trace: None,
             validation: None,
+            restored: None,
         }
     }
 }
@@ -326,6 +374,7 @@ fn process(
         if let Some(hit) = record.restore(&opts.pp, warnings) {
             let mut compiled = Compiled::plain(Product::Object(hit.object));
             compiled.validation = hit.update;
+            compiled.restored = Some(true);
             if opts.ripple {
                 let path = record.trace_path();
                 let trace = ripple::Ripple::default();
@@ -339,6 +388,7 @@ fn process(
         .map_err(|e| format!("kqcc: error: cannot read function cache for '{input}': {e}"))?;
     cache.trace = opts.ripple.then(Default::default);
     let product = translate(input, src, opts, warnings, Some(&mut cache), check.as_ref())?;
+    let restored = check.is_some().then_some(false);
     let validation = check
         .and_then(|check| Metric::ObjectCheck.time(|| check.finish(product.bytes(), warnings)));
     let trace = cache.trace.as_ref().and_then(|t| {
@@ -351,6 +401,7 @@ fn process(
         functions,
         trace,
         validation,
+        restored,
     })
 }
 
@@ -449,6 +500,8 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
     let mut ripple = false;
     let mut verify_objects = false;
     let mut incremental = None;
+    let mut cache_limit = None;
+    let mut cache_task = None;
     let mut output = None;
     let mut mode = Mode::Executable;
     let mut pp = preprocess::Options::default();
@@ -527,6 +580,21 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
                 .filter(|s| !s.is_empty())
                 .ok_or("missing directory after '--incremental'")?;
             incremental = Some(PathBuf::from(dir));
+        } else if arg == "--cache-limit" {
+            let value = args.next().unwrap_or_default();
+            let limit = usage::size(&value);
+            cache_limit = Some(limit.ok_or("'--cache-limit' requires a size such as 500M or 2G")?);
+        } else if matches!(arg.as_str(), "--cache-report" | "--cache-clean") {
+            let dir = args.next().filter(|s| !s.is_empty()).map(PathBuf::from);
+            let dir = dir.ok_or_else(|| format!("missing directory after '{arg}'"))?;
+            let task = if arg == "--cache-clean" {
+                CacheTask::Clean(dir)
+            } else {
+                CacheTask::Report(dir)
+            };
+            if cache_task.replace(task).is_some() {
+                return Err("only one cache command is allowed".into());
+            }
         } else if arg == "--verify-objects" {
             verify_objects = true;
         } else if arg == "--stats" {
@@ -567,7 +635,13 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
     if group.is_some() {
         return Err("missing --end-group".into());
     }
-    if inputs.is_empty() {
+    if cache_task.is_some() {
+        if !inputs.is_empty() || incremental.is_some() {
+            return Err("cache commands cannot be combined with a build".into());
+        }
+    } else if cache_limit.is_some() && incremental.is_none() {
+        return Err("'--cache-limit' requires '--incremental'".into());
+    } else if inputs.is_empty() {
         return Err("no input file".into());
     }
     if mode != Mode::Executable {
@@ -621,6 +695,8 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
         ripple,
         verify_objects,
         incremental,
+        cache_limit,
+        cache_task,
         output,
         mode,
         pp,

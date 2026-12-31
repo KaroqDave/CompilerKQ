@@ -238,6 +238,11 @@ impl<'a> Snapshot<'a> {
     }
 }
 
+/// Whether this compiler wrote a snapshot.
+pub fn current_cache(bytes: &[u8]) -> bool {
+    header(MAGIC).is_ok_and(|header| bytes.starts_with(&header))
+}
+
 pub struct Cache<'a> {
     pub trace: Option<crate::ripple::Trace>,
     path: PathBuf,

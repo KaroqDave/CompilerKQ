@@ -427,6 +427,10 @@ peak memory and cache size, including the cost on a clean build.
       regenerate Make dependencies on cache hits. Check header edits,
       missing dependency files and changes to output names and targets.
       [Results](#step-81-restored-dependency-files).
+- [x] **82. Manage cache size.** Report disk usage and reuse, add a
+      configurable size limit and safely remove unused entries. Test
+      cleanup with shared headers and concurrent builds.
+      [Results](#step-82-cache-size).
 
 ## Measurements and results
 
@@ -2718,6 +2722,38 @@ source on one core per project. The projects ran at the same time.
 build for each naming option. It also covers a missing dependency file,
 header edits that add or replace a dependency, new search paths and an
 attempt to write the rule over a header.
+
+#### Step 82 Cache size
+
+A cache directory holds up to four files for each source: an object
+record, a function snapshot, its latest changes and an optional Ripple
+trace. Until now nothing removed them, and entries for deleted sources
+stayed forever.
+
+- `--cache-report <dir>` prints disk use for each kind of entry, the
+  entries that no current source can use and how many objects were
+  restored since the directory was created.
+- `--cache-limit <size>` applies to a build or to a cleanup. When a build
+  writes an entry and the directory is over the limit, it removes whole
+  sources in order of last use until 90% of the limit is left. Using an
+  entry updates its time at most once an hour.
+- `--cache-clean <dir>` removes entries for missing sources, entries from
+  other kqcc builds, formats from v0.1.0 and interrupted writes older
+  than a day.
+
+Sizes count disk blocks. A build that restores every object doesn't scan
+the directory. The restored count comes from one short line that each
+build appends to `kqcc-usage`. Concurrent cleanups can lose a few lines.
+
+Cleaning needs no lock. Every entry is complete when it appears under its
+name, and removing one only causes a cache miss. Cleanup ignores symbolic
+links and any name that kqcc doesn't write. It also keeps an entry that
+is an input of the same build.
+
+`cargo test cache_` covers the order of removal, names that kqcc doesn't
+own, shared headers and invalid options. One test runs four builders with
+different limits next to a constant cleanup and compares every object
+with a clean one.
 
 #### Step 17 benchmarks
 

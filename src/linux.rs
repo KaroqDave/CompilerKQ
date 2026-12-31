@@ -66,6 +66,7 @@ pub fn local_filesystem(file: &File) -> bool {
 }
 
 pub const O_TMPFILE: c_int = 0o20200000;
+pub const O_NOFOLLOW: c_int = 0o400000;
 
 pub fn name_file(file: &File, path: &Path) -> io::Result<()> {
     const AT_FDCWD: c_int = -100;

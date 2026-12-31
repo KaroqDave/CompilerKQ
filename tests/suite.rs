@@ -975,12 +975,15 @@ fn protect_included_headers_from_output_and_cache_writes() {
 
     fs::write(dir.join("other.c"), "int other(void){return 1;}").unwrap();
     incremental_build(&dir, &["-c", "other.c"], 1, 0);
+    // The build only appends to its counts, and never to a source.
+    let counts = dir.join("cache/kqcc-usage");
+    fs::remove_file(&counts).unwrap();
+    fs::hard_link(dir.join("value.h"), &counts).unwrap();
     let path = fs::read_dir(dir.join("cache"))
         .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some())
+        .unwrap();
     fs::remove_file(&path).unwrap();
     fs::hard_link(dir.join("value.h"), &path).unwrap();
     for jobs in ["-j1", "-j2"] {
@@ -2094,6 +2097,208 @@ fn cache_writes_never_replace_an_input() {
     assert_eq!(result.status.code(), Some(1));
     assert!(text(&result.stderr).contains("input and output are the same file"));
     assert_eq!(fs::read_to_string(entry).unwrap(), "#define VALUE 42\n");
+}
+
+fn cache_files(dir: &Path) -> Vec<String> {
+    let mut names = fs::read_dir(dir.join("cache"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    names
+}
+
+#[test]
+fn cache_cleanup_removes_only_unused_entries() {
+    let dir = incremental_dir("cache-clean");
+    fs::write(dir.join("shared.h"), "#define VALUE 21\n").unwrap();
+    for name in ["a.c", "b.c", "gone.c"] {
+        let text = format!(
+            "#include \"shared.h\"\nint {}(void) {{ return VALUE; }}",
+            &name[..1]
+        );
+        fs::write(dir.join(name), text).unwrap();
+    }
+    let build = [
+        "--incremental",
+        "cache",
+        "--stats",
+        "-c",
+        "a.c",
+        "b.c",
+        "gone.c",
+    ];
+    assert!(driver(&dir, &build).status.success());
+    assert!(driver(&dir, &build).status.success());
+    fs::remove_file(dir.join("gone.c")).unwrap();
+    let report = driver(&dir, &["--cache-report", "cache", "--cache-limit", "1G"]);
+    let out = text(&report.stdout);
+    for line in [
+        "sources: 3\n",
+        "of 1000.0 MB\n",
+        "unused sources: 1 (",
+        "objects restored: 3 of 6\n",
+    ] {
+        assert!(out.contains(line), "{out}");
+    }
+
+    // Only names that kqcc writes belong to it.
+    let cache = dir.join("cache");
+    fs::write(dir.join("outside"), "keep").unwrap();
+    let id = "0123456789abcdef";
+    let kept = [
+        "notes.txt".to_owned(),
+        "short.check".to_owned(),
+        format!("{id}.txt"),
+        format!("{}.kqcc", id.to_uppercase()),
+        ".kqcc-1-0".to_owned(),
+    ];
+    for name in &kept {
+        fs::write(cache.join(name), "mine").unwrap();
+    }
+    std::os::unix::fs::symlink(dir.join("outside"), cache.join(format!("{id}.check"))).unwrap();
+    // An old release and an interrupted write leave these behind.
+    fs::write(cache.join(format!("{id}.blob")), "old").unwrap();
+    let stale = cache.join(".kqcc-2-0");
+    fs::write(&stale, "partial").unwrap();
+    let time = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 24 * 60 * 60);
+    fs::File::open(&stale).unwrap().set_modified(time).unwrap();
+    assert!(driver(&dir, &["--cache-clean", "cache"]).status.success());
+    let names = cache_files(&dir);
+    for name in &kept {
+        assert!(names.contains(name), "{name} {names:?}");
+    }
+    assert!(names.contains(&format!("{id}.check")));
+    assert!(!names.contains(&format!("{id}.blob")) && !stale.exists());
+    assert_eq!(fs::read_to_string(dir.join("outside")).unwrap(), "keep");
+    let out = driver(&dir, &["--cache-report", "cache"]);
+    let out = text(&out.stdout);
+    assert!(
+        out.contains("sources: 2\n") && out.contains("unused sources: 0 "),
+        "{out}"
+    );
+    let result = driver(&dir, &build[..6]);
+    assert!(text(&result.stderr).contains("objects restored: 2\n"));
+
+    for (args, code) in [
+        (&["--cache-report"][..], 2),
+        (&["--cache-report", "cache", "a.c"], 2),
+        (&["--cache-report", "cache", "--cache-clean", "cache"], 2),
+        (&["--cache-limit", "1G", "-c", "a.c"], 2),
+        (&["--cache-limit", "big", "-c", "a.c"], 2),
+        (&["--cache-report", "missing"], 1),
+    ] {
+        assert_eq!(driver(&dir, args).status.code(), Some(code), "{args:?}");
+    }
+}
+
+#[test]
+fn cache_limit_removes_the_least_recently_used_sources() {
+    let dir = incremental_dir("cache-limit");
+    let names = ["a.c", "b.c", "c.c", "d.c"];
+    for name in names {
+        fs::write(
+            dir.join(name),
+            format!("int {}(void) {{ return 1; }}", &name[..1]),
+        )
+        .unwrap();
+    }
+    let build = |name: &str, limit: &str| {
+        let args = ["--incremental", "cache", "--stats", "--cache-limit", limit];
+        let result = driver(&dir, &[&args[..], &["-c", name]].concat());
+        let stats = text(&result.stderr);
+        assert!(result.status.success(), "{stats}");
+        stats.contains("objects restored: 1\n")
+    };
+    let age = |hours: u64| {
+        let time = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 60 * 60);
+        for name in cache_files(&dir) {
+            let file = fs::File::open(dir.join("cache").join(name)).unwrap();
+            file.set_modified(file.metadata().unwrap().modified().unwrap().min(time))
+                .unwrap();
+        }
+    };
+    // Each source takes one object record and one function snapshot.
+    for (name, hours) in names[..3].iter().zip([30, 20, 10]) {
+        assert!(!build(name, "1G"));
+        age(hours);
+    }
+    // Using the oldest entry makes it the newest.
+    assert!(build("a.c", "1G"));
+    let size: u64 = cache_files(&dir)
+        .iter()
+        .filter(|name| !name.contains("usage"))
+        .map(|name| {
+            use std::os::unix::fs::MetadataExt;
+            let info = fs::metadata(dir.join("cache").join(name)).unwrap();
+            info.blocks() * 512
+        })
+        .sum();
+    assert!(!build("d.c", &size.to_string()));
+    assert!(build("a.c", "1G") && build("d.c", "1G"));
+    assert!(!build("b.c", "1G"), "the oldest entry must go first");
+    // Nothing fits, and the build still succeeds.
+    fs::write(dir.join("a.c"), "int a(void) { return 2; }").unwrap();
+    assert!(!build("a.c", "0"));
+    assert_eq!(cache_files(&dir), ["kqcc-usage"]);
+}
+
+// Clean up constantly while other processes use the same directory.
+#[test]
+fn cache_cleanup_is_safe_during_concurrent_builds() {
+    let dir = incremental_dir("cache-race");
+    let mut header = String::new();
+    for i in 0..200 {
+        header.push_str(&format!("#define V{i} {i}\nextern int g{i};\n"));
+    }
+    fs::write(dir.join("shared.h"), header).unwrap();
+    let names = (0..6).map(|i| format!("s{i}.c")).collect::<Vec<_>>();
+    let mut expected = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        let source = format!("#include \"shared.h\"\nint f{i}(void) {{ return V{i} + g{i}; }}");
+        fs::write(dir.join(name), source).unwrap();
+        assert!(driver(&dir, &["-c", name, "-o", "ref.o"]).status.success());
+        expected.push(fs::read(dir.join("ref.o")).unwrap());
+    }
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let workers = (0..4)
+            .map(|worker| {
+                let (dir, names, expected) = (&dir, &names, &expected);
+                scope.spawn(move || {
+                    for round in 0..12 {
+                        let i = (worker + round) % names.len();
+                        let out = format!("w{worker}.o");
+                        let limit = ["1G", "40K", "0"][round % 3];
+                        let args = ["--incremental", "cache", "--cache-limit", limit, "-c"];
+                        let result = driver(dir, &[&args[..], &[&names[i], "-o", &out]].concat());
+                        assert!(result.status.success(), "{}", text(&result.stderr));
+                        assert_eq!(fs::read(dir.join(out)).unwrap(), expected[i]);
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        let cleaner = scope.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                for args in [
+                    &["--cache-clean", "cache", "--cache-limit", "20K"][..],
+                    &["--cache-report", "cache"],
+                ] {
+                    let result = driver(&dir, args);
+                    let error = text(&result.stderr);
+                    // The first build may not have made the directory yet.
+                    assert!(
+                        result.status.success() || error.contains("os error 2"),
+                        "{error}"
+                    );
+                }
+            }
+        });
+        let results = workers.into_iter().map(|w| w.join()).collect::<Vec<_>>();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        cleaner.join().unwrap();
+        assert!(results.iter().all(Result::is_ok));
+    });
 }
 
 #[test]

@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Report cache size and reuse with `--cache-report`, remove unused
+  entries with `--cache-clean` and keep a directory below a
+  [size limit](HISTORY.md#step-82-cache-size) with `--cache-limit`.
+
 - Report cache reads, checksums, header lookups and header reads
   separately in `--stats` for whole-object validation. The
   [incremental profiles](HISTORY.md#step-77-incremental-profiles) show

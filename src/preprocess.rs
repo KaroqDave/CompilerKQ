@@ -8,7 +8,7 @@ mod stream;
 mod tape;
 mod tokens;
 mod validation;
-pub use validation::Validation;
+pub use validation::{Validation, recorded_source};
 
 pub use stream::Stream;
 pub use tape::Cache;

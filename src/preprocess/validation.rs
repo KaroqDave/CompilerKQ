@@ -17,6 +17,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+const MAGIC: &[u8] = b"kqcc-check\x05";
+
 const ABSENT: u8 = 1;
 const PRESENT: u8 = 2;
 const HEADER: u8 = 3;
@@ -144,6 +146,14 @@ fn take_path<'a>(input: &mut &'a [u8]) -> Option<&'a Path> {
     take(input).map(|bytes| Path::new(OsStr::from_bytes(bytes)))
 }
 
+/// The source of a record that this compiler can use.
+pub fn recorded_source(record: &[u8]) -> Option<&Path> {
+    let mut input = record.strip_prefix(header(MAGIC).ok()?.as_slice())?;
+    take(&mut input)?;
+    take(&mut input)?;
+    take_path(&mut input)
+}
+
 fn path_bytes(path: &Path) -> &[u8] {
     path.as_os_str().as_bytes()
 }
@@ -156,7 +166,7 @@ impl Validation {
     pub fn start(dir: &Path, input: &str, src: &[u8], options: &Options) -> Option<Self> {
         let source = fs::canonicalize(input).ok()?;
         let path = dir.join(format!("{:016x}.check", checksum(path_bytes(&source))));
-        let mut prefix = header(b"kqcc-check\x05").ok()?;
+        let mut prefix = header(MAGIC).ok()?;
         put(&mut prefix, env!("CARGO_PKG_VERSION").as_bytes());
         put(&mut prefix, path_bytes(&std::env::current_dir().ok()?));
         put(&mut prefix, path_bytes(&source));
@@ -198,6 +208,7 @@ impl Validation {
             list.lock().unwrap().extend(hit.dependencies);
         }
         warnings.extend(hit.warnings);
+        crate::cache::usage::touch(&self.path);
         Metric::ObjectMatch.add(1);
         Metric::ObjectRestored.add(1);
         Some(Hit {

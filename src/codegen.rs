@@ -37,7 +37,7 @@ mod abi;
 mod cache;
 mod edits;
 
-pub use cache::{Cache, Cached};
+pub use cache::{Cache, Cached, current_cache};
 
 /// The integer argument registers, in order.
 const ARG_REGS: [Reg; REGISTER_ARGS as usize] =

@@ -410,6 +410,10 @@ options:
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
   --incremental <dir>  reuse objects, system headers and functions
+  --cache-limit <size>  remove the least recently used entries above a size
+                 such as 500M or 2G
+  --cache-report <dir>  show the size and use of a cache directory
+  --cache-clean <dir>   remove entries that no current source can use
   --ripple       trace incremental dependencies and output changes
   --verify-objects  recompile and verify whole-object matches
   --stats        report compilation times and counters on stderr
@@ -471,6 +475,21 @@ other filesystems. A direct single-source executable skips the
 whole-object check. Expanding `__DATE__` or `__TIME__` also rules out
 object restoration. The other caches can still help in these cases.
 Preprocessing with `-E` bypasses the disk cache.
+
+The directory grows with the number of sources. Add `--cache-limit 2G` to
+a build to remove the sources that were used least recently whenever it
+writes entries and the directory is too large. Two commands work on a
+directory between builds or alongside them:
+
+```sh
+kqcc --cache-report target/kq-cache
+kqcc --cache-clean target/kq-cache --cache-limit 500M
+```
+
+The report shows disk use, how many objects were restored and which
+entries no longer help. A cleanup removes entries for deleted sources and
+those from other kqcc builds before it applies the limit. Both leave
+[files with other names](HISTORY.md#step-82-cache-size) alone.
 
 | What to check in `--stats` | What it counts |
 |---|---|
@@ -665,7 +684,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–81 are done and v0.1.0 is released. [ROADMAP.md](ROADMAP.md) lists
+Steps 1–82 are done and v0.1.0 is released. [ROADMAP.md](ROADMAP.md) lists
 the open steps for v0.2.0 and what is not planned. [HISTORY.md](HISTORY.md)
 has the completed steps with their measurements.
 

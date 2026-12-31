@@ -1,5 +1,7 @@
 //! Validation and atomic writes for the function and object caches.
 
+pub mod usage;
+
 use crate::InputFiles;
 use std::fs;
 use std::hash::{DefaultHasher, Hasher};

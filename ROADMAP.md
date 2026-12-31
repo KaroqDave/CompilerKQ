@@ -15,9 +15,6 @@ flags and source changes each one still needs.
 
 ### Faster incremental compilation
 
-- [ ] **82. Manage cache size.** Report disk usage and reuse, add a
-      configurable size limit and safely remove unused entries. Test
-      cleanup with shared headers and concurrent builds.
 - [ ] **83. Verify incremental performance.** Repeat the step 76 rebuilds
       twice. Compared with clean builds, aim to save at least 85% of
       elapsed time on unchanged builds and 80% after a single-source
