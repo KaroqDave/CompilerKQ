@@ -3,7 +3,7 @@
 
     tools/large_programs.py git-2.49.0 redis-7.2.7 busybox-1.37.0
 
-Use fresh unpacked releases. See CONTRIBUTING.md for build options and
+Use fresh unpacked releases. See HISTORY.md for build options and
 known failures. All builds, including configuration, run in temporary copies.
 """
 

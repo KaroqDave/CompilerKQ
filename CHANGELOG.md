@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- Record [v0.1.0 performance baselines](CONTRIBUTING.md#step-76-release-baselines)
+- Record [v0.1.0 performance baselines](HISTORY.md#step-76-release-baselines)
   from two runs of the five serial builds and the Git, Redis and BusyBox
   rebuilds, including memory, cache sizes and function reuse.
 
@@ -25,53 +25,53 @@ All notable changes to this project are documented here. The format follows
 - Publish [kqcc v0.1.0](https://github.com/KaroqDave/CompilerKQ/releases/tag/v0.1.0)
   for x86-64 Linux. See the [installation instructions](README.md#install-v010),
   [known limitations](README.md#known-limitations) and
-  [verification results](CONTRIBUTING.md#step-75-release-verification).
+  [verification results](HISTORY.md#step-75-release-verification).
 
-- Automate [tagged release packaging](CONTRIBUTING.md#step-74-tagged-release-builds)
+- Automate [tagged release packaging](HISTORY.md#step-74-tagged-release-builds)
   and run the extracted compiler on Debian 12 and 13.
 
-- Add [zlib and bzip2 checks](CONTRIBUTING.md#step-73-compression-programs-and-diagnostics)
+- Add [zlib and bzip2 checks](HISTORY.md#step-73-compression-programs-and-diagnostics)
   and source-located suggestions for missing POSIX declarations.
 
-- Support [GNU Make dependency files](CONTRIBUTING.md#step-72-makefile-compatibility)
+- Support [GNU Make dependency files](HISTORY.md#step-72-makefile-compatibility)
   with `-MMD`, `-MF`, `-MP`, `-MT` and `-MQ`. Accept `-O0`, `-std=c11`,
   `-pthread` and `-ldl` for compatible builds.
 
-- Publish [two serial runs](CONTRIBUTING.md#step-71-serial-verification).
+- Publish [two serial runs](HISTORY.md#step-71-serial-verification).
   kqcc beat gcc and clang at `-O0` on all five workloads twice and
   beat tcc twice on Return 42.
 
-- Shorten [integer expression parsing and emission](CONTRIBUTING.md#step-70-integer-expressions)
+- Shorten [integer expression parsing and emission](HISTORY.md#step-70-integer-expressions)
   for ordinary locals, constants and binary operations.
 
-- Reuse [system header searches and scanning work](CONTRIBUTING.md#step-69-system-header-processing)
+- Reuse [system header searches and scanning work](HISTORY.md#step-69-system-header-processing)
   while retaining include order, source positions and macro expansion.
 
-- Reduce [single-input startup and file operations](CONTRIBUTING.md#step-68-startup-and-output-replacement).
+- Reduce [single-input startup and file operations](HISTORY.md#step-68-startup-and-output-replacement).
   Track opened input identities and atomically replace outputs using
   unnamed temporary files where available.
 
 - Check diagnostics on every measured rebuild. Record [two isolated
-  runs](CONTRIBUTING.md#step-67-incremental-verification) with object
+  runs](HISTORY.md#step-67-incremental-verification) with object
   equality on all projects and outstanding header costs on Git and BusyBox.
 
-- Restore [literal bytes](CONTRIBUTING.md#step-66-parsing-after-header-edits)
+- Restore [literal bytes](HISTORY.md#step-66-parsing-after-header-edits)
   with cached functions. Avoid reparsing subsequent bodies after line
   number changes that leave the literal data unchanged.
 
-- Replay [guarded headers](CONTRIBUTING.md#step-65-guarded-and-nested-headers)
+- Replay [guarded headers](HISTORY.md#step-65-guarded-and-nested-headers)
   and guard setup before nested includes. Resolve each child with the
   current translation unit's macros and search path.
 
-- Extend [KQ Capsule](CONTRIBUTING.md#step-64-multiple-declaration-edits)
+- Extend [KQ Capsule](HISTORY.md#step-64-multiple-declaration-edits)
   to multiple independent insertions, removals and replacements of
   simple declarations. Recheck all referenced names before skipping a body.
 
-- Share [large header contents](CONTRIBUTING.md#step-63-shared-header-contents)
+- Share [large header contents](HISTORY.md#step-63-shared-header-contents)
   across object records. Check the original bytes and rebuild on
   missing, damaged or replaced cache files.
 
-- Publish [two baseline runs](CONTRIBUTING.md#step-62-reproducible-baselines)
+- Publish [two baseline runs](HISTORY.md#step-62-reproducible-baselines)
   for clean builds and incremental edits. Run each workload separately
   and report timing ranges, peak memory, cache sizes and function reuse.
 
@@ -83,16 +83,16 @@ All notable changes to this project are documented here. The format follows
   reasons with `--stats`. Use `--verify-objects` to recompile predicted
   hits and compare the results while keeping the function and header
   caches active.
-- Rebind calls and references by name with [KQ Capsule](CONTRIBUTING.md#step-60-kq-capsule).
+- Rebind calls and references by name with [KQ Capsule](HISTORY.md#step-60-kq-capsule).
   Eligible bodies can skip parsing after one unrelated declaration insertion.
 - Replay simple typedefs and numeric macros from small shared user
-  headers during multi-file builds with [KQ Replay](CONTRIBUTING.md#step-61-kq-replay).
-- Publish [two runs of the speed checks](CONTRIBUTING.md#step-58-speed-goals)
+  headers during multi-file builds with [KQ Replay](HISTORY.md#step-61-kq-replay).
+- Publish [two runs of the speed checks](HISTORY.md#step-58-speed-goals)
   and track [remaining targets](TODO.md#open-performance-goals).
 
 - Skip copying ordinary comment-only lines during preprocessing.
   Remove the temporary output directory without walking it after a
-  successful rename. [Compare the five builds with tcc](CONTRIBUTING.md#step-53-benchmarks).
+  successful rename. [Compare the five builds with tcc](HISTORY.md#step-53-benchmarks).
 
 - Reuse header text on repeated includes within one translation unit.
   Skip macro table searches for identifiers whose initial and length
@@ -295,7 +295,7 @@ All notable changes to this project are documented here. The format follows
   statement expressions used by BusyBox's character predicates.
 
 - Link the system zlib with `-lz`. kqcc now compiles and links Git 2.49.0.
-  The [Git smoke tests](CONTRIBUTING.md#git-redis-and-busybox) compare
+  The [Git smoke tests](HISTORY.md#git-redis-and-busybox) compare
   packing and reading back objects with gcc.
 
 - Link ordinary `.a` archives with the built-in linker. Extract members
@@ -307,7 +307,7 @@ All notable changes to this project are documented here. The format follows
   unmodified Git 2.49.0 executable.
 
 - Test Git, Redis and BusyBox against gcc with `tools/large_programs.py`.
-  [Build results](CONTRIBUTING.md#git-redis-and-busybox) cover build
+  [Build results](HISTORY.md#git-redis-and-busybox) cover build
   flags, object counts and comparisons with gcc.
 - Accept named variadic macros such as `#define F(args...) f(args)` and
   `register` at the start of a parameter declaration. Define `__linux`

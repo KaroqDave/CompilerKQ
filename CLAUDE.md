@@ -1,5 +1,4 @@
 # Repository guidance
 
-Read and follow [AGENTS.md](AGENTS.md) before making changes. It contains the
-project rules and the attribution policy, and points to
-[CONTRIBUTING.md](CONTRIBUTING.md) for the build, test and style instructions.
+Read and follow [AGENTS.md](AGENTS.md) before making changes. It has the
+project rules, the attribution policy and a list of what to read for each task.

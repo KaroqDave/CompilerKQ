@@ -14,15 +14,26 @@ its built-in linker. Incremental builds can reuse objects, headers and functions
   stack alignment and feed it broken input. CONTRIBUTING.md says how to run
   them.
 - [CONTRIBUTING.md](CONTRIBUTING.md) has the build and test commands, the code
-  style, and the rules every change follows. Read it before making changes;
-  this file only adds what is specific to automated assistants.
+  style, and the rules every change follows.
+- [ROADMAP.md](ROADMAP.md) lists the open steps and [TODO.md](TODO.md) the
+  performance goals.
+- [HISTORY.md](HISTORY.md) holds completed steps and past measurements.
+
+## What to read
+
+Before a change, read this file and the parts of CONTRIBUTING.md that apply
+to it. For roadmap work, also read the current step in ROADMAP.md.
+
+HISTORY.md, README.md, CHANGELOG.md and BUSYBOX.md are long. Do not read
+them in full; search for the heading or step you need and read that section.
+Add new measurements to HISTORY.md, not to the files above.
 
 ## Rules
 
 - **No dependencies.** Do not add a crate to `Cargo.toml`, for the compiler or
   for the tests.
 - **One roadmap step at a time.** Work on the step of the
-  [roadmap](README.md#roadmap) that is in progress. Do not add syntax or
+  [roadmap](ROADMAP.md) that is in progress. Do not add syntax or
   features from later steps as a side effect.
 - **Tests alongside the change.** Each new behaviour gets a file in `tests/run`
   or `tests/errors` in the same commit.
@@ -31,8 +42,9 @@ its built-in linker. Incremental builds can reuse objects, headers and functions
   change adds syntax.
 - **Unsupported input is an error.** Never accept source that the code
   generator does not handle correctly.
-- **Keep the documents in step.** When a roadmap step is finished, tick it in
-  the README, update "What works today" there, and add an entry to
+- **Keep the documents in step.** When a roadmap step is finished, tick it and
+  move it from ROADMAP.md to [HISTORY.md](HISTORY.md#steps-for-v020), update
+  "What works today" in the README, and add an entry to
   [CHANGELOG.md](CHANGELOG.md).
 
 Before finishing, run:

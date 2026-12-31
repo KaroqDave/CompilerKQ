@@ -2,8 +2,8 @@
 
 kqcc compiles all 571 target C files and links BusyBox. All 402 applet
 names matched the reference build. See the [build options and smoke
-tests](CONTRIBUTING.md#git-redis-and-busybox) and
-[shared-header rebuild results](CONTRIBUTING.md#step-58-speed-goals).
+tests](HISTORY.md#git-redis-and-busybox) and
+[shared-header rebuild results](HISTORY.md#step-58-speed-goals).
 
 This log covers steps 38–45. Each step lists newly compiled files. The first table gives the first
 diagnostic for every remaining source. Later tables give only changes.
