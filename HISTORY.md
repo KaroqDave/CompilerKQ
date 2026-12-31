@@ -407,6 +407,10 @@ peak memory and cache size, including the cost on a clean build.
       twice on the same machine. Record the toolchains, commands, timing
       ranges, memory, cache sizes and reuse counts for later comparisons.
       [Results](#step-76-release-baselines).
+- [x] **77. Profile incremental builds.** Separate cache validation,
+      preprocessing and disk I/O costs for Git, Redis and BusyBox.
+      Identify where shared-header edits cost more than clean builds.
+      [Results](#step-77-incremental-profiles).
 
 ## Measurements and results
 
@@ -2496,6 +2500,55 @@ measurements for comparisons on this machine. The earlier
 [incremental](#step-67-incremental-verification) and
 [serial](#step-71-serial-verification) results used a different VM
 and toolchain.
+
+#### Step 77 incremental profiles
+
+`--stats` now divides whole-object validation into cache reads,
+checksums, header lookups and header reads. We profiled `5c7a721` with
+those timers on the [step 76 machine](#step-76-release-baselines) using
+[`--profile-cache`](#step-54-cache-profiles), one project per CPU. Times
+are summed milliseconds from a single pass per build, so compare the
+large differences only.
+
+An unchanged build spends almost all its measured time in validation.
+Three quarters of that goes to repeating header lookups and rereading
+headers that have not changed.
+
+| Unchanged build | Git | Redis | BusyBox |
+|---|---:|---:|---:|
+| Whole-object validation | 1,476 | 314 | 2,035 |
+| Repeat header lookups | 624 | 162 | 948 |
+| Read current headers | 428 | 72 | 553 |
+| Read cached records and headers | 236 | 46 | 297 |
+| Checksums | 63 | 13 | 85 |
+| Write outputs | 26 | 7 | 27 |
+
+A shared-header edit repeats nearly all the preprocessing of a clean
+build and adds cache work. Each cell shows the edit against the clean
+build.
+
+| Shared-header edit | Git | Redis | BusyBox |
+|---|---:|---:|---:|
+| Preprocessing | 5,902 / 5,117 | 886 / 1,133 | 8,563 / 8,049 |
+| Header reads | 1,148 / 530 | 125 / 91 | 1,433 / 723 |
+| Scanning and tokenising | 968 / 1,324 | 159 / 279 | 1,378 / 1,915 |
+| Directives | 1,282 / 873 | 165 / 165 | 2,280 / 1,888 |
+| Parsing | 1,118 / 1,116 | 226 / 265 | 1,196 / 1,088 |
+| Machine code | 3 / 53 | 0 / 10 | 3 / 15 |
+| Function cache | 325 / 0 | 19 / 0 | 361 / 0 |
+| Whole-object validation and write | 381 / 0 | 145 / 0 | 627 / 0 |
+
+Git and BusyBox lose time in three places.
+
+- The persistent header cache costs more than it saves. It reads both
+  the header and its saved tokens. When populating the cache, reading
+  and scanning took 2,052 ms on Git against 1,854 ms in a clean build,
+  413 against 369 on Redis and 2,954 against 2,638 on BusyBox.
+- Recording an object rereads every stored header of 4 KiB or more to
+  compare it. This shows up as extra time in directives.
+- Restoring functions saves little because code generation takes only
+  53 ms of Git's clean build. Reading, validating and writing the
+  function cache takes longer than that.
 
 #### Step 17 benchmarks
 

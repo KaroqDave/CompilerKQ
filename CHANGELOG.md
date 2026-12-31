@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Report cache reads, checksums, header lookups and header reads
+  separately in `--stats` for whole-object validation. The
+  [incremental profiles](HISTORY.md#step-77-incremental-profiles) show
+  where shared-header edits cost more than clean builds.
+
 - Record [v0.1.0 performance baselines](HISTORY.md#step-76-release-baselines)
   from two runs of the five serial builds and the Git, Redis and BusyBox
   rebuilds, including memory, cache sizes and function reuse.

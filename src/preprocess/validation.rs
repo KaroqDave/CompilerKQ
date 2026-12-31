@@ -131,7 +131,8 @@ impl Validation {
         record.push(0);
         put(&mut record, src);
         let mut reads = Reads::new();
-        let candidate = fs::read(&path).ok().and_then(|bytes| {
+        let bytes = Metric::ObjectRead.time(|| fs::read(&path));
+        let candidate = bytes.ok().and_then(|bytes| {
             Some((
                 validate(&path, &bytes, &record, options, &mut reads)?,
                 bytes,
@@ -237,7 +238,7 @@ fn validate(
 ) -> Option<Restored> {
     let (data, sum) = bytes.split_last_chunk()?;
     let mut input = data.strip_prefix(prefix)?;
-    if checksum(data) != u64::from_le_bytes(*sum) {
+    if Metric::ObjectHash.time(|| checksum(data)) != u64::from_le_bytes(*sum) {
         return None;
     }
     let mut current = Vec::new();
@@ -258,7 +259,8 @@ fn validate(
                     next: *next != 0,
                 };
                 current.clear();
-                resolution(&mut current, search.resolve(options).as_ref());
+                let found = Metric::ObjectLookup.time(|| search.resolve(options));
+                resolution(&mut current, found.as_ref());
                 input = rest.strip_prefix(current.as_slice())?;
             }
             ONCE => {
@@ -276,15 +278,18 @@ fn validate(
                     let id = u64::from_le_bytes(*key);
                     let (generation, rest) = rest.split_first_chunk::<8>()?;
                     input = rest;
-                    blob = fs::read(blob_path(record, id)).ok()?;
+                    blob = Metric::ObjectRead
+                        .time(|| fs::read(blob_path(record, id)))
+                        .ok()?;
                     let content = blob.strip_prefix(generation)?;
-                    if checksum(content) != id {
+                    if Metric::ObjectHash.time(|| checksum(content)) != id {
                         return None;
                     }
                     content
                 } else {
                     take(&mut input)?
                 };
+                let timer = Metric::ObjectHeaders.start();
                 let mut file = fs::File::open(path).ok()?;
                 let info = file.metadata().ok()?;
                 if !info.is_file() || info.len() != expected.len() as u64 {
@@ -292,6 +297,7 @@ fn validate(
                 }
                 current.clear();
                 file.read_to_end(&mut current).ok()?;
+                drop(timer);
                 let id = (info.dev(), info.ino());
                 let same = current == expected;
                 // The fallback compilation can consume these exact bytes,

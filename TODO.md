@@ -3,8 +3,8 @@
 ## Roadmap
 
 Steps 1–75 shipped in v0.1.0. The [v0.2.0 roadmap](ROADMAP.md#v020)
-covers steps 76–100. Step 77 will profile incremental builds of Git,
-Redis and BusyBox against the [v0.1.0 baselines](HISTORY.md#step-76-release-baselines).
+covers steps 76–100. Compare against the
+[v0.1.0 baselines](HISTORY.md#step-76-release-baselines).
 
 ## Open performance goals
 

@@ -1630,6 +1630,20 @@ fn incremental_stats_separate_body_checks_from_code_reuse() {
         assert!(
             time("function input validation: ") <= time("parsing (includes on-demand lexing): ")
         );
+        let checks: f64 = [
+            "object cache read",
+            "object cache checksums",
+            "recorded header lookup",
+            "recorded header read",
+        ]
+        .iter()
+        .map(|part| time(&format!("{part}: ")))
+        .sum();
+        // Each printed time is rounded separately.
+        assert!(
+            checks <= time("whole-object validation: ") + 0.01,
+            "{report}"
+        );
         let parts: f64 = ["read", "decode", "encode", "write"]
             .iter()
             .map(|part| time(&format!("function cache {part}: ")))

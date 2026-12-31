@@ -15,9 +15,6 @@ flags and source changes each one still needs.
 
 ### Faster incremental compilation
 
-- [ ] **77. Profile incremental builds.** Separate cache validation,
-      preprocessing and disk I/O costs for Git, Redis and BusyBox.
-      Identify where shared-header edits cost more than clean builds.
 - [ ] **78. Reduce redundant header reads.** Reuse file contents and
       lookup results where safe. Test edits, replaced files and changes
       in include search order against clean builds.
