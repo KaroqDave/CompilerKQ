@@ -9,6 +9,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const KQCC: &str = env!("CARGO_BIN_EXE_kqcc");
 
@@ -52,58 +53,76 @@ fn text(bytes: &[u8]) -> String {
 
 #[test]
 fn programs_behave_as_with_gcc() {
-    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let mut failures = Vec::new();
-
-    for src in c_files("run") {
-        let name = src.file_stem().unwrap().to_str().unwrap();
-        let ours = tmp.join(format!("{name}.kqcc"));
-        let theirs = tmp.join(format!("{name}.gcc"));
-
-        let source = fs::read_to_string(&src).unwrap();
-        let libraries = source
-            .lines()
-            .next()
-            .and_then(|line| line.strip_prefix("// link: "))
-            .unwrap_or_default()
-            .split_whitespace();
-        let compile = run(Command::new(KQCC)
-            .arg(&src)
-            .args(libraries.clone())
-            .arg("-o")
-            .arg(&ours));
-        if !compile.status.success() {
-            failures.push(format!("{name}: kqcc failed:\n{}", text(&compile.stderr)));
-            continue;
-        }
-        let reference = run(Command::new("gcc")
-            .args(["-O0", "-w", "-trigraphs", "-o"])
-            .arg(&theirs)
-            .arg(&src)
-            .args(libraries));
-        assert!(
-            reference.status.success(),
-            "{name}: gcc rejects the test program:\n{}",
-            text(&reference.stderr)
-        );
-
-        let got = run_program(&ours);
-        let want = run_program(&theirs);
-        if got.status != want.status {
-            failures.push(format!(
-                "{name}: {}, but with gcc: {}",
-                got.status, want.status
-            ));
-        } else if got.stdout != want.stdout {
-            failures.push(format!(
-                "{name}: printed {:?}, but with gcc: {:?}",
-                text(&got.stdout),
-                text(&want.stdout)
-            ));
-        }
-    }
-
+    // Every program has its own output names, so they can run side by
+    // side. Other tests run at the same time, so use only a few threads.
+    let sources = c_files("run");
+    let next = AtomicUsize::new(0);
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    std::iter::from_fn(|| sources.get(next.fetch_add(1, Ordering::Relaxed)))
+                        .filter_map(|src| compare_with_gcc(src).err())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().expect("test worker"))
+            .collect()
+    });
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+fn compare_with_gcc(src: &Path) -> Result<(), String> {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let name = src.file_stem().unwrap().to_str().unwrap();
+    let ours = tmp.join(format!("{name}.kqcc"));
+    let theirs = tmp.join(format!("{name}.gcc"));
+
+    let source = fs::read_to_string(src).unwrap();
+    let libraries = source
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("// link: "))
+        .unwrap_or_default()
+        .split_whitespace();
+    let compile = run(Command::new(KQCC)
+        .arg(src)
+        .args(libraries.clone())
+        .arg("-o")
+        .arg(&ours));
+    if !compile.status.success() {
+        return Err(format!("{name}: kqcc failed:\n{}", text(&compile.stderr)));
+    }
+    let reference = run(Command::new("gcc")
+        .args(["-O0", "-w", "-trigraphs", "-o"])
+        .arg(&theirs)
+        .arg(src)
+        .args(libraries));
+    assert!(
+        reference.status.success(),
+        "{name}: gcc rejects the test program:\n{}",
+        text(&reference.stderr)
+    );
+
+    let got = run_program(&ours);
+    let want = run_program(&theirs);
+    if got.status != want.status {
+        return Err(format!(
+            "{name}: {}, but with gcc: {}",
+            got.status, want.status
+        ));
+    }
+    if got.stdout != want.stdout {
+        return Err(format!(
+            "{name}: printed {:?}, but with gcc: {:?}",
+            text(&got.stdout),
+            text(&want.stdout)
+        ));
+    }
+    Ok(())
 }
 
 #[test]
