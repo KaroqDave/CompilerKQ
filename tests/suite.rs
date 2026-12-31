@@ -1574,7 +1574,11 @@ fn object_validation_tracks_compiler_identity_and_raw_sources() {
     check_object_decision(&dir, &[], "misses");
     check_object_decision(&dir, &[], "matches");
     let other = dir.join("another-kqcc");
-    fs::copy(KQCC, &other).unwrap();
+    // Copy in a child process. A test running in parallel could otherwise
+    // fork while the copy is open for writing, and running it would fail
+    // with ETXTBSY.
+    let copy = run(Command::new("cp").arg(KQCC).arg(&other));
+    assert!(copy.status.success(), "{}", text(&copy.stderr));
     let result = run(Command::new(other).current_dir(&dir).args([
         "--incremental",
         "cache",
