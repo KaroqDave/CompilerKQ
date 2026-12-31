@@ -19,6 +19,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Check unchanged headers by their metadata instead of rereading them,
+  and record each include search once. Unchanged Git, Redis and BusyBox
+  builds now take [85–89% less time](HISTORY.md#step-78-header-reads)
+  than clean builds. kqcc compares contents when metadata is not reliable.
+
+- Remove the persistent system header cache and the stored header copies.
+  Both cost more time than they saved. Cache directories shrink by
+  25–52% on those projects.
+
 - Copy records of up to 64 bytes with plain moves instead of `rep movsb`.
   This covers assignment, arguments, results, `va_arg` and `va_copy`.
   Programs that pass small records by value run faster.

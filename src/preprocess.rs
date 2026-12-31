@@ -22,23 +22,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tape::{Contents, Reader};
+use tape::{Contents, Reader, Text};
 use tokens::{Spelling, is_ident, tokenize};
+use validation::Stamp;
 
 #[derive(Default)]
 pub struct Options {
     pub includes: Vec<PathBuf>,
     pub definitions: Vec<(bool, String)>,
     pub cache: Option<Cache>,
-    blobs: validation::Blobs,
+    // Whether each device holds a local filesystem.
+    devices: std::sync::Mutex<HashMap<u64, bool>>,
     pub inputs: std::sync::Mutex<crate::InputFiles>,
     pub dependencies: Option<std::sync::Mutex<Vec<PathBuf>>>,
-}
-
-impl Options {
-    pub fn save_blobs(&self, inputs: &crate::InputFiles) -> Result<(), String> {
-        self.blobs.save(inputs)
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -313,8 +309,8 @@ pub struct Preprocessor<'a> {
     macros: Macros,
     once: HashSet<PathBuf>,
     guards: HashMap<PathBuf, String>,
-    local_headers: HashMap<PathBuf, Rc<String>>,
-    angle_headers: std::cell::RefCell<HashMap<String, (PathBuf, bool)>>,
+    local_headers: HashMap<PathBuf, Rc<Text>>,
+    found_headers: std::cell::RefCell<HashMap<String, (PathBuf, bool)>>,
     headers: headers::Declarations,
     date: String,
     time: String,
@@ -404,7 +400,7 @@ impl<'a> Preprocessor<'a> {
             once: HashSet::new(),
             guards: HashMap::new(),
             local_headers: HashMap::new(),
-            angle_headers: Default::default(),
+            found_headers: Default::default(),
             headers: headers::Declarations::default(),
             date,
             time,
@@ -415,7 +411,11 @@ impl<'a> Preprocessor<'a> {
             column: 1,
         })
         .map_err(|e| format!("kqcc: error: {}\n", e.msg))?;
-        let main = pp.open(PathBuf::from(path), Contents::Local(Rc::new(text)), false);
+        let main = pp.open(
+            PathBuf::from(path),
+            Contents::Local(Rc::new(Text::new(text, Stamp::NONE))),
+            false,
+        );
         pp.stack.push(main);
         Ok(pp)
     }
@@ -822,7 +822,6 @@ impl<'a> Preprocessor<'a> {
                     .time(|| {
                         Contents::read(
                             &target,
-                            installed,
                             self.options,
                             &mut self.local_headers,
                             self.validation,
@@ -832,7 +831,7 @@ impl<'a> Preprocessor<'a> {
                         Failure::at(loc, format!("cannot read '{}': {e}", target.display()))
                     })?;
                 if let Some(check) = self.validation {
-                    check.header(&target, included.text(), &self.options.blobs);
+                    check.header(&target, included.source());
                 }
                 return Ok(Some(self.open(target, included, installed)));
             }
@@ -963,26 +962,25 @@ impl<'a> Preprocessor<'a> {
             system,
             next,
         };
-        let found = Metric::Lookup.time(|| {
-            // Only ordinary angle includes are independent of the
-            // including directory. Keep the search history per source.
-            if quoted || next {
-                return search.resolve(self.options);
-            }
-            if let Some(hit) = self.angle_headers.borrow().get(name) {
+        Metric::Lookup.time(|| {
+            // A quoted name also depends on the including directory and
+            // inherits its system status. Keep the history per source.
+            let key = match path.parent().and_then(Path::to_str) {
+                _ if next => None,
+                _ if !quoted => Some(name.to_owned()),
+                Some(dir) => Some(format!("{dir}\0{}{name}", u8::from(system))),
+                None => None,
+            };
+            let Some(key) = key else {
+                return search.resolve(self.options, self.validation);
+            };
+            if let Some(hit) = self.found_headers.borrow().get(&key) {
                 return Some(hit.clone());
             }
-            let hit = search.resolve(self.options)?;
-            self.angle_headers
-                .borrow_mut()
-                .insert(name.to_owned(), hit.clone());
+            let hit = search.resolve(self.options, self.validation)?;
+            self.found_headers.borrow_mut().insert(key, hit.clone());
             Some(hit)
-        });
-        // Record even negative __has_include probes and guard-skipped headers.
-        if let Some(check) = self.validation {
-            check.lookup(&search, found.as_ref());
-        }
-        found
+        })
     }
 }
 
@@ -995,7 +993,16 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
-    fn resolve(&self, options: &Options) -> Option<(PathBuf, bool)> {
+    // Report every candidate, including those behind negative
+    // __has_include probes and headers skipped by their guard.
+    fn resolve(&self, options: &Options, check: Option<&Validation>) -> Option<(PathBuf, bool)> {
+        let is_file = |path: &Path| {
+            let found = path.is_file();
+            if let Some(check) = check {
+                check.probe(path, found);
+            }
+            found
+        };
         let Self {
             path,
             name,
@@ -1005,11 +1012,11 @@ impl Search<'_> {
         } = *self;
         let name = Path::new(name);
         if name.is_absolute() {
-            return name.is_file().then(|| (name.to_owned(), false));
+            return is_file(name).then(|| (name.to_owned(), false));
         }
         if quoted && !next {
             let candidate = path.parent()?.join(name);
-            if candidate.is_file() {
+            if is_file(&candidate) {
                 return Some((candidate, system));
             }
         }
@@ -1020,17 +1027,17 @@ impl Search<'_> {
                 continue;
             }
             let candidate = dir.join(name);
-            if candidate.is_file() {
+            if is_file(&candidate) {
                 return Some((candidate, false));
             }
         }
-        // Locate installed compiler headers once for all translation units.
-        // On standard Linux layouts this works even without gcc on PATH.
-        static COMPILER_INCLUDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-        let gcc_dir = COMPILER_INCLUDE.get_or_init(compiler_include);
+        let gcc_dir = compiler_dir();
+        if let Some(check) = check {
+            check.compiler(gcc_dir);
+        }
         for dir in [
             Path::new("/usr/local/include"),
-            gcc_dir.as_path(),
+            gcc_dir,
             Path::new("/usr/include/x86_64-linux-gnu"),
             Path::new("/usr/include"),
         ] {
@@ -1042,12 +1049,19 @@ impl Search<'_> {
                 continue;
             }
             let candidate = dir.join(name);
-            if candidate.is_file() {
+            if is_file(&candidate) {
                 return Some((candidate, true));
             }
         }
         None
     }
+}
+
+// Locate installed compiler headers once for all translation units.
+// On standard Linux layouts this works even without gcc on PATH.
+fn compiler_dir() -> &'static Path {
+    static COMPILER_INCLUDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    COMPILER_INCLUDE.get_or_init(compiler_include)
 }
 
 fn compiler_include() -> PathBuf {

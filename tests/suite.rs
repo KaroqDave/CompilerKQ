@@ -1986,18 +1986,10 @@ fn stats_combine_workers_without_changing_output() {
     assert!(!text(&failed.stderr).contains("kqcc: stats"));
 }
 
-fn header_entry(dir: &Path) -> PathBuf {
-    fs::read_dir(dir.join("cache"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| p.extension().is_some_and(|ext| ext == "header"))
-        .unwrap()
-}
-
 #[test]
-fn persistent_headers_follow_macros_and_include_paths() {
-    let dir = incremental_dir("persistent-headers");
-    let source = include_str!("run/pp_persistent.c");
+fn incremental_builds_follow_system_macros_and_include_paths() {
+    let dir = incremental_dir("system-headers");
+    let source = include_str!("run/pp_system_header.c");
     fs::write(dir.join("first.c"), source).unwrap();
     fs::write(dir.join("second.c"), format!("#define NDEBUG\n{source}")).unwrap();
     let build = |args: &[&str], names: &[&str]| {
@@ -2013,36 +2005,26 @@ fn persistent_headers_follow_macros_and_include_paths() {
         let clean = driver(&dir, &flags);
         assert!(clean.status.success(), "{}", text(&clean.stderr));
         let expected = objects();
-        flags.extend(["--incremental", "cache", "--stats", "--verify-objects"]);
-        let cached = driver(&dir, &flags);
-        let stats = text(&cached.stderr);
-        assert!(cached.status.success(), "{stats}");
-        assert_eq!(objects(), expected);
-        assert!(stats.contains("header cache read: "), "{stats}");
-        assert!(stats.contains("header validation: "), "{stats}");
-        let count = |prefix| {
-            stats
-                .lines()
-                .find_map(|s| s.trim().strip_prefix(prefix))
-                .unwrap()
-                .parse::<usize>()
-                .unwrap()
-        };
-        (
-            count("persistent header hits: "),
-            count("header misses (invalid or stale): "),
-        )
+        for verify in [&["--verify-objects"][..], &[]] {
+            flags.extend(["--incremental", "cache"]);
+            flags.extend(verify);
+            let cached = driver(&dir, &flags);
+            assert!(cached.status.success(), "{}", text(&cached.stderr));
+            assert_eq!(objects(), expected);
+        }
+        expected
     };
 
     let raw = driver(&dir, &["--incremental", "cache", "-E", "first.c"]);
     assert!(raw.status.success(), "{}", text(&raw.stderr));
     assert!(!dir.join("cache").exists());
-    assert_eq!(build(&[], &["first.c"]), (0, 0));
-    let (hits, _) = build(&[], &["second.c"]);
-    assert!(hits > 0);
-    assert_eq!(build(&["-DNDEBUG"], &["first.c"]), (hits, 0));
+    let first = build(&[], &["first.c"]);
+    let second = build(&[], &["second.c"]);
+    assert_ne!(first, second);
+    assert_ne!(build(&["-DNDEBUG"], &["first.c"]), first);
     for jobs in ["-j1", "-j2"] {
-        assert!(build(&[jobs], &["first.c", "second.c"]).0 >= hits);
+        let both = build(&[jobs], &["first.c", "second.c"]);
+        assert_eq!(both, [&first[..], &second[..]].concat());
     }
 
     fs::create_dir_all(dir.join("override")).unwrap();
@@ -2051,31 +2033,29 @@ fn persistent_headers_follow_macros_and_include_paths() {
         "#define assert(x) (value = 7)\n",
     )
     .unwrap();
-    assert_eq!(build(&["-Ioverride"], &["first.c"]), (0, 0));
-    assert!(build(&[], &["first.c"]).0 > 0);
-
-    let entry = header_entry(&dir);
-    let mut bytes = fs::read(&entry).unwrap();
-    *bytes.last_mut().unwrap() ^= 1;
-    let (all, _) = build(&[], &["first.c", "second.c"]);
-    for damaged in [&bytes[..], &bytes[..3]] {
-        fs::write(&entry, damaged).unwrap();
-        assert_eq!(build(&[], &["first.c", "second.c"]), (all - 1, 1));
-        assert_eq!(build(&[], &["first.c", "second.c"]), (all, 0));
-    }
+    assert_ne!(build(&["-Ioverride"], &["first.c"]), first);
+    assert_eq!(build(&[], &["first.c"]), first);
 }
 
 #[test]
-fn persistent_headers_preserve_diagnostics_and_inputs() {
-    let dir = incremental_dir("persistent-diagnostics");
-    fs::write(dir.join("input.c"), include_str!("errors/pp_persistent.c")).unwrap();
+fn cache_writes_never_replace_an_input() {
+    let dir = incremental_dir("cache-alias");
+    fs::write(
+        dir.join("input.c"),
+        include_str!("errors/pp_system_header.c"),
+    )
+    .unwrap();
     check_incremental_error(&dir);
     assert!(!dir.join("cache").exists());
     incremental_build(&dir, &["-DNDEBUG", "-c", "input.c"], 1, 0);
     check_incremental_error(&dir);
 
     // Another worker can include a file that aliases a damaged entry.
-    let entry = header_entry(&dir);
+    let entry = fs::read_dir(dir.join("cache"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "check"))
+        .unwrap();
     fs::remove_file(&entry).unwrap();
     fs::write(dir.join("value.h"), "#define VALUE 42\n").unwrap();
     fs::hard_link(dir.join("value.h"), &entry).unwrap();
@@ -2085,7 +2065,6 @@ fn persistent_headers_preserve_diagnostics_and_inputs() {
         &[
             "--incremental",
             "cache",
-            "--verify-objects",
             "-DNDEBUG",
             "-j2",
             "-c",
@@ -2914,56 +2893,72 @@ fn replay_uses_the_resolved_header_and_current_contents() {
 }
 
 #[test]
-fn shared_header_records_require_the_original_bytes_and_generation() {
-    let dir = incremental_dir("shared-blob");
-    let source = include_str!("run/pp_shared_blob.c");
-    fs::write(dir.join("input.c"), source).unwrap();
-    fs::write(dir.join("second.c"), source.replace("value.h", "alias.h")).unwrap();
-    let header = format!("#define VALUE 42\n/*{}*/\n", "x".repeat(8192));
-    for name in ["value.h", "alias.h"] {
-        fs::write(dir.join(name), &header).unwrap();
-    }
+fn header_stamps_never_hide_an_edit() {
+    let dir = incremental_dir("header-stamps");
+    fs::write(dir.join("input.c"), include_str!("run/pp_header_stamp.c")).unwrap();
+    let path = dir.join("value.h");
+    let header = |n: u32| format!("#define VALUE {n}\n");
     let args = ["-DSHARED_HEADER"];
-    let result = driver(
-        &dir,
-        &[
-            "--incremental",
-            "cache",
-            "-j2",
-            "-c",
-            "-DSHARED_HEADER",
-            "input.c",
-            "second.c",
-        ],
-    );
-    assert!(result.status.success(), "{}", text(&result.stderr));
-    let blobs = || {
-        fs::read_dir(dir.join("cache"))
-            .unwrap()
-            .map(|f| f.unwrap().path())
-            .filter(|p| p.extension().is_some_and(|s| s == "blob"))
-            .collect::<Vec<_>>()
+    let reread = || {
+        let result = driver(
+            &dir,
+            &[
+                "--incremental",
+                "cache",
+                "--stats",
+                "-DSHARED_HEADER",
+                "-c",
+                "input.c",
+            ],
+        );
+        let report = text(&result.stderr);
+        assert!(report.contains("objects restored: 1\n"), "{report}");
+        !report.contains("recorded headers reread: 0\n")
     };
-    let files = blobs();
-    assert_eq!(files.len(), 1);
-    let blob = &files[0];
+
+    // A second write can share the first one's timestamp. Compare the
+    // contents until the last change is old enough to tell them apart.
+    for n in 10..30 {
+        fs::write(&path, header(n)).unwrap();
+        check_object_decision(&dir, &args, "misses");
+        assert!(reread());
+    }
+
+    std::thread::sleep(std::time::Duration::from_millis(3100));
+    // The first hit refreshes the record. Later ones read no headers.
+    assert!(reread());
+    assert!(!reread());
     check_object_decision(&dir, &args, "matches");
-    let saved = fs::read(blob).unwrap();
-    fs::remove_file(blob).unwrap();
+
+    // Same size and modification time, in place and through a rename.
+    let time = path.metadata().unwrap().modified().unwrap();
+    let write = |path: &Path, n| {
+        fs::write(path, header(n)).unwrap();
+        fs::File::open(path).unwrap().set_modified(time).unwrap();
+    };
+    write(&path, 42);
     check_object_decision(&dir, &args, "misses");
+    write(&dir.join("new.h"), 43);
+    fs::rename(dir.join("new.h"), &path).unwrap();
+    check_object_decision(&dir, &args, "misses");
+    // A replacement with the same contents is still a match.
+    write(&dir.join("new.h"), 43);
+    fs::rename(dir.join("new.h"), &path).unwrap();
     check_object_decision(&dir, &args, "matches");
-    fs::write(blob, &saved).unwrap();
-    check_object_decision(&dir, &args, "misses");
-    let mut broken = fs::read(blob).unwrap();
-    *broken.last_mut().unwrap() ^= 1;
-    fs::write(blob, broken).unwrap();
-    check_object_decision(&dir, &args, "misses");
-    check_object_decision(&dir, &args, "matches");
-    let original = fs::read(dir.join("checked.o")).unwrap();
-    fs::write(dir.join("value.h"), header.replace("42", "43")).unwrap();
-    check_object_decision(&dir, &args, "misses");
-    assert_ne!(original, fs::read(dir.join("checked.o")).unwrap());
-    assert_eq!(blobs().len(), 2);
+    assert!(reread());
+
+    // Neither a directory nor a missing file can satisfy the record.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    for _ in 0..2 {
+        let flags = ["-c", "input.c", "-DSHARED_HEADER"];
+        let clean = driver(&dir, &flags);
+        let cached = driver(&dir, &[&flags[..], &["--incremental", "cache"]].concat());
+        assert_eq!(clean.status.code(), Some(1));
+        assert_eq!(text(&cached.stderr), text(&clean.stderr));
+        let _ = fs::remove_dir(&path);
+    }
+    write(&path, 43);
     check_object_decision(&dir, &args, "matches");
 }
 

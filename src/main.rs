@@ -55,7 +55,7 @@ options:
   -I <dir>       search <dir> before system headers
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
-  --incremental <dir>  reuse objects, system headers and functions
+  --incremental <dir>  reuse objects and functions
   --ripple       trace incremental dependencies and output changes
   --verify-objects  recompile and verify whole-object matches
   --stats        report compilation times and counters on stderr
@@ -136,11 +136,6 @@ fn build(opts: &Options) -> Result<(), String> {
     let compiled = compile_all(opts, cache_enabled)?;
     // Workers record the identity of each open input, including headers.
     let inputs = std::mem::take(&mut *opts.pp.inputs.lock().unwrap());
-    if let Some(cache) = &opts.pp.cache {
-        cache.save(&inputs)?;
-        // Publish shared contents before any record that refers to them.
-        Metric::ObjectWrite.time(|| opts.pp.save_blobs(&inputs))?;
-    }
     let mut products = Vec::with_capacity(compiled.len());
     for Compiled {
         product,
@@ -162,7 +157,7 @@ fn build(opts: &Options) -> Result<(), String> {
     }
     let write = |path: &Path, bytes: &[u8]| {
         Metric::Write
-            .time(|| write_output(&inputs, path, bytes, opts.mode))
+            .time(|| write_output(&inputs, path, bytes, Some(opts.mode)))
             .map_err(|e| format!("kqcc: error: cannot write '{}': {e}", path.display()))
     };
     if let Some(headers) = &opts.pp.dependencies {
@@ -330,8 +325,9 @@ fn process(
         .as_mut()
         .filter(|_| !opts.verify_objects && !opts.deps.enabled)
     {
-        if let Some(object) = record.restore(&opts.pp, warnings) {
-            let mut compiled = Compiled::plain(Product::Object(object));
+        if let Some(hit) = record.restore(&opts.pp, warnings) {
+            let mut compiled = Compiled::plain(Product::Object(hit.object));
+            compiled.validation = hit.update;
             if opts.ripple {
                 let path = record.trace_path();
                 let trace = ripple::Ripple::default();
@@ -608,9 +604,8 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
         return Err("dependency options require '-MMD'".into());
     }
     let shared = inputs.iter().filter(|s| !link_input(s)).count() > 1;
-    let dir = incremental.as_deref().filter(|_| mode != Mode::Preprocess);
-    if shared || dir.is_some() {
-        pp.cache = Some(preprocess::Cache::new(shared, dir));
+    if shared {
+        pp.cache = Some(preprocess::Cache::default());
     }
     let jobs = jobs.unwrap_or_else(|| {
         if inputs.len() == 1 {
@@ -635,7 +630,21 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
     }))
 }
 
-fn write_output(inputs: &InputFiles, output: &Path, bytes: &[u8], mode: Mode) -> io::Result<()> {
+// Pass no mode for a cache entry. Replacing a file by renaming makes ext4
+// allocate and flush the new blocks right away. A missing entry is only a
+// cache miss, so remove the old one once the new contents are complete.
+fn write_output(
+    inputs: &InputFiles,
+    output: &Path,
+    bytes: &[u8],
+    mode: Option<Mode>,
+) -> io::Result<()> {
+    let publish = |temp: &Path| {
+        if mode.is_none() {
+            let _ = fs::remove_file(output);
+        }
+        fs::rename(temp, output)
+    };
     match fs::metadata(output) {
         Ok(dest) => {
             if inputs.contains(&(dest.dev(), dest.ino())) {
@@ -649,7 +658,7 @@ fn write_output(inputs: &InputFiles, output: &Path, bytes: &[u8], mode: Mode) ->
         Err(e) => return Err(e),
     }
 
-    let permissions = if mode == Mode::Executable {
+    let permissions = if mode == Some(Mode::Executable) {
         0o755
     } else {
         0o644
@@ -675,7 +684,7 @@ fn write_output(inputs: &InputFiles, output: &Path, bytes: &[u8], mode: Mode) ->
             match linux::name_file(&file, &temp) {
                 Ok(()) => {
                     drop(file);
-                    return fs::rename(&temp, output).inspect_err(|_| {
+                    return publish(&temp).inspect_err(|_| {
                         let _ = fs::remove_file(&temp);
                     });
                 }
@@ -706,7 +715,7 @@ fn write_output(inputs: &InputFiles, output: &Path, bytes: &[u8], mode: Mode) ->
         .mode(permissions)
         .open(&temp)
         .and_then(|mut file| file.write_all(bytes))
-        .and_then(|()| fs::rename(&temp, output));
+        .and_then(|()| publish(&temp));
     // A successful rename leaves the directory empty. On failure only
     // the temporary file can remain, so neither path needs a directory walk.
     if result.is_err() {

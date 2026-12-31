@@ -13,6 +13,7 @@ struct Limit {
 }
 
 unsafe extern "C" {
+    fn fstatfs(file: c_int, info: *mut [i64; 16]) -> c_int;
     fn getrlimit(resource: c_int, limit: *mut Limit) -> c_int;
     fn setrlimit(resource: c_int, limit: *const Limit) -> c_int;
     fn linkat(
@@ -41,6 +42,27 @@ pub fn compiler_stack(size: usize) -> bool {
         limit.soft = size;
         setrlimit(RLIMIT_STACK, &limit) == 0
     }
+}
+
+// Filesystems that update the change time in the kernel on every write.
+pub fn local_filesystem(file: &File) -> bool {
+    const TYPES: [i64; 9] = [
+        0xef53,     // ext2, ext3 and ext4
+        0x9123683e, // btrfs
+        0x58465342, // xfs
+        0x01021994, // tmpfs
+        0x858458f6, // ramfs
+        0x794c7630, // overlayfs
+        0x2fc12fc1, // zfs
+        0xf2f52010, // f2fs
+        0xca451a4e, // bcachefs
+    ];
+    // struct statfs starts with f_type and takes 120 bytes on x86-64.
+    let mut info = [0; 16];
+    // SAFETY: The buffer is large enough and lives across the call, and
+    // the open descriptor is borrowed for it.
+    let result = unsafe { fstatfs(file.as_raw_fd(), &mut info) };
+    result == 0 && TYPES.contains(&info[0])
 }
 
 pub const O_TMPFILE: c_int = 0o20200000;

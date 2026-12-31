@@ -1,10 +1,10 @@
 //! Share only the results of scanning physical input. Each inclusion still
 //! has its own file number, conditional stack, macro expansion and #line map.
 
-mod disk;
 mod replay;
 
 use super::tokens::{LineKind, Lines, Selection};
+use super::validation::{Digest, Stamp, digest};
 use super::{Failure, Group, Loc, Token};
 use crate::stats::Metric;
 use std::collections::HashMap;
@@ -17,48 +17,38 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 type Entry = OnceLock<Result<Arc<Header>, String>>;
 
+#[derive(Default)]
 pub struct Cache {
     entries: Mutex<HashMap<PathBuf, Arc<Entry>>>,
-    shared: bool,
-    disk: Option<disk::Store>,
 }
 
-impl Cache {
-    pub fn new(shared: bool, dir: Option<&Path>) -> Self {
+pub(super) struct Text {
+    pub text: String,
+    pub stamp: Stamp,
+    digest: OnceLock<Digest>,
+}
+
+impl Text {
+    pub fn new(text: String, stamp: Stamp) -> Self {
         Self {
-            entries: Mutex::default(),
-            shared,
-            disk: dir.and_then(disk::Store::new),
+            text,
+            stamp,
+            digest: OnceLock::new(),
         }
     }
 
-    pub fn save(&self, inputs: &crate::InputFiles) -> Result<(), String> {
-        let Some(store) = &self.disk else {
-            return Ok(());
-        };
-        let _timer = Metric::HeaderWrite.start();
-        for entry in self.entries.lock().unwrap().values() {
-            let Some(Ok(header)) = entry.get() else {
-                continue;
-            };
-            if let Tape::Pages {
-                pages,
-                pending: Some(path),
-            } = &header.tape
-            {
-                store.save(inputs, path, &header.text, pages)?;
-            }
-        }
-        Ok(())
+    // Translation units sharing a header need its digest only once.
+    pub fn digest(&self) -> Digest {
+        *self.digest.get_or_init(|| digest(self.text.as_bytes()))
     }
 }
 
 pub(super) enum Contents {
-    Local(Rc<String>),
+    Local(Rc<Text>),
     Shared(Arc<Header>),
 }
 
-fn read(path: &Path, options: &super::Options) -> Result<String, String> {
+fn read(path: &Path, options: &super::Options) -> Result<Text, String> {
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
     let info = file.metadata().map_err(|e| e.to_string())?;
     options
@@ -66,6 +56,7 @@ fn read(path: &Path, options: &super::Options) -> Result<String, String> {
         .lock()
         .unwrap()
         .insert((info.dev(), info.ino()));
+    let stamp = Stamp::trusted(&file, &info, options);
     // Use the size already read for input protection. The extra byte
     // permits the EOF probe without another allocation or metadata call.
     let mut text = String::with_capacity(info.len().min(16 << 20) as usize + 1);
@@ -74,15 +65,14 @@ fn read(path: &Path, options: &super::Options) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     Metric::Headers.add(1);
     Metric::HeaderBytes.add(text.len());
-    Ok(text)
+    Ok(Text::new(text, stamp))
 }
 
 impl Contents {
     pub fn read(
         path: &Path,
-        system: bool,
         options: &super::Options,
-        local: &mut HashMap<PathBuf, Rc<String>>,
+        local: &mut HashMap<PathBuf, Rc<Text>>,
         validation: Option<&super::Validation>,
     ) -> Result<Self, String> {
         let load = || {
@@ -91,7 +81,7 @@ impl Contents {
             }
             read(path, options)
         };
-        let Some(cache) = options.cache.as_ref().filter(|c| c.shared || system) else {
+        let Some(cache) = &options.cache else {
             // Only reuse the text. An unguarded header can select different
             // branches or remap its line numbers on each inclusion.
             if let Some(text) = local.get(path) {
@@ -116,16 +106,16 @@ impl Contents {
             }
         };
         entry
-            .get_or_init(|| {
-                let text = load()?;
-                let store = cache.disk.as_ref().filter(|_| system);
-                Ok(Arc::new(Header::new(text, path, store)))
-            })
+            .get_or_init(|| Ok(Arc::new(Header::new(load()?))))
             .clone()
             .map(Self::Shared)
     }
 
     pub fn text(&self) -> &str {
+        &self.source().text
+    }
+
+    pub fn source(&self) -> &Text {
         match self {
             Self::Local(text) => text,
             Self::Shared(header) => &header.text,
@@ -138,40 +128,18 @@ impl Contents {
 const PAGE_BYTES: usize = 4096;
 
 pub(super) struct Header {
-    text: String,
-    tape: Tape,
+    text: Text,
+    pages: Vec<OnceLock<Page>>,
     replay: OnceLock<Option<replay::Replay>>,
 }
 
-enum Tape {
-    Pages {
-        pages: Vec<OnceLock<Page>>,
-        pending: Option<PathBuf>,
-    },
-    Saved(disk::Saved),
-}
-
 impl Header {
-    fn new(text: String, path: &Path, store: Option<&disk::Store>) -> Self {
-        let pending = if let Some(store) = store {
-            let path = store.path(path);
-            if let Some(saved) = store.load(&path, &text) {
-                Metric::PersistentHits.add(1);
-                return Self {
-                    text,
-                    tape: Tape::Saved(saved),
-                    replay: OnceLock::new(),
-                };
-            }
-            Some(path)
-        } else {
-            None
-        };
+    fn new(text: Text) -> Self {
         let mut pages = Vec::new();
-        pages.resize_with(text.len().div_ceil(PAGE_BYTES), OnceLock::new);
+        pages.resize_with(text.text.len().div_ceil(PAGE_BYTES), OnceLock::new);
         Self {
             text,
-            tape: Tape::Pages { pages, pending },
+            pages,
             replay: OnceLock::new(),
         }
     }
@@ -198,12 +166,12 @@ impl Page {
         scanner.pos = cursor.pos;
         scanner.line = cursor.line;
         scanner.block = cursor.block;
-        let limit = ((scanner.pos / PAGE_BYTES + 1) * PAGE_BYTES).min(header.text.len());
+        let limit = ((scanner.pos / PAGE_BYTES + 1) * PAGE_BYTES).min(header.text.text.len());
         let mut tokens = Vec::new();
         let mut lines = Vec::new();
         while scanner.pos < limit {
             let start = tokens.len();
-            let line = scanner.read(&header.text);
+            let line = scanner.read(&header.text.text);
             let kind = line.kind;
             // Another translation unit can select text we skip, or skip a
             // malformed literal that would be an error in an active group.
@@ -264,12 +232,9 @@ impl Reader {
             }
             return self.end();
         };
-        let pages = match &header.tape {
-            Tape::Saved(saved) => return saved.next(cursor, group, out),
-            Tape::Pages { pages, .. } => pages,
-        };
-        while cursor.pos < header.text.len() {
-            let page = pages[cursor.pos / PAGE_BYTES].get_or_init(|| Page::scan(header, cursor));
+        while cursor.pos < header.text.text.len() {
+            let page =
+                header.pages[cursor.pos / PAGE_BYTES].get_or_init(|| Page::scan(header, cursor));
             while let Some(record) = page.lines.get(self.index) {
                 self.index += 1;
                 cursor.line = record.next_line;
@@ -308,75 +273,4 @@ impl Reader {
         }
         Ok(false)
     }
-}
-
-#[test]
-fn persisted_lines_track_edits_and_deferred_errors() {
-    use super::{Options, Preprocessor};
-
-    let dir = std::env::temp_dir().join(format!("kqcc-{}-headers", std::process::id()));
-    fs::create_dir(&dir).unwrap();
-    let path = dir.join("value.h");
-    let long = "a".repeat(300);
-    let header = format!(
-        "#define LONG /*{}*/ \"{long}\"\n#if 0\n#if \"unused\n#endif\n#endif\n{}",
-        "comment\n".repeat(1200),
-        include_str!("../../tests/errors/pp_tape.h")
-    );
-    fs::write(&path, &header).unwrap();
-    let build = |prefix: &str, hit: bool| {
-        let options = Options {
-            cache: Some(Cache::new(false, Some(&dir))),
-            ..Options::default()
-        };
-        let mut warnings = Vec::new();
-        let source = format!("{prefix}#include \"value.h\"\nVALUE LONG\n");
-        let parent = dir.join("parent.h");
-        let mut pp = Preprocessor::new(
-            parent.to_str().unwrap(),
-            source.into_bytes(),
-            &options,
-            &mut warnings,
-        )
-        .unwrap();
-        // Quoted children inherit system status from their parent.
-        pp.stack[0].system = true;
-        let result = pp.text();
-        let cache = options.cache.as_ref().unwrap();
-        {
-            let entries = cache.entries.lock().unwrap();
-            let header = entries[&path].get().unwrap().as_ref().unwrap();
-            assert_eq!(matches!(header.tape, Tape::Saved(_)), hit);
-        }
-        if result.is_ok() {
-            cache.save(&options.inputs.into_inner().unwrap()).unwrap();
-        }
-        result
-    };
-    assert_eq!(
-        build("", false).unwrap(),
-        format!("42 \"{long}\"\n").as_bytes()
-    );
-    assert_eq!(
-        build("", true).unwrap(),
-        format!("42 \"{long}\"\n").as_bytes()
-    );
-    let error = build("#define BROKEN\n", true).unwrap_err();
-    assert!(
-        error.contains("broken.h:501:5: error: unterminated string literal"),
-        "{error}"
-    );
-
-    let mtime = fs::metadata(&path).unwrap().modified().unwrap();
-    fs::write(&path, header.replace("42", "37")).unwrap();
-    fs::File::open(&path).unwrap().set_modified(mtime).unwrap();
-    assert_eq!(
-        build("", false).unwrap(),
-        format!("37 \"{long}\"\n").as_bytes()
-    );
-    assert_eq!(
-        build("", true).unwrap(),
-        format!("37 \"{long}\"\n").as_bytes()
-    );
-    fs::remove_dir_all(dir).unwrap();
 }

@@ -89,7 +89,7 @@ builds. Check these paths separately.
 2. Populate an empty cache. Rebuild unchanged with `--stats` and check
    `objects restored`. Remove the output between builds to test that
    the cache can recreate it.
-3. Add `--verify-objects` to exercise the header and function caches
+3. Add `--verify-objects` to exercise the function cache
    on a predicted hit. Check `whole-object mismatches` explicitly. The
    compiler uses the freshly generated result even on a mismatch.
 4. Change one input at a time. Compare objects byte for byte and check

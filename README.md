@@ -289,9 +289,8 @@ syscall
   and numeric macro definitions from small shared user headers when
   their inputs match. It also recognises [guarded headers](HISTORY.md#step-65-guarded-and-nested-headers)
   and resolves nested includes again after restoring an opening guard.
-- **Incremental compilation** with `--incremental <dir>`. Reuse scanned
-  system headers across builds and skip parsing unchanged function bodies
-  when their dependencies match. Restore [string literals](HISTORY.md#step-66-parsing-after-header-edits)
+- **Incremental compilation** with `--incremental <dir>`. Skip parsing
+  unchanged function bodies when their dependencies match. Restore [string literals](HISTORY.md#step-66-parsing-after-header-edits)
   at their original offsets. For bodies parsed again, reuse machine
   code when the resolved trees match. `--stats` reports all three counts,
   time spent validating inputs and reasons for cache misses. The
@@ -303,12 +302,9 @@ syscall
   Add [`--ripple`](HISTORY.md#step-59-kq-ripple) to both builds
   to trace dependencies, see which functions needed parsing or new code
   and check whether each output changed.
-  After a header edit, kqcc [reuses header reads](HISTORY.md#step-57-header-edits)
-  from the failed object check.
   On a [whole-object hit](HISTORY.md#step-56-object-restoration),
   kqcc skips compilation, restores the object and replays its warnings.
-  Object records [share identical headers](HISTORY.md#step-63-shared-header-contents)
-  of 4 KiB or more. Each check still compares the current bytes.
+  An unchanged header costs [one metadata check](HISTORY.md#step-78-header-reads).
   In [two v0.1.0 runs](HISTORY.md#step-76-release-baselines) on Git,
   Redis and BusyBox, object bytes and diagnostics matched clean builds
   for unchanged inputs, single-source edits and shared-header edits.
@@ -458,16 +454,19 @@ stdout in input order. In either mode, `-o` requires a single input.
 
 Use the same [private cache directory](SECURITY.md#incremental-builds)
 across builds. The first invocation populates it. You can delete the
-directory between builds to start fresh. This also reclaims old
-header copies left behind by edits.
+directory between builds to start fresh.
 
 ```sh
 kqcc --incremental target/kq-cache --stats -j4 main.c helper.c -o program
 ```
 
 With `-c` or a multi-input link, kqcc checks each C source, the compiler,
-options, include searches and header contents. A match restores the
-object and its warnings. A direct single-source executable skips the
+options, include searches and headers. A match restores the
+object and its warnings. On common local filesystems a header counts as
+unchanged if its device, inode, size and modification and change times
+all match. kqcc compares a digest of the contents when any of them
+differs, when the header changed within two seconds of being read and on
+other filesystems. A direct single-source executable skips the
 whole-object check. Expanding `__DATE__` or `__TIME__` also rules out
 object restoration. The other caches can still help in these cases.
 Preprocessing with `-E` bypasses the disk cache.
@@ -480,8 +479,7 @@ Preprocessing with `-E` bypasses the disk cache.
 | `capsules reused` | Skipped bodies that survived independent declaration changes. |
 | `headers replayed` | Full header replays and opening guards replayed before nested includes in the same multi-file invocation. |
 
-On an object miss, kqcc can reuse scanned system headers from disk.
-It checks declarations, references and body input before skipping a
+On an object miss, kqcc checks declarations, references and body input before skipping a
 function. A body that defines static locals or declares external symbols
 still needs parsing. A change to a line number in a function with
 unchanged literal data can leave later functions reusable. If the resolved tree and calling convention match,
@@ -553,7 +551,7 @@ to start compilation and stage atomic output replacements.
 | Stage | File | What it does |
 |-------|------|--------------|
 | Preprocessor | [`src/preprocess.rs`](src/preprocess.rs), [`src/preprocess/`](src/preprocess/) | Expands macros and includes on demand, retaining original source locations. Writes text for `-E`. |
-| Header cache | [`src/preprocess/tape.rs`](src/preprocess/tape.rs), [`disk.rs`](src/preprocess/tape/disk.rs), [`replay.rs`](src/preprocess/tape/replay.rs) | Shares header tokens and eligible declarations between workers and saves system headers for incremental builds. |
+| Header cache | [`src/preprocess/tape.rs`](src/preprocess/tape.rs), [`replay.rs`](src/preprocess/tape/replay.rs) | Shares header tokens and eligible declarations between workers. |
 | Lexer | [`src/lexer.rs`](src/lexer.rs), [`src/scan.rs`](src/scan.rs) | Pulls batches of expanded tokens or scans source bytes directly when preprocessing is unnecessary. Shares byte searches with the preprocessor. |
 | Parser | [`src/parser.rs`](src/parser.rs), [`src/parser/`](src/parser/) | Recursive descent. Checks names, declarations, conversions and constant expressions as it goes. |
 | Extended constants | [`src/extended.rs`](src/extended.rs), [`literal.rs`](src/extended/literal.rs) | Rounds literals and evaluates constant expressions in x87 precision. |
@@ -666,7 +664,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–77 are done and v0.1.0 is released. [ROADMAP.md](ROADMAP.md) lists
+Steps 1–78 are done and v0.1.0 is released. [ROADMAP.md](ROADMAP.md) lists
 the open steps for v0.2.0 and what is not planned. [HISTORY.md](HISTORY.md)
 has the completed steps with their measurements.
 

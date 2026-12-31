@@ -1,6 +1,6 @@
-//! Validation and atomic writes for the function and system header caches.
+//! Validation and atomic writes for the function and object caches.
 
-use crate::{InputFiles, Mode};
+use crate::InputFiles;
 use std::fs;
 use std::hash::{DefaultHasher, Hasher};
 use std::io;
@@ -31,7 +31,7 @@ pub fn write(inputs: &InputFiles, kind: &str, path: &Path, bytes: &[u8]) -> Resu
         .recursive(true)
         .mode(0o700)
         .create(path.parent().expect("cache file has a directory"))
-        .and_then(|()| crate::write_output(inputs, path, bytes, Mode::Object))
+        .and_then(|()| crate::write_output(inputs, path, bytes, None))
         .map_err(|e| {
             format!(
                 "kqcc: error: cannot write {kind} cache '{}': {e}",

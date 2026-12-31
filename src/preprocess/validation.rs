@@ -1,76 +1,117 @@
-//! Restore only after replaying every lookup and checking exact input bytes.
+//! Restore an object only while everything the preprocessor observed still
+//! holds: which candidate paths are files, and what each header contains.
 //! Verification mode compares the full record after normal compilation.
 
-use super::{Options, Search};
+use super::Options;
+use super::tape::Text;
 use crate::cache::{checksum, header};
 use crate::stats::Metric;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
-use std::hash::{BuildHasher, RandomState};
-use std::io::Read;
+use std::hash::{DefaultHasher, Hasher};
+use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-const LOOKUP: u8 = 1;
-const HEADER: u8 = 2;
-const OUTPUT: u8 = 3;
+const ABSENT: u8 = 1;
+const PRESENT: u8 = 2;
+const HEADER: u8 = 3;
 const ONCE: u8 = 4;
-const SHARED: u8 = 5;
-// Keep small headers inline to avoid a file lookup for a handful of bytes.
-const MIN_SHARED: usize = 4096;
+const COMPILER: u8 = 5;
+const OUTPUT: u8 = 6;
+
+pub(super) type Digest = [u8; 16];
+
+// Two independently seeded hashes. One 64-bit checksum detects damage,
+// but identifying contents among many headers needs the wider result.
+pub(super) fn digest(text: &[u8]) -> Digest {
+    let mut out = [0; 16];
+    for (seed, half) in out.chunks_exact_mut(8).enumerate() {
+        let mut hash = DefaultHasher::new();
+        hash.write_usize(seed);
+        hash.write(text);
+        half.copy_from_slice(&hash.finish().to_le_bytes());
+    }
+    out
+}
+
+/// Identifies one version of a file without reading it. The kernel sets the
+/// change time on every write, and programs cannot set it back.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Stamp([u8; Self::SIZE]);
+
+impl Stamp {
+    const SIZE: usize = 40;
+    // Written in place of a stamp that must not be trusted.
+    pub(super) const NONE: Self = Self([0; Self::SIZE]);
+
+    fn of(info: &fs::Metadata) -> Self {
+        let nanos = |secs: i64, nanos: i64| secs.wrapping_mul(1_000_000_000).wrapping_add(nanos);
+        let mut out = [0; Self::SIZE];
+        for (field, value) in out.chunks_exact_mut(8).zip([
+            info.dev(),
+            info.ino(),
+            info.len(),
+            nanos(info.mtime(), info.mtime_nsec()) as u64,
+            nanos(info.ctime(), info.ctime_nsec()) as u64,
+        ]) {
+            field.copy_from_slice(&value.to_le_bytes());
+        }
+        Self(out)
+    }
+
+    // Call before reading the file. A later write must get a different
+    // change time, so the last one has to be older than the clock's
+    // resolution. That is one second on some ext4 volumes. Remote
+    // filesystems can report cached or approximate metadata.
+    pub(super) fn trusted(file: &fs::File, info: &fs::Metadata, options: &Options) -> Self {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |time| time.as_secs() as i64);
+        let settled = info.ctime() < now - 2;
+        let local = || {
+            let mut devices = options.devices.lock().unwrap();
+            *devices
+                .entry(info.dev())
+                .or_insert_with(|| crate::linux::local_filesystem(file))
+        };
+        if settled && local() {
+            Self::of(info)
+        } else {
+            Self::NONE
+        }
+    }
+}
+
+// A path that is a regular file, and its contents if they were read.
+struct File {
+    path: PathBuf,
+    header: Option<(Stamp, Digest)>,
+}
 
 #[derive(Default)]
-pub(super) struct Blobs(Mutex<HashMap<PathBuf, Vec<u8>>>);
-
-impl Blobs {
-    // A checksum picks a slot. Compare the entire contents before sharing
-    // it. Each replacement gets a fresh generation so old records cannot
-    // silently refer to new bytes, even if the slot is reused.
-    fn stage(&self, path: PathBuf, text: &[u8]) -> Option<[u8; 8]> {
-        let mut pending = self.0.lock().unwrap();
-        if let Some(bytes) = pending.get(&path) {
-            let (generation, content) = bytes.split_first_chunk()?;
-            return (content == text).then_some(*generation);
-        }
-        if let Ok(bytes) = fs::read(&path) {
-            if let Some((generation, content)) = bytes.split_first_chunk() {
-                if content == text {
-                    return Some(*generation);
-                }
-            }
-        }
-        let generation = RandomState::new().hash_one(&path).to_le_bytes();
-        let mut bytes = Vec::with_capacity(text.len() + 8);
-        bytes.extend(generation);
-        bytes.extend_from_slice(text);
-        pending.insert(path, bytes);
-        Some(generation)
-    }
-
-    pub(super) fn save(&self, inputs: &crate::InputFiles) -> Result<(), String> {
-        for (path, bytes) in self.0.lock().unwrap().drain() {
-            crate::cache::write(inputs, "shared header", &path, &bytes)?;
-        }
-        Ok(())
-    }
+struct Facts {
+    seen: HashMap<PathBuf, Option<usize>>,
+    files: Vec<File>,
+    // Everything else, encoded in the order the preprocessor observed it.
+    other: Vec<u8>,
+    compiler: bool,
 }
 
-fn blob_path(record: &Path, id: u64) -> PathBuf {
-    record.with_file_name(format!("{id:016x}.blob"))
-}
-
-type Reads = HashMap<PathBuf, ((u64, u64), Vec<u8>)>;
+// A file's device and inode, and its contents.
+type Read = ((u64, u64), Text);
 
 pub struct Validation {
     path: PathBuf,
-    record: RefCell<Vec<u8>>,
-    reads: RefCell<Reads>,
-    seen: RefCell<HashSet<PathBuf>>,
-    candidate: Option<(Restored, Vec<u8>)>,
+    prefix: Vec<u8>,
+    facts: RefCell<Facts>,
+    reads: RefCell<HashMap<PathBuf, Read>>,
+    known: HashMap<PathBuf, (Stamp, Digest)>,
+    candidate: Option<Restored>,
     pub(super) clock: Cell<bool>,
 }
 
@@ -78,6 +119,10 @@ struct Restored {
     object: Vec<u8>,
     warnings: Vec<String>,
     headers: crate::InputFiles,
+    record: Vec<u8>,
+    // The record's contents without the stamps, which can change alone.
+    content: usize,
+    refreshed: bool,
 }
 
 fn put(out: &mut Vec<u8>, bytes: &[u8]) {
@@ -92,17 +137,12 @@ fn take<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
     Some(value)
 }
 
-fn path_bytes(path: &Path) -> &[u8] {
-    path.as_os_str().as_bytes()
+fn take_path<'a>(input: &mut &'a [u8]) -> Option<&'a Path> {
+    take(input).map(|bytes| Path::new(OsStr::from_bytes(bytes)))
 }
 
-fn resolution(out: &mut Vec<u8>, found: Option<&(PathBuf, bool)>) {
-    if let Some((path, system)) = found {
-        out.push(1 + u8::from(*system));
-        put(out, path_bytes(path));
-    } else {
-        out.push(0);
-    }
+fn path_bytes(path: &Path) -> &[u8] {
+    path.as_os_str().as_bytes()
 }
 
 impl Validation {
@@ -113,93 +153,109 @@ impl Validation {
     pub fn start(dir: &Path, input: &str, src: &[u8], options: &Options) -> Option<Self> {
         let source = fs::canonicalize(input).ok()?;
         let path = dir.join(format!("{:016x}.check", checksum(path_bytes(&source))));
-        let mut record = header(b"kqcc-check\x03").ok()?;
-        put(&mut record, env!("CARGO_PKG_VERSION").as_bytes());
-        put(&mut record, path_bytes(&std::env::current_dir().ok()?));
-        put(&mut record, path_bytes(&source));
-        put(&mut record, input.as_bytes());
+        let mut prefix = header(b"kqcc-check\x04").ok()?;
+        put(&mut prefix, env!("CARGO_PKG_VERSION").as_bytes());
+        put(&mut prefix, path_bytes(&std::env::current_dir().ok()?));
+        put(&mut prefix, path_bytes(&source));
+        put(&mut prefix, input.as_bytes());
         // Only C-to-object compilations reach here. Linker flags, worker
         // count, stats and output paths do not affect a translation unit.
         for dir in &options.includes {
-            record.push(b'I');
-            put(&mut record, path_bytes(dir));
+            prefix.push(b'I');
+            put(&mut prefix, path_bytes(dir));
         }
         for (define, arg) in &options.definitions {
-            record.push(if *define { b'D' } else { b'U' });
-            put(&mut record, arg.as_bytes());
+            prefix.push(if *define { b'D' } else { b'U' });
+            put(&mut prefix, arg.as_bytes());
         }
-        record.push(0);
-        put(&mut record, src);
-        let mut reads = Reads::new();
-        let bytes = Metric::ObjectRead.time(|| fs::read(&path));
-        let candidate = bytes.ok().and_then(|bytes| {
-            Some((
-                validate(&path, &bytes, &record, options, &mut reads)?,
-                bytes,
-            ))
-        });
-        Some(Self {
+        prefix.push(0);
+        put(&mut prefix, src);
+        let mut check = Self {
             path,
-            record: RefCell::new(record),
-            reads: RefCell::new(reads),
-            seen: RefCell::default(),
-            candidate,
+            prefix,
+            facts: RefCell::default(),
+            reads: RefCell::default(),
+            known: HashMap::new(),
+            candidate: None,
             clock: Cell::new(false),
-        })
+        };
+        let record = Metric::ObjectRead.time(|| fs::read(&check.path));
+        check.candidate = record
+            .ok()
+            .and_then(|record| check.validate(record, options));
+        Some(check)
     }
 
-    pub fn restore(&mut self, options: &Options, warnings: &mut Vec<String>) -> Option<Vec<u8>> {
-        let (hit, _) = self.candidate.take()?;
+    // Also return the record if any stamp can replace a content check.
+    pub fn restore(&mut self, options: &Options, warnings: &mut Vec<String>) -> Option<Hit> {
+        let hit = self.candidate.take()?;
         // A hit still protects every included file against output and cache writes.
         options.inputs.lock().unwrap().extend(hit.headers);
         warnings.extend(hit.warnings);
         Metric::ObjectMatch.add(1);
         Metric::ObjectRestored.add(1);
-        Some(hit.object)
+        Some(Hit {
+            object: hit.object,
+            update: hit.refreshed.then(|| (self.path.clone(), hit.record)),
+        })
     }
 
     // Only pragma once observes canonical header paths. Preserve the exact
     // queries the preprocessor made, including ones that skipped an alias.
     pub(super) fn once(&self, path: &Path, canonical: &Path) {
-        let mut out = self.record.borrow_mut();
+        let out = &mut self.facts.borrow_mut().other;
         out.push(ONCE);
-        put(&mut out, path_bytes(path));
-        put(&mut out, path_bytes(canonical));
+        put(out, path_bytes(path));
+        put(out, path_bytes(canonical));
     }
 
-    pub(super) fn prior_read(&self, path: &Path, options: &Options) -> Option<String> {
-        let (id, bytes) = self.reads.borrow_mut().remove(path)?;
-        let text = String::from_utf8(bytes).ok()?;
+    // The search order depends on which gcc version is installed.
+    pub(super) fn compiler(&self, dir: &Path) {
+        let mut facts = self.facts.borrow_mut();
+        if !std::mem::replace(&mut facts.compiler, true) {
+            facts.other.push(COMPILER);
+            put(&mut facts.other, path_bytes(dir));
+        }
+    }
+
+    pub(super) fn probe(&self, path: &Path, found: bool) {
+        let facts = &mut *self.facts.borrow_mut();
+        if facts.seen.contains_key(path) {
+            return;
+        }
+        let index = found.then_some(facts.files.len());
+        if found {
+            facts.files.push(File {
+                path: path.to_owned(),
+                header: None,
+            });
+        } else {
+            facts.other.push(ABSENT);
+            put(&mut facts.other, path_bytes(path));
+        }
+        facts.seen.insert(path.to_owned(), index);
+    }
+
+    pub(super) fn prior_read(&self, path: &Path, options: &Options) -> Option<Text> {
+        let (id, text) = self.reads.borrow_mut().remove(path)?;
         options.inputs.lock().unwrap().insert(id);
         Metric::HeaderReused.add(1);
         Some(text)
     }
 
-    pub(super) fn lookup(&self, search: &Search<'_>, found: Option<&(PathBuf, bool)>) {
-        let mut out = self.record.borrow_mut();
-        out.push(LOOKUP);
-        put(&mut out, path_bytes(search.path));
-        put(&mut out, search.name.as_bytes());
-        out.extend([search.quoted as u8, search.system as u8, search.next as u8]);
-        resolution(&mut out, found);
-    }
-
-    pub(super) fn header(&self, path: &Path, text: &str, blobs: &Blobs) {
-        if self.seen.borrow_mut().insert(path.to_owned()) {
-            let mut out = self.record.borrow_mut();
-            if text.len() >= MIN_SHARED {
-                let id = checksum(text.as_bytes());
-                if let Some(generation) = blobs.stage(blob_path(&self.path, id), text.as_bytes()) {
-                    out.push(SHARED);
-                    put(&mut out, path_bytes(path));
-                    out.extend(id.to_le_bytes());
-                    out.extend(generation);
-                    return;
-                }
-            }
-            out.push(HEADER);
-            put(&mut out, path_bytes(path));
-            put(&mut out, text.as_bytes());
+    pub(super) fn header(&self, path: &Path, text: &Text) {
+        self.probe(path, true);
+        let facts = &mut *self.facts.borrow_mut();
+        let Some(Some(index)) = facts.seen.get(path) else {
+            return;
+        };
+        let file = &mut facts.files[*index];
+        if file.header.is_none() {
+            let digest = match self.known.get(path) {
+                Some((stamp, digest)) if *stamp == text.stamp && *stamp != Stamp::NONE => *digest,
+                _ => Metric::ObjectHash.time(|| text.digest()),
+            };
+            file.header = Some((text.stamp, digest));
         }
     }
 
@@ -208,17 +264,35 @@ impl Validation {
             Metric::ObjectClock.add(1);
             return None;
         }
-        let mut out = self.record.into_inner();
+        let facts = self.facts.into_inner();
+        let mut out = self.prefix;
+        out.reserve(facts.other.len() + object.len() + 128 * facts.files.len());
+        out.extend_from_slice(&facts.other);
+        let mut stamps = Vec::new();
+        for file in &facts.files {
+            let Some((stamp, digest)) = &file.header else {
+                out.push(PRESENT);
+                put(&mut out, path_bytes(&file.path));
+                continue;
+            };
+            out.push(HEADER);
+            put(&mut out, path_bytes(&file.path));
+            out.extend(digest);
+            stamps.extend(stamp.0);
+        }
         out.push(OUTPUT);
         put(&mut out, object);
+        out.extend((warnings.len() as u64).to_le_bytes());
         for warning in warnings {
             put(&mut out, warning.as_bytes());
         }
+        let content = out.len();
+        out.extend(stamps);
         out.extend(checksum(&out).to_le_bytes());
-        if let Some((_, previous)) = self.candidate {
-            if previous == out {
+        if let Some(previous) = self.candidate {
+            if previous.record[..previous.content] == out[..content] {
                 Metric::ObjectMatch.add(1);
-                return None;
+                return previous.refreshed.then_some((self.path, out));
             }
             // Never substitute stale bytes, even if a dependency was missed.
             Metric::ObjectMismatch.add(1);
@@ -227,103 +301,133 @@ impl Validation {
         }
         Some((self.path, out))
     }
+
+    fn validate(&mut self, mut record: Vec<u8>, options: &Options) -> Option<Restored> {
+        let (data, sum) = record.split_last_chunk()?;
+        let end = data.len();
+        let mut input = data.strip_prefix(self.prefix.as_slice())?;
+        if Metric::ObjectHash.time(|| checksum(data)) != u64::from_le_bytes(*sum) {
+            return None;
+        }
+        // Read the whole list even after a change. A header that kept its
+        // stamp keeps its digest in the replacement record.
+        let mut valid = true;
+        let mut files = Vec::new();
+        let mut probes = Vec::new();
+        let object = loop {
+            let (&kind, rest) = input.split_first()?;
+            input = rest;
+            match kind {
+                ABSENT | PRESENT => {
+                    let path = take_path(&mut input)?;
+                    probes.push((path, kind == PRESENT));
+                }
+                COMPILER => {
+                    let dir = take_path(&mut input)?;
+                    valid = valid && Metric::ObjectLookup.time(super::compiler_dir) == dir;
+                }
+                ONCE => {
+                    let path = take_path(&mut input)?;
+                    let expected = take_path(&mut input)?;
+                    valid = valid
+                        && path.canonicalize().unwrap_or_else(|_| path.to_owned()) == expected;
+                }
+                HEADER => {
+                    let path = take_path(&mut input)?;
+                    let (digest, rest) = input.split_first_chunk::<16>()?;
+                    input = rest;
+                    files.push((path, *digest));
+                }
+                OUTPUT => break take(&mut input)?,
+                _ => return None,
+            }
+        };
+        if !object.starts_with(b"\x7fELF") {
+            return None;
+        }
+        let (count, rest) = input.split_first_chunk()?;
+        input = rest;
+        let mut warnings = Vec::new();
+        for _ in 0..u64::from_le_bytes(*count) {
+            warnings.push(std::str::from_utf8(take(&mut input)?).ok()?.to_owned());
+        }
+        if input.len() != files.len() * Stamp::SIZE {
+            return None;
+        }
+        let stamps = input.chunks_exact(Stamp::SIZE);
+        let content = end - input.len();
+        let mut headers = crate::InputFiles::new();
+        let mut updates = Vec::new();
+        for (i, (&(path, digest), stamp)) in files.iter().zip(stamps).enumerate() {
+            let stamp = Stamp(stamp.try_into().ok()?);
+            self.known.insert(path.to_owned(), (stamp, digest));
+            if !valid {
+                continue;
+            }
+            let _timer = Metric::ObjectHeaders.start();
+            let Ok(info) = fs::metadata(path) else {
+                valid = false;
+                continue;
+            };
+            if !info.is_file() {
+                valid = false;
+                continue;
+            }
+            let id = (info.dev(), info.ino());
+            if stamp == Stamp::NONE || stamp != Stamp::of(&info) {
+                Metric::HeaderReread.add(1);
+                let Some((id, text)) = read(path, options) else {
+                    valid = false;
+                    continue;
+                };
+                valid = text.digest() == digest;
+                if text.stamp != stamp {
+                    updates.push((content + i * Stamp::SIZE, text.stamp));
+                }
+                // The fallback compilation can consume these exact bytes.
+                self.reads.get_mut().insert(path.to_owned(), (id, text));
+            }
+            headers.insert(id);
+        }
+        // Check these last. An edited header is a more common reason to
+        // compile again than a file that appeared or disappeared.
+        if !valid
+            || !Metric::ObjectLookup.time(|| probes.iter().all(|&(p, found)| p.is_file() == found))
+        {
+            return None;
+        }
+        let object = object.to_vec();
+        if !updates.is_empty() {
+            for (at, stamp) in &updates {
+                record[*at..at + Stamp::SIZE].copy_from_slice(&stamp.0);
+            }
+            let sum = checksum(&record[..end]);
+            record[end..].copy_from_slice(&sum.to_le_bytes());
+        }
+        Some(Restored {
+            object,
+            warnings,
+            headers,
+            record,
+            content,
+            refreshed: !updates.is_empty(),
+        })
+    }
 }
 
-fn validate(
-    record: &Path,
-    bytes: &[u8],
-    prefix: &[u8],
-    options: &Options,
-    reads: &mut Reads,
-) -> Option<Restored> {
-    let (data, sum) = bytes.split_last_chunk()?;
-    let mut input = data.strip_prefix(prefix)?;
-    if Metric::ObjectHash.time(|| checksum(data)) != u64::from_le_bytes(*sum) {
+pub struct Hit {
+    pub object: Vec<u8>,
+    pub update: Option<(PathBuf, Vec<u8>)>,
+}
+
+fn read(path: &Path, options: &Options) -> Option<Read> {
+    let mut file = fs::File::open(path).ok()?;
+    let info = file.metadata().ok()?;
+    if !info.is_file() {
         return None;
     }
-    let mut current = Vec::new();
-    let mut headers = crate::InputFiles::new();
-    loop {
-        let (&kind, rest) = input.split_first()?;
-        input = rest;
-        match kind {
-            LOOKUP => {
-                let path = Path::new(OsStr::from_bytes(take(&mut input)?));
-                let name = std::str::from_utf8(take(&mut input)?).ok()?;
-                let ([quoted, system, next], rest) = input.split_first_chunk()?;
-                let search = Search {
-                    path,
-                    name,
-                    quoted: *quoted != 0,
-                    system: *system != 0,
-                    next: *next != 0,
-                };
-                current.clear();
-                let found = Metric::ObjectLookup.time(|| search.resolve(options));
-                resolution(&mut current, found.as_ref());
-                input = rest.strip_prefix(current.as_slice())?;
-            }
-            ONCE => {
-                let path = Path::new(OsStr::from_bytes(take(&mut input)?));
-                let canonical = path.canonicalize().unwrap_or_else(|_| path.to_owned());
-                if path_bytes(&canonical) != take(&mut input)? {
-                    return None;
-                }
-            }
-            HEADER | SHARED => {
-                let path = Path::new(OsStr::from_bytes(take(&mut input)?));
-                let blob;
-                let expected = if kind == SHARED {
-                    let (key, rest) = input.split_first_chunk()?;
-                    let id = u64::from_le_bytes(*key);
-                    let (generation, rest) = rest.split_first_chunk::<8>()?;
-                    input = rest;
-                    blob = Metric::ObjectRead
-                        .time(|| fs::read(blob_path(record, id)))
-                        .ok()?;
-                    let content = blob.strip_prefix(generation)?;
-                    if Metric::ObjectHash.time(|| checksum(content)) != id {
-                        return None;
-                    }
-                    content
-                } else {
-                    take(&mut input)?
-                };
-                let timer = Metric::ObjectHeaders.start();
-                let mut file = fs::File::open(path).ok()?;
-                let info = file.metadata().ok()?;
-                if !info.is_file() || info.len() != expected.len() as u64 {
-                    return None;
-                }
-                current.clear();
-                file.read_to_end(&mut current).ok()?;
-                drop(timer);
-                let id = (info.dev(), info.ino());
-                let same = current == expected;
-                // The fallback compilation can consume these exact bytes,
-                // including a changed header of the same size.
-                reads.insert(path.to_owned(), (id, std::mem::take(&mut current)));
-                if !same {
-                    return None;
-                }
-                headers.insert(id);
-            }
-            OUTPUT => {
-                let object = take(&mut input)?;
-                if !object.starts_with(b"\x7fELF") {
-                    return None;
-                }
-                let mut warnings = Vec::new();
-                while !input.is_empty() {
-                    warnings.push(std::str::from_utf8(take(&mut input)?).ok()?.to_owned());
-                }
-                return Some(Restored {
-                    object: object.to_vec(),
-                    warnings,
-                    headers,
-                });
-            }
-            _ => return None,
-        }
-    }
+    let stamp = Stamp::trusted(&file, &info, options);
+    let mut text = String::new();
+    file.read_to_string(&mut text).ok()?;
+    Some(((info.dev(), info.ino()), Text::new(text, stamp)))
 }

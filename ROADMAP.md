@@ -15,9 +15,6 @@ flags and source changes each one still needs.
 
 ### Faster incremental compilation
 
-- [ ] **78. Reduce redundant header reads.** Reuse file contents and
-      lookup results where safe. Test edits, replaced files and changes
-      in include search order against clean builds.
 - [ ] **79. Extend KQ Replay.** Use the profiles to choose more complex
       headers to replay. Check macro state, include order, scope and
       diagnostics before enabling each case.

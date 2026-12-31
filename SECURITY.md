@@ -22,7 +22,7 @@ in bug reports or sharing a writable cache across trust boundaries.
 Cache checks detect stale inputs and accidental corruption. They do
 not authenticate the writer. Use a fresh directory or omit
 `--incremental` if the cache came from an untrusted source.
-`--verify-objects` still uses the header and function caches.
+`--verify-objects` still uses the function cache.
 
 ## What counts as a security issue
 

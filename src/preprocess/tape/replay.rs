@@ -1,7 +1,7 @@
 //! Replay a single-page user header after resolving its path. For a guarded
 //! wrapper, replay only the opening guard and resume at the first include.
 //! This leaves nested searches, diagnostics and macro effects in order.
-use super::{Contents, Page, Tape};
+use super::{Contents, Page};
 use crate::preprocess::macros::{Macros, SavedMacro};
 use crate::preprocess::{FileInput, Group, Guard, Output, Spelling, TokenKind};
 use crate::stats::Metric;
@@ -20,10 +20,7 @@ impl Contents {
         let Self::Shared(header) = self else {
             return;
         };
-        let Tape::Pages { pages, .. } = &header.tape else {
-            return;
-        };
-        let [page] = pages.as_slice() else {
+        let [page] = header.pages.as_slice() else {
             return;
         };
         let Some(page) = page.get() else {

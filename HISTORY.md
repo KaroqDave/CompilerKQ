@@ -411,6 +411,10 @@ peak memory and cache size, including the cost on a clean build.
       preprocessing and disk I/O costs for Git, Redis and BusyBox.
       Identify where shared-header edits cost more than clean builds.
       [Results](#step-77-incremental-profiles).
+- [x] **78. Reduce redundant header reads.** Reuse file contents and
+      lookup results where safe. Test edits, replaced files and changes
+      in include search order against clean builds.
+      [Results](#step-78-header-reads).
 
 ## Measurements and results
 
@@ -2549,6 +2553,50 @@ Git and BusyBox lose time in three places.
 - Restoring functions saves little because code generation takes only
   53 ms of Git's clean build. Reading, validating and writing the
   function cache takes longer than that.
+
+#### Step 78 header reads
+
+Object records now list each fact the preprocessor relied on once: paths
+that were not files, paths that were, and a 128-bit digest and metadata
+stamp for each header it read. The stamp holds the device, inode, size
+and modification and change times. Programs can set a modification time
+but not a change time, so an edit that restores the old modification
+time is still noticed.
+
+Two writes within the clock's resolution can share a change time. kqcc
+only trusts a stamp when the header last changed more than two seconds
+before it was read, and only on local filesystems whose kernel driver
+maintains change times. Otherwise it compares the digest. The next hit
+stores a trusted stamp once enough time has passed.
+
+Three costs from [step 77](#step-77-incremental-profiles) are gone.
+
+- Records no longer keep copies of large headers. Recording an object
+  does not reread them.
+- The persistent token cache is removed. It read every system header
+  twice and lost more time than it saved on all three projects.
+- Cache writes remove the old entry before renaming the new one into
+  place. Replacing a file on ext4 allocated and flushed its blocks
+  immediately, which took 187 ms of Git's header edit instead of 34 ms.
+  An interrupted write still leaves the previous entry.
+
+The first header that changed ends the check before any path lookups.
+Repeated quoted includes from one directory also reuse their result.
+
+This comparison used the configured trees from step 77 with one warm-up
+and five timed rounds per build, one project per CPU. All objects
+matched clean builds. Times are median seconds.
+
+| Project | Clean | Unchanged | Source edit | Header edit | Cache MB |
+|---|---:|---:|---:|---:|---:|
+| Git | 6.310 | 0.733 (-88.4%) | 0.758 (-88.0%) | 6.746 (+6.9%) | 217.1 |
+| Redis | 1.465 | 0.220 (-85.0%) | 0.243 (-83.4%) | 1.265 (-13.6%) | 53.9 |
+| BusyBox | 8.910 | 1.009 (-88.7%) | 1.032 (-88.4%) | 9.565 (+7.4%) | 154.9 |
+
+The [stamp tests](tests/suite.rs) write a header 20 times in quick
+succession, restore its modification time, replace it by renaming and
+turn it into a directory. The include-order tests from
+[step 55](#step-55-whole-file-validation) still pass unchanged.
 
 #### Step 17 benchmarks
 
