@@ -15,9 +15,6 @@ flags and source changes each one still needs.
 
 ### Faster incremental compilation
 
-- [ ] **81. Restore objects with `-MMD`.** Save enough information to
-      regenerate Make dependencies on cache hits. Check header edits,
-      missing dependency files and changes to output names and targets.
 - [ ] **82. Manage cache size.** Report disk usage and reuse, add a
       configurable size limit and safely remove unused entries. Test
       cleanup with shared headers and concurrent builds.

@@ -665,7 +665,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–80 are done and v0.1.0 is released. [ROADMAP.md](ROADMAP.md) lists
+Steps 1–81 are done and v0.1.0 is released. [ROADMAP.md](ROADMAP.md) lists
 the open steps for v0.2.0 and what is not planned. [HISTORY.md](HISTORY.md)
 has the completed steps with their measurements.
 

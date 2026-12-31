@@ -3475,6 +3475,104 @@ fn make_dependencies_match_gcc_and_track_header_edits() {
     assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(21));
 }
 
+// Compare each cached build with a clean one that has the same options.
+#[test]
+fn restored_objects_write_the_same_dependencies() {
+    let dir = incremental_dir("restored-deps");
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    fs::create_dir_all(dir.join("inc")).unwrap();
+    let write = |name: &str, text: &str| fs::write(dir.join(name), text).unwrap();
+    write(
+        "input.c",
+        "#include <stdio.h>\n#include \"a b.h\"\n#include \"sub/c.h\"\n#include <sys.h>\n\
+         #include \"a b.h\"\n#warning note\nint f(void) { return A + C + S; }\n",
+    );
+    write(
+        "a b.h",
+        "#ifndef AB\n#define AB\n#include \"sub/c.h\"\n#define A 1\n#endif\n",
+    );
+    write("sub/c.h", "#pragma once\n#define C 2\n");
+    write("inc/sys.h", "#define S 3\n");
+    let check = |flags: &[&str], object: &str, rules: &str, restored: bool| {
+        for path in [object, rules] {
+            let _ = fs::remove_file(dir.join(path));
+        }
+        let args = [&["-Iinc", "-c", "input.c"], flags].concat();
+        let clean = driver(&dir, &args);
+        assert!(clean.status.success(), "{}", text(&clean.stderr));
+        let expected = [object, rules].map(|path| fs::read(dir.join(path)).unwrap());
+        for path in [object, rules] {
+            fs::remove_file(dir.join(path)).unwrap();
+        }
+        let cached = driver(
+            &dir,
+            &[&args[..], &["--incremental", "cache", "--stats"]].concat(),
+        );
+        let stats = text(&cached.stderr);
+        assert!(cached.status.success(), "{stats}");
+        assert!(stats.starts_with(&text(&clean.stderr)), "{stats}");
+        assert!(
+            stats.contains(&format!("objects restored: {}\n", u8::from(restored))),
+            "{flags:?} {stats}"
+        );
+        let found = [object, rules].map(|path| fs::read(dir.join(path)).unwrap());
+        assert!(found == expected, "{flags:?}");
+        String::from_utf8(found[1].clone()).unwrap()
+    };
+    // A build without dependencies must record enough for a later one.
+    let first = driver(&dir, &["-Iinc", "--incremental", "cache", "-c", "input.c"]);
+    assert!(first.status.success(), "{}", text(&first.stderr));
+    let rules = check(&["-MMD"], "input.o", "input.d", true);
+    assert_eq!(rules, "input.o: input.c a\\ b.h sub/c.h inc/sys.h\n");
+    // Names, targets and phony rules come from the current command.
+    check(&["-MMD", "-o", "other.o"], "other.o", "other.d", true);
+    check(&["-MMD", "-MF", "x.d"], "input.o", "x.d", true);
+    check(
+        &["-MMD", "-MT", "all", "-MQ", "a b"],
+        "input.o",
+        "input.d",
+        true,
+    );
+    let rules = check(&["-MMD", "-MP"], "input.o", "input.d", true);
+    assert!(
+        rules.ends_with("a\\ b.h:\nsub/c.h:\ninc/sys.h:\n"),
+        "{rules}"
+    );
+    // An edit can change the headers of the rule.
+    write("sub/c.h", "#pragma once\n#include \"d.h\"\n");
+    write("sub/d.h", "#define C 5\n");
+    let rules = check(&["-MMD"], "input.o", "input.d", false);
+    assert!(rules.contains("sub/d.h"), "{rules}");
+    check(&["-MMD"], "input.o", "input.d", true);
+    // A header that shadows a recorded one changes its path.
+    write("sys.h", "#define S 3\n");
+    check(&["-MMD", "-I."], "input.o", "input.d", false);
+    write("inc/d.h", "#define C 6\n");
+    fs::remove_file(dir.join("sub/d.h")).unwrap();
+    let rules = check(&["-MMD"], "input.o", "input.d", false);
+    assert!(rules.contains("inc/d.h"), "{rules}");
+    // The rule may not replace a header, even when nothing is compiled.
+    let result = driver(
+        &dir,
+        &[
+            "-Iinc",
+            "-MMD",
+            "-MF",
+            "a b.h",
+            "--incremental",
+            "cache",
+            "-c",
+            "input.c",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(1), "{}", text(&result.stderr));
+    assert!(
+        fs::read_to_string(dir.join("a b.h"))
+            .unwrap()
+            .contains("#define A 1")
+    );
+}
+
 #[test]
 fn dependency_options_protect_inputs_and_reject_unsupported_modes() {
     let dir = incremental_dir("make-errors");

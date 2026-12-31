@@ -423,6 +423,10 @@ peak memory and cache size, including the cost on a clean build.
       declaration changes. Reparse when a type, layout or symbol
       dependency cannot be validated.
       [Results](#step-80-declaration-dependencies).
+- [x] **81. Restore objects with `-MMD`.** Save enough information to
+      regenerate Make dependencies on cache hits. Check header edits,
+      missing dependency files and changes to output names and targets.
+      [Results](#step-81-restored-dependency-files).
 
 ## Measurements and results
 
@@ -2690,6 +2694,30 @@ Run `cargo test capsules`. The tests apply 15 edits to
 source and as expanded tokens, and check how many bodies are skipped.
 Others cover completed records, prototype-scoped tags and static data
 that moves.
+
+#### Step 81 Restored dependency files
+
+A `-MMD` build used to compile every time, because an object record did
+not say which headers belong in the Make rule. Records now list the user
+headers in the order they were opened, whether or not that build asked for
+dependencies. After a hit, kqcc renders the rule from that list with the
+current output name, `-MF` path, targets and `-MP` setting. An edited or
+newly found header makes the record invalid, so the new list comes from a
+normal compilation.
+
+These are medians of two rounds with `-MMD -MP -MF`, one process per
+source on one core per project. The projects ran at the same time.
+
+| Project | Clean, s | Unchanged, s | Change |
+|---|---:|---:|---:|
+| Git | 6.337 | 0.689 | -89.1% |
+| Redis | 1.452 | 0.202 | -86.1% |
+| BusyBox | 8.693 | 0.943 | -89.1% |
+
+`cargo test restored_objects` compares the object and rule with a clean
+build for each naming option. It also covers a missing dependency file,
+header edits that add or replace a dependency, new search paths and an
+attempt to write the rule over a header.
 
 #### Step 17 benchmarks
 

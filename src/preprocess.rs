@@ -573,6 +573,9 @@ impl<'a> Preprocessor<'a> {
         let filename = path.to_string_lossy().into_owned();
         let file = self.files.len() as u32;
         if file != 0 && !system {
+            if let Some(check) = self.validation {
+                check.dependency(&path);
+            }
             if let Some(headers) = &self.options.dependencies {
                 headers.lock().unwrap().push(path.clone());
             }

@@ -322,10 +322,7 @@ fn process(
     } else {
         None
     };
-    if let Some(record) = check
-        .as_mut()
-        .filter(|_| !opts.verify_objects && !opts.deps.enabled)
-    {
+    if let Some(record) = check.as_mut().filter(|_| !opts.verify_objects) {
         if let Some(hit) = record.restore(&opts.pp, warnings) {
             let mut compiled = Compiled::plain(Product::Object(hit.object));
             compiled.validation = hit.update;

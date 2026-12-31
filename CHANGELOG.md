@@ -19,6 +19,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Restore unchanged objects with `-MMD` and write the
+  [dependency file](HISTORY.md#step-81-restored-dependency-files) from
+  the cache record. These builds used to compile again every time.
+
 - Reuse function bodies after more [declaration changes](HISTORY.md#step-80-declaration-dependencies)
   in `--incremental` builds. A new field, enumerator, prototype or
   parameter type affects only the functions that depend on it.

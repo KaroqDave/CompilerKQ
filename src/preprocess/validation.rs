@@ -7,7 +7,7 @@ use super::tape::Text;
 use crate::cache::{checksum, header};
 use crate::stats::Metric;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::hash::{DefaultHasher, Hasher};
@@ -22,7 +22,8 @@ const PRESENT: u8 = 2;
 const HEADER: u8 = 3;
 const ONCE: u8 = 4;
 const COMPILER: u8 = 5;
-const OUTPUT: u8 = 6;
+const DEPENDENCY: u8 = 6;
+const OUTPUT: u8 = 7;
 
 pub(super) type Digest = [u8; 16];
 
@@ -99,6 +100,7 @@ struct Facts {
     files: Vec<File>,
     // Everything else, encoded in the order the preprocessor observed it.
     other: Vec<u8>,
+    dependencies: HashSet<PathBuf>,
     compiler: bool,
 }
 
@@ -119,6 +121,7 @@ struct Restored {
     object: Vec<u8>,
     warnings: Vec<String>,
     headers: crate::InputFiles,
+    dependencies: Vec<PathBuf>,
     record: Vec<u8>,
     // The record's contents without the stamps, which can change alone.
     content: usize,
@@ -153,7 +156,7 @@ impl Validation {
     pub fn start(dir: &Path, input: &str, src: &[u8], options: &Options) -> Option<Self> {
         let source = fs::canonicalize(input).ok()?;
         let path = dir.join(format!("{:016x}.check", checksum(path_bytes(&source))));
-        let mut prefix = header(b"kqcc-check\x04").ok()?;
+        let mut prefix = header(b"kqcc-check\x05").ok()?;
         put(&mut prefix, env!("CARGO_PKG_VERSION").as_bytes());
         put(&mut prefix, path_bytes(&std::env::current_dir().ok()?));
         put(&mut prefix, path_bytes(&source));
@@ -191,6 +194,9 @@ impl Validation {
         let hit = self.candidate.take()?;
         // A hit still protects every included file against output and cache writes.
         options.inputs.lock().unwrap().extend(hit.headers);
+        if let Some(list) = &options.dependencies {
+            list.lock().unwrap().extend(hit.dependencies);
+        }
         warnings.extend(hit.warnings);
         Metric::ObjectMatch.add(1);
         Metric::ObjectRestored.add(1);
@@ -207,6 +213,16 @@ impl Validation {
         out.push(ONCE);
         put(out, path_bytes(path));
         put(out, path_bytes(canonical));
+    }
+
+    // Every build records its user headers in order. A later one can then
+    // ask for a dependency file without compiling again.
+    pub(super) fn dependency(&self, path: &Path) {
+        let facts = &mut *self.facts.borrow_mut();
+        if facts.dependencies.insert(path.to_owned()) {
+            facts.other.push(DEPENDENCY);
+            put(&mut facts.other, path_bytes(path));
+        }
     }
 
     // The search order depends on which gcc version is installed.
@@ -314,6 +330,7 @@ impl Validation {
         let mut valid = true;
         let mut files = Vec::new();
         let mut probes = Vec::new();
+        let mut dependencies = Vec::new();
         let object = loop {
             let (&kind, rest) = input.split_first()?;
             input = rest;
@@ -338,6 +355,7 @@ impl Validation {
                     input = rest;
                     files.push((path, *digest));
                 }
+                DEPENDENCY => dependencies.push(take_path(&mut input)?.to_owned()),
                 OUTPUT => break take(&mut input)?,
                 _ => return None,
             }
@@ -408,6 +426,7 @@ impl Validation {
             object,
             warnings,
             headers,
+            dependencies,
             record,
             content,
             refreshed: !updates.is_empty(),
