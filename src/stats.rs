@@ -1,7 +1,8 @@
 //! Collect on the thread doing the work. Only merge at the end of a worker's
 //! lifetime: a shared counter per allocation or token would distort -j builds.
 
-use std::alloc::{GlobalAlloc, Layout, System};
+use crate::alloc::Chunks;
+use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -250,26 +251,26 @@ pub fn report(start: Instant) {
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 struct CountingAllocator;
 
-// SAFETY: forward each request unchanged to System, including zeroing and
+// SAFETY: forward each request unchanged to Chunks, including zeroing and
 // alignment. The counters use only const-initialised, destructor-free native
 // TLS on x86-64 Linux. They cannot allocate, unwind or re-enter the allocator.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         Allocations.add(1);
-        unsafe { System.alloc(layout) }
+        unsafe { Chunks.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         Allocations.add(1);
-        unsafe { System.alloc_zeroed(layout) }
+        unsafe { Chunks.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         Reallocations.add(1);
-        unsafe { System.realloc(ptr, layout, size) }
+        unsafe { Chunks.realloc(ptr, layout, size) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
+        unsafe { Chunks.dealloc(ptr, layout) }
     }
 }

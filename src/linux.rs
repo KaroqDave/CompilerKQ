@@ -16,6 +16,14 @@ unsafe extern "C" {
     fn fstatfs(file: c_int, info: *mut [i64; 16]) -> c_int;
     fn getrlimit(resource: c_int, limit: *mut Limit) -> c_int;
     fn setrlimit(resource: c_int, limit: *const Limit) -> c_int;
+    fn mmap(
+        start: *mut u8,
+        size: usize,
+        access: c_int,
+        flags: c_int,
+        file: c_int,
+        offset: i64,
+    ) -> *mut u8;
     fn linkat(
         old: c_int,
         from: *const c_char,
@@ -63,6 +71,29 @@ pub fn local_filesystem(file: &File) -> bool {
     // the open descriptor is borrowed for it.
     let result = unsafe { fstatfs(file.as_raw_fd(), &mut info) };
     result == 0 && TYPES.contains(&info[0])
+}
+
+/// Map zeroed memory and all of its pages, or return null.
+pub fn map_pages(size: usize) -> *mut u8 {
+    const PROT_READ_WRITE: c_int = 1 | 2;
+    const MAP_PRIVATE_ANONYMOUS: c_int = 0x02 | 0x20;
+    const MAP_POPULATE: c_int = 0x8000;
+    // SAFETY: A new anonymous mapping cannot overlap anything in use.
+    let start = unsafe {
+        mmap(
+            std::ptr::null_mut(),
+            size,
+            PROT_READ_WRITE,
+            MAP_PRIVATE_ANONYMOUS | MAP_POPULATE,
+            -1,
+            0,
+        )
+    };
+    if start.addr() == usize::MAX {
+        std::ptr::null_mut()
+    } else {
+        start
+    }
 }
 
 pub const O_TMPFILE: c_int = 0o20200000;

@@ -1,5 +1,6 @@
 //! kqcc: a small, fast C compiler for x86-64 Linux.
 
+mod alloc;
 mod ast;
 mod cache;
 mod codegen;
