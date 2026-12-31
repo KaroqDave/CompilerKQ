@@ -5,6 +5,7 @@
 use super::Options;
 use super::tape::Text;
 use crate::cache::{checksum, header};
+use crate::hash::Fast;
 use crate::stats::Metric;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -98,11 +99,12 @@ struct File {
 
 #[derive(Default)]
 struct Facts {
-    seen: HashMap<PathBuf, Option<usize>>,
+    // Every include search looks here, so avoid hashing path components.
+    seen: HashMap<Box<[u8]>, Option<usize>, Fast>,
     files: Vec<File>,
     // Everything else, encoded in the order the preprocessor observed it.
     other: Vec<u8>,
-    dependencies: HashSet<PathBuf>,
+    dependencies: HashSet<Box<[u8]>, Fast>,
     compiler: bool,
 }
 
@@ -230,7 +232,7 @@ impl Validation {
     // ask for a dependency file without compiling again.
     pub(super) fn dependency(&self, path: &Path) {
         let facts = &mut *self.facts.borrow_mut();
-        if facts.dependencies.insert(path.to_owned()) {
+        if facts.dependencies.insert(path_bytes(path).into()) {
             facts.other.push(DEPENDENCY);
             put(&mut facts.other, path_bytes(path));
         }
@@ -247,7 +249,7 @@ impl Validation {
 
     pub(super) fn probe(&self, path: &Path, found: bool) {
         let facts = &mut *self.facts.borrow_mut();
-        if facts.seen.contains_key(path) {
+        if facts.seen.contains_key(path_bytes(path)) {
             return;
         }
         let index = found.then_some(facts.files.len());
@@ -260,7 +262,7 @@ impl Validation {
             facts.other.push(ABSENT);
             put(&mut facts.other, path_bytes(path));
         }
-        facts.seen.insert(path.to_owned(), index);
+        facts.seen.insert(path_bytes(path).into(), index);
     }
 
     pub(super) fn prior_read(&self, path: &Path, options: &Options) -> Option<Text> {
@@ -273,7 +275,7 @@ impl Validation {
     pub(super) fn header(&self, path: &Path, text: &Text) {
         self.probe(path, true);
         let facts = &mut *self.facts.borrow_mut();
-        let Some(Some(index)) = facts.seen.get(path) else {
+        let Some(Some(index)) = facts.seen.get(path_bytes(path)) else {
             return;
         };
         let file = &mut facts.files[*index];

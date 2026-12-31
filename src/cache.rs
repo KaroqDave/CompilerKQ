@@ -4,15 +4,32 @@ pub mod usage;
 
 use crate::InputFiles;
 use std::fs;
-use std::hash::{DefaultHasher, Hasher};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::Path;
 
+/// Detects damaged files and names cache entries. Entries can hold a
+/// megabyte for each source, so take 16 bytes at a time. Two different
+/// contents that must not be confused need more than this.
 pub fn checksum(bytes: &[u8]) -> u64 {
-    let mut hash = DefaultHasher::new();
-    hash.write(bytes);
-    hash.finish()
+    const KEYS: [u64; 2] = [0x9e37_79b9_7f4a_7c15, 0xd1b5_4a32_d192_ed03];
+    let mix = |state: u64, a: u64, b: u64| {
+        let product = u128::from(state ^ a) * u128::from(b ^ KEYS[1]);
+        // Keep the operands: a zero factor would lose the other one.
+        (product as u64 ^ (product >> 64) as u64)
+            .wrapping_add(a.rotate_left(32))
+            .wrapping_add(b)
+    };
+    let word = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().unwrap());
+    let mut state = KEYS[0];
+    let mut chunks = bytes.chunks_exact(16);
+    for chunk in &mut chunks {
+        state = mix(state, word(&chunk[..8]), word(&chunk[8..]));
+    }
+    let mut last = [0; 16];
+    last[..chunks.remainder().len()].copy_from_slice(chunks.remainder());
+    state = mix(state, word(&last[..8]), word(&last[8..]));
+    mix(state, bytes.len() as u64, KEYS[0])
 }
 
 // The key encoding is private to this compiler build, including Rust's
@@ -40,4 +57,20 @@ pub fn write(inputs: &InputFiles, kind: &str, path: &Path, bytes: &[u8]) -> Resu
                 path.display()
             )
         })
+}
+
+#[test]
+fn checksums_depend_on_every_byte_and_the_length() {
+    let mut seen = std::collections::HashSet::new();
+    let mut bytes = vec![0; 67];
+    for len in 0..bytes.len() {
+        assert!(seen.insert(checksum(&bytes[..len])), "{len}");
+    }
+    for at in 0..bytes.len() {
+        for bit in 0..8 {
+            bytes[at] = 1 << bit;
+            assert!(seen.insert(checksum(&bytes)), "{at} {bit}");
+        }
+        bytes[at] = 0;
+    }
 }

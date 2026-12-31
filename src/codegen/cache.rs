@@ -16,7 +16,10 @@ use crate::diag::Error;
 use crate::lexer::{Lexer, Token};
 use crate::stats::Metric;
 
-const MAGIC: &[u8] = b"kqcc\x05";
+const MAGIC: &[u8] = b"kqcc\x06";
+
+// An update whose declarations match the base stores this length only.
+const SAME: u64 = u64::MAX;
 
 // Retain the complete stream of discriminants, lengths and integer fields.
 // A collision in the table hash must never select another function's code.
@@ -288,17 +291,17 @@ fn read_changes(path: &Path, base_sum: &[u8], changes: &mut Vec<u8>) -> io::Resu
     Ok(())
 }
 
-fn decode<'a>(bytes: &'a [u8], header: &[u8]) -> Option<Snapshot<'a>> {
+fn decode<'a>(bytes: &'a [u8], header: &[u8], base: &'a [u8]) -> Option<Snapshot<'a>> {
     let (mut bytes, sum) = bytes.strip_prefix(header)?.split_last_chunk()?;
     if checksum(bytes) != u64::from_le_bytes(*sum) {
         return None;
     }
     let (payload, len) = bytes.split_last_chunk()?;
-    let split = payload
-        .len()
-        .checked_sub(u64::from_le_bytes(*len) as usize)?;
-    let declarations = &payload[split..];
-    bytes = &payload[..split];
+    let declarations;
+    (bytes, declarations) = match u64::from_le_bytes(*len) {
+        SAME => (payload, base),
+        len => payload.split_at(payload.len().checked_sub(len as usize)?),
+    };
     let mut entries = HashMap::new();
     while !bytes.is_empty() {
         let name = read_slice(&mut bytes)?;
@@ -354,16 +357,16 @@ impl<'a> Cache<'a> {
             *base = fs::read(&path)?;
         }
         drop(read);
-        let unpack = |bytes| {
+        let unpack = |bytes, base| {
             Metric::CacheDecode.time(|| {
-                decode(bytes, &pending).unwrap_or_else(|| {
+                decode(bytes, &pending, base).unwrap_or_else(|| {
                     Metric::SnapshotInvalid.add(1);
                     Snapshot::default()
                 })
             })
         };
         let snapshot = if present {
-            unpack(base)
+            unpack(base, &[])
         } else {
             Snapshot::default()
         };
@@ -372,7 +375,7 @@ impl<'a> Cache<'a> {
         let changes = if !snapshot.entries.is_empty() && update.is_file() {
             read_changes(&update, &base[base.len() - 8..], changes)?;
             drop(read);
-            unpack(changes)
+            unpack(changes, snapshot.declarations)
         } else {
             drop(read);
             Snapshot::default()
@@ -636,9 +639,13 @@ impl<'a> Cache<'a> {
                 }
             }
         }
-        self.pending.extend_from_slice(&self.declarations);
-        self.pending
-            .extend((self.declarations.len() as u64).to_le_bytes());
+        let mut len = self.declarations.len() as u64;
+        if update && self.declarations == self.snapshot.declarations {
+            len = SAME;
+        } else {
+            self.pending.extend_from_slice(&self.declarations);
+        }
+        self.pending.extend(len.to_le_bytes());
         let sum = checksum(&self.pending[self.header_len..]);
         self.pending.extend(sum.to_le_bytes());
         if update {
