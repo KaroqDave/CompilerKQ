@@ -1,7 +1,8 @@
 //! Eager dynamic imports. Only writable slots and copies need loader
 //! relocations. All references in executable pages are fixed at link time.
 
-use super::{Address, Definition, Fixup, Linker, ObjectName, Relocation, Target, input};
+use super::library::{Export, Library, Location, Version};
+use super::{Address, Definition, Fixup, Linker, ObjectName, Relocation, Target};
 use crate::{codegen, object};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -9,10 +10,10 @@ use std::path::Path;
 
 #[derive(Default)]
 pub(super) struct Imports {
-    libraries: Vec<&'static str>,
-    exports: HashMap<String, input::Export>,
-    objects: Vec<input::Object>,
-    versions: Vec<input::Version>,
+    libraries: Vec<Library>,
+    versions: Vec<Version>,
+    // Copied objects, by library and location.
+    copies: HashMap<(usize, Location), usize>,
     entries: Vec<Import>,
 }
 
@@ -21,6 +22,7 @@ struct Import {
     slot: usize,
     binding: Binding,
     size: usize,
+    version: u16,
 }
 
 enum Binding {
@@ -47,16 +49,20 @@ impl Imports {
         .map(|dir| Path::new(dir).join(soname))
         .find(|p| p.is_file())
         .ok_or_else(|| format!("cannot find {soname}"))?;
-        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        input::exports(
-            &bytes,
-            soname,
-            &mut self.versions,
-            &mut self.objects,
-            &mut self.exports,
-        )?;
-        self.libraries.push(soname);
+        let library = Library::open(&path, soname, &mut self.versions)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        self.libraries.push(library);
         Ok(())
+    }
+
+    // The first library that exports a name wins, as it does at run time.
+    fn find(&self, name: &str) -> Result<Option<(usize, Export)>, String> {
+        for (i, library) in self.libraries.iter().enumerate() {
+            if let Some(export) = library.find(name)? {
+                return Ok(Some((i, export)));
+            }
+        }
+        Ok(None)
     }
 
     pub(super) fn add<'a>(
@@ -73,12 +79,11 @@ impl Imports {
         }
         let wrapper = name == "atexit";
         let symbol = if wrapper { "__cxa_atexit" } else { name };
-        let export = self
-            .exports
-            .get(symbol)
+        let (library, export) = self
+            .find(symbol)?
             .ok_or_else(|| format!("undefined reference to '{name}'"))?;
-        let (address, kind) = if let Some(index) = export.object {
-            let slot = self.copy_object(linker, index, symbol)?;
+        let (address, kind) = if let Some(location) = export.object {
+            let slot = self.copy_object(linker, (library, location), symbol)?;
             (Address::Data(slot), 1)
         } else {
             let slot = linker.slot(8, 8);
@@ -95,6 +100,7 @@ impl Imports {
                 slot,
                 binding: Binding::Function(if wrapper { 0 } else { stub.value(0, 0) }),
                 size: 0,
+                version: export.version,
             });
             (stub, 2)
         };
@@ -115,14 +121,33 @@ impl Imports {
     fn copy_object(
         &mut self,
         linker: &mut Linker<'_>,
-        index: usize,
+        object: (usize, Location),
         symbol: &str,
     ) -> Result<usize, String> {
-        let object = &mut self.objects[index];
-        if let Some(slot) = object.slot {
+        if let Some(&slot) = self.copies.get(&object) {
             return Ok(slot);
         }
-        let size = object.size;
+        let library = &self.libraries[object.0];
+        let mut names = Vec::new();
+        let mut size = None;
+        for (index, name) in library.aliases(object.1)? {
+            // Skip old versions and names that an earlier library defines.
+            let Some((owner, export)) = self.find(name)? else {
+                continue;
+            };
+            if owner != object.0 || export.symbol != index {
+                continue;
+            }
+            // A single copy can only represent aliases of the same size.
+            let same = library.size(index)?;
+            size = Some(if size.is_none_or(|size| size == same) {
+                same
+            } else {
+                0
+            });
+            names.push((name.to_owned(), export.version));
+        }
+        let size = size.unwrap_or(0);
         if size == 0 {
             return Err(format!("unknown size of imported object '{symbol}'"));
         }
@@ -130,8 +155,8 @@ impl Imports {
         // never names (e.g. __environ for environ). Publish every name
         // at the same address, with just one R_X86_64_COPY.
         let slot = linker.slot(size, 64);
-        object.slot = Some(slot);
-        for name in object.names.drain(..) {
+        self.copies.insert(object, slot);
+        for (name, version) in names {
             if linker.definitions.contains_key(name.as_str()) {
                 continue;
             }
@@ -145,6 +170,7 @@ impl Imports {
                 slot,
                 binding,
                 size,
+                version,
             });
         }
         Ok(slot)
@@ -163,7 +189,7 @@ impl Imports {
         };
         let mut tags = Vec::<(u64, u64)>::new();
         for lib in &self.libraries {
-            tags.push((1, string(lib) as u64)); // DT_NEEDED
+            tags.push((1, string(lib.soname) as u64)); // DT_NEEDED
         }
 
         data.resize(data.len().next_multiple_of(8), 0);
@@ -200,11 +226,7 @@ impl Imports {
         for word in [1, n + 1, 1, 0].into_iter().chain(2..=n).chain([0]) {
             data.extend(word.to_le_bytes());
         }
-        let indices: Vec<_> = self
-            .entries
-            .iter()
-            .map(|e| self.exports[&e.name].version)
-            .collect();
+        let indices: Vec<_> = self.entries.iter().map(|e| e.version).collect();
         if indices.iter().any(|&v| v > 1) {
             tags.push((0x6fff_fff0, base + data.len() as u64)); // DT_VERSYM
             data.extend(0u16.to_le_bytes());
@@ -215,7 +237,7 @@ impl Imports {
             tags.push((0x6fff_fffe, base + data.len() as u64)); // DT_VERNEED
             let mut count = 0;
             let mut last = 0;
-            for library in self.libraries {
+            for library in self.libraries.iter().map(|l| l.soname) {
                 let needed: Vec<_> = self
                     .versions
                     .iter()

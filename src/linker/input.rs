@@ -2,16 +2,13 @@
 //! to the input file until an allocated section is placed in the image.
 
 use super::{Address, Definition, Fixup, Linker, ObjectName, Relocation, Target};
-use std::collections::HashMap;
 
 const SHT_PROGBITS: u32 = 1;
 const SHT_SYMTAB: u32 = 2;
-const SHT_STRTAB: u32 = 3;
+pub(super) const SHT_STRTAB: u32 = 3;
 const SHT_RELA: u32 = 4;
 const SHT_NOBITS: u32 = 8;
 const SHT_REL: u32 = 9;
-const SHT_DYNSYM: u32 = 11;
-const SHT_GNU_VERSYM: u32 = 0x6fff_ffff;
 const SHF_WRITE: u64 = 1;
 const SHF_ALLOC: u64 = 2;
 const SHF_GROUP: u64 = 0x200;
@@ -20,22 +17,22 @@ const SHF_COMPRESSED: u64 = 0x800;
 const SHF_EXECINSTR: u64 = 4;
 
 // Callers take fields only from complete fixed-size records.
-fn half(record: &[u8], at: usize) -> u16 {
+pub(super) fn half(record: &[u8], at: usize) -> u16 {
     u16::from_le_bytes(record[at..at + 2].try_into().unwrap())
 }
-fn word(record: &[u8], at: usize) -> u32 {
+pub(super) fn word(record: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(record[at..at + 4].try_into().unwrap())
 }
-fn long(record: &[u8], at: usize) -> u64 {
+pub(super) fn long(record: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(record[at..at + 8].try_into().unwrap())
 }
-fn slice(bytes: &[u8], at: u64, size: u64) -> Result<&[u8], String> {
+pub(super) fn slice(bytes: &[u8], at: u64, size: u64) -> Result<&[u8], String> {
     bytes
         .get(at as usize..)
         .and_then(|b| b.get(..size as usize))
         .ok_or_else(|| "truncated ELF file".into())
 }
-fn name(strings: &[u8], offset: u32) -> Result<&str, String> {
+pub(super) fn name(strings: &[u8], offset: u32) -> Result<&str, String> {
     let tail = strings
         .get(offset as usize..)
         .ok_or("invalid ELF string offset")?;
@@ -46,6 +43,21 @@ fn name(strings: &[u8], offset: u32) -> Result<&str, String> {
     std::str::from_utf8(&tail[..end]).map_err(|_| "invalid symbol name".into())
 }
 
+pub(super) fn check_header(bytes: &[u8], kind: u16) -> Result<(), String> {
+    if bytes.len() < 64
+        || !bytes.starts_with(b"\x7fELF\x02\x01\x01")
+        || half(bytes, 16) != kind
+        || half(bytes, 18) != 62
+        || word(bytes, 20) != 1
+        || half(bytes, 52) != 64
+        || half(bytes, 58) != 64
+        || half(bytes, 60) == 0
+    {
+        return Err("expected an x86-64 ELF file of the correct type".into());
+    }
+    Ok(())
+}
+
 struct Elf<'a> {
     bytes: &'a [u8],
     sections: Vec<&'a [u8]>,
@@ -53,17 +65,7 @@ struct Elf<'a> {
 
 impl<'a> Elf<'a> {
     fn parse(bytes: &'a [u8], kind: u16) -> Result<Self, String> {
-        if bytes.len() < 64
-            || !bytes.starts_with(b"\x7fELF\x02\x01\x01")
-            || half(bytes, 16) != kind
-            || half(bytes, 18) != 62
-            || word(bytes, 20) != 1
-            || half(bytes, 52) != 64
-            || half(bytes, 58) != 64
-            || half(bytes, 60) == 0
-        {
-            return Err("expected an x86-64 ELF file of the correct type".into());
-        }
+        check_header(bytes, kind)?;
         let headers = slice(bytes, long(bytes, 40), u64::from(half(bytes, 60)) * 64)?;
         Ok(Self {
             bytes,
@@ -280,126 +282,4 @@ impl<'a> Linker<'a> {
         }
         Ok(())
     }
-}
-
-pub(super) struct Version {
-    pub library: &'static str,
-    pub name: String,
-    pub hash: u32,
-}
-
-pub(super) struct Export {
-    pub object: Option<usize>,
-    pub version: u16,
-}
-
-pub(super) struct Object {
-    pub size: usize,
-    pub names: Vec<String>,
-    pub slot: Option<usize>,
-}
-
-/// An unversioned lookup can bind to a compatibility implementation.
-/// Translate each library's version indices to executable-wide indices.
-pub(super) fn exports(
-    bytes: &[u8],
-    library: &'static str,
-    versions: &mut Vec<Version>,
-    objects: &mut Vec<Object>,
-    out: &mut HashMap<String, Export>,
-) -> Result<(), String> {
-    const SHT_GNU_VERDEF: u32 = 0x6fff_fffd;
-    let elf = Elf::parse(bytes, 3)?;
-    let mut indices = HashMap::new();
-    if let Some(section) = elf.sections.iter().find(|s| word(s, 4) == SHT_GNU_VERDEF) {
-        let strings = elf.strings(word(section, 40))?;
-        let mut records = elf.contents(section)?;
-        loop {
-            let def = slice(records, 0, 20)?;
-            let index = half(def, 4);
-            let aux = slice(records, u64::from(word(def, 12)), 8)?;
-            let version = name(strings, word(aux, 0))?;
-            if index > 1 && version != "GLIBC_PRIVATE" {
-                // 0 and 1 designate local and unversioned symbols.
-                if versions.len() >= 0x7ffe {
-                    return Err("too many symbol versions".into());
-                }
-                indices.insert(index, versions.len() as u16 + 2);
-                versions.push(Version {
-                    library,
-                    name: version.to_owned(),
-                    hash: word(def, 8),
-                });
-            }
-            let next = word(def, 16);
-            if next == 0 {
-                break;
-            }
-            records = records
-                .get(next as usize..)
-                .ok_or("invalid version definition")?;
-        }
-    }
-    let table = elf
-        .sections
-        .iter()
-        .find(|s| word(s, 4) == SHT_DYNSYM)
-        .ok_or("missing dynamic symbols")?;
-    let strings = elf.strings(word(table, 40))?;
-    let versions = elf
-        .sections
-        .iter()
-        .find(|s| word(s, 4) == SHT_GNU_VERSYM)
-        .map(|s| elf.contents(s))
-        .transpose()?;
-    // Addresses identify aliases only within one shared library.
-    let mut locations = HashMap::new();
-    for (i, sym) in elf.table(table, 24)?.chunks_exact(24).enumerate() {
-        if half(sym, 6) == 0 || !matches!(sym[4] >> 4, 1 | 2) || sym[5] & 3 != 0 {
-            continue;
-        }
-        let version = if let Some(v) = versions {
-            match half(slice(v, (i * 2) as u64, 2)?, 0) {
-                1 => 1,
-                index => {
-                    // Hidden versions have the high bit set and won't match.
-                    let Some(&v) = indices.get(&index) else {
-                        continue;
-                    };
-                    v
-                }
-            }
-        } else {
-            1
-        };
-        let symbol = name(strings, word(sym, 0))?;
-        let std::collections::hash_map::Entry::Vacant(entry) = out.entry(symbol.to_owned()) else {
-            continue;
-        };
-        let object = match sym[4] & 15 {
-            1 => {
-                let size = long(sym, 16) as usize;
-                let location = (half(sym, 6), long(sym, 8));
-                let index = *locations.entry(location).or_insert_with(|| {
-                    objects.push(Object {
-                        size,
-                        names: Vec::new(),
-                        slot: None,
-                    });
-                    objects.len() - 1
-                });
-                let object = &mut objects[index];
-                // A single copy can only represent aliases of the same size.
-                if object.size != size {
-                    object.size = 0;
-                }
-                object.names.push(symbol.to_owned());
-                Some(index)
-            }
-            2 | 10 => None,
-            _ => continue,
-        };
-        entry.insert(Export { object, version });
-    }
-    Ok(())
 }

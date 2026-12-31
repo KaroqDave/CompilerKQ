@@ -4,6 +4,7 @@
 mod archive;
 mod dynamic;
 mod input;
+mod library;
 
 use crate::{codegen, elf};
 use std::collections::{HashMap, HashSet};
