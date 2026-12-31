@@ -27,7 +27,7 @@ gcc and clang.
 | [**KQ Flow**](HISTORY.md#streaming-preprocessing) | Available | Feeds the parser tokens in batches. An early syntax error can stop preprocessing before it reaches the rest of the file. |
 | [**KQ Header Tape**](HISTORY.md#shared-header-scanning) | Available | Shares scanned header tokens across source files while each file applies its own macros and conditional directives. |
 | [**KQ Ripple**](HISTORY.md#step-59-kq-ripple) | Available | Traces a change in a macro or declaration to the functions rebuilt and the objects that changed. |
-| [**KQ Capsule**](HISTORY.md#step-60-kq-capsule) | Available | Reuses a compiled function when its body and dependencies still match, even if several unrelated declarations changed. |
+| [**KQ Capsule**](HISTORY.md#step-60-kq-capsule) | Available | Reuses a compiled function when its body and dependencies still match, even if other declarations changed. |
 | [**KQ Replay**](HISTORY.md#step-79-kq-replay) | Available | Applies the macros and declarations recorded from a shared header in one step when the macros it tests have the same state. |
 
 In the [Redis rebuild test](HISTORY.md#step-66-parsing-after-header-edits),
@@ -298,7 +298,8 @@ syscall
   check reuse and compare the output with a clean build.
   [KQ Capsule](HISTORY.md#step-60-kq-capsule) can skip bodies
   across [multiple changes](HISTORY.md#step-64-multiple-declaration-edits)
-  to unrelated scalar declarations, typedefs and prototypes.
+  to declarations. It parses only the functions that
+  [depend on them](HISTORY.md#step-80-declaration-dependencies).
   Add [`--ripple`](HISTORY.md#step-59-kq-ripple) to both builds
   to trace dependencies, see which functions needed parsing or new code
   and check whether each output changed.
@@ -664,7 +665,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–79 are done and v0.1.0 is released. [ROADMAP.md](ROADMAP.md) lists
+Steps 1–80 are done and v0.1.0 is released. [ROADMAP.md](ROADMAP.md) lists
 the open steps for v0.2.0 and what is not planned. [HISTORY.md](HISTORY.md)
 has the completed steps with their measurements.
 

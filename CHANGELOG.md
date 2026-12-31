@@ -19,6 +19,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Reuse function bodies after more [declaration changes](HISTORY.md#step-80-declaration-dependencies)
+  in `--incremental` builds. A new field, enumerator, prototype or
+  parameter type affects only the functions that depend on it.
+
 - Extend [KQ Replay](HISTORY.md#step-79-kq-replay) to function-like
   macros, conditionals, `#undef`, `#pragma once`, declarations and headers
   of any size, including the macros in system headers. Compiling Git and

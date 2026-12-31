@@ -7,6 +7,7 @@ mod dependencies;
 mod diag;
 mod elf;
 mod extended;
+mod hash;
 mod lexer;
 mod linker;
 mod linux;

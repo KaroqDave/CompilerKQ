@@ -9,11 +9,11 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+use super::edits::Edits;
 use super::{Ast, Codegen, DataRef, ExprId, FuncId, Function};
 use crate::cache::{checksum, header};
 use crate::diag::Error;
 use crate::lexer::{Lexer, Token};
-use crate::ripple::Edits;
 use crate::stats::Metric;
 
 const MAGIC: &[u8] = b"kqcc\x05";
@@ -196,7 +196,7 @@ struct Snapshot<'a> {
     declarations: &'a [u8],
     mismatch: bool,
     cursor: usize,
-    edits: Edits,
+    edits: Edits<'a>,
 }
 
 impl<'a> Snapshot<'a> {
@@ -219,22 +219,22 @@ impl<'a> Snapshot<'a> {
             self.mismatch = true;
             return;
         };
-        let history = &self.declarations[..self.cursor];
+        let mut history = &self.declarations[..self.cursor];
         self.cursor = self.declarations.len() - old.len();
-        if previous == current {
-            self.mismatch = self.edits.referenced(current);
-            return;
+        if self.edits.is_empty() {
+            if previous == current {
+                return;
+            }
+            // Index the shared history only once an edit needs it.
+            while !history.is_empty() {
+                let record = read_slice(&mut history);
+                if record.and_then(|r| self.edits.retain(r)).is_none() {
+                    self.mismatch = true;
+                    return;
+                }
+            }
         }
-        // Only file-scope declarations have parser-confirmed boundaries.
-        fn split(mut chunk: &[u8]) -> Option<(&[u8], &[u8])> {
-            chunk = chunk.strip_prefix(&[0])?;
-            let starts = read_slice(&mut chunk)?;
-            Some((starts, chunk))
-        }
-        self.mismatch = match (split(previous), split(current)) {
-            (Some(old), Some(new)) => !self.edits.compare(history, old, new),
-            _ => true,
-        };
+        self.mismatch = self.edits.compare(previous, current).is_none();
     }
 }
 
@@ -256,7 +256,7 @@ pub struct Cache<'a> {
     targets: Vec<u8>,
 }
 
-fn read_slice<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
+pub(super) fn read_slice<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
     let (len, rest) = input.split_first_chunk()?;
     let (value, rest) = rest.split_at_checked(u64::from_le_bytes(*len) as usize)?;
     *input = rest;
@@ -457,6 +457,7 @@ impl<'a> Cache<'a> {
             }
             if snapshot.mismatch
                 || entry.prefix != snapshot.cursor
+                || snapshot.edits.changed(name.as_bytes())
                 || snapshot.edits.referenced(entry.body)
             {
                 miss = Metric::BodyContext;

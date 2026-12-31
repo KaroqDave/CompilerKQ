@@ -3004,7 +3004,7 @@ fn capsules_check_both_sides_of_multiple_edits() {
             "layout",
             source,
             &changed.replace("int value;", "int pad; int value;"),
-            0,
+            1,
         ),
         (
             "type",
@@ -3023,6 +3023,144 @@ fn capsules_check_both_sides_of_multiple_edits() {
             check_incremental_object(&dir, 3);
             incremental_build(&dir, &["input.c"], 3, 3);
             assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(42));
+        }
+    }
+}
+
+// Follow each edit through typedefs, objects and records to the functions
+// that depend on it. Everything else must keep its code.
+#[test]
+fn capsules_follow_layouts_types_and_signatures() {
+    let header = include_str!("run/pp/capsule_layout.h");
+    let source = include_str!("run/capsule_layout.c");
+    let include = "#include \"pp/capsule_layout.h\"\n";
+    let base = source.replace(include, header);
+    let unrelated = "struct Extra { unsigned bits : 3, : 2; const char *text[4]; };
+typedef struct Extra *(*Make)(struct Extra *, int (*)(void));
+extern struct Extra *make(const struct Extra *from, unsigned long, ...), *spare;
+_Static_assert(sizeof(struct Extra) == 40, \"size\");
+union { int word; float real; } either;
+";
+    for (name, old, new, skipped) in [
+        ("field", "{ int first;", "{ long pad; int first;", 4),
+        ("node", "*next;", "*next; int depth;", 5),
+        ("enumerator", "Red,", "Red, Blue,", 6),
+        ("constant", "= 3", "= 4", 6),
+        (
+            "unrelated",
+            "enum Color",
+            &format!("{unrelated}enum Color"),
+            7,
+        ),
+        (
+            "forward",
+            "struct Record {",
+            "struct Node;\nstruct Record {",
+            5,
+        ),
+        (
+            "earlier",
+            "struct Record {",
+            "extern struct Record *early;\nstruct Record {",
+            4,
+        ),
+        ("signature", "plain(int x)", "plain(long x)", 5),
+        (
+            "alias",
+            "typedef struct Record Alias;\nAlias",
+            "typedef long Alias;\nstruct Record",
+            4,
+        ),
+        (
+            "complete",
+            "enum Color",
+            "struct Record2 { int a; };\nenum Color",
+            7,
+        ),
+        ("list", "Alias shared;", "Alias shared, *front;", 5),
+        ("static", "enum Color", "static int filler;\nenum Color", 0),
+        ("data", "enum Color", "int filler = 1;\nenum Color", 0),
+        ("shadow", "enum Color", "int last;\nenum Color", 6),
+        (
+            "parameter",
+            "enum Color",
+            "int other(int last);\nenum Color",
+            7,
+        ),
+    ] {
+        let changed = base.replacen(old, new, 1);
+        assert_ne!(base, changed, "{name}");
+        for (prefix, before, after) in [
+            ("", &base, &changed),
+            ("", &changed, &base),
+            ("#define STREAM 1\n", &base, &changed),
+            ("#define STREAM 1\n", &changed, &base),
+        ] {
+            let dir = incremental_dir(&format!("layout-{name}"));
+            let file = dir.join("input.c");
+            fs::write(&file, format!("{prefix}{before}")).unwrap();
+            check_incremental_object(&dir, 0);
+            fs::write(&file, format!("{prefix}{after}")).unwrap();
+            check_incremental_object(&dir, skipped);
+            check_incremental_object(&dir, 7);
+        }
+    }
+}
+
+#[test]
+fn capsules_reparse_when_an_earlier_use_can_change() {
+    for (before, after, body) in [
+        // Static data must not move under the code that follows it.
+        (
+            "struct S { int a; }; static struct S s = {1}; static int v = 7;",
+            "struct S { int a, b; }; static struct S s = {1}; static int v = 7;",
+            "int g(void) { return v; }",
+        ),
+        (
+            "struct S; struct S *get(void); struct S { int a, b; };",
+            "struct S; struct S *get(void); struct S { int b, a; };",
+            "int g(void) { return get()->a; }",
+        ),
+        // Completing a record changes what an earlier pointer can do.
+        (
+            "struct S; extern struct S *p; int f(void) { return 1; }",
+            "struct S; extern struct S *p; int f(void) { return 1; } struct S { int a, b; };",
+            "int g(void) { return p != 0; }",
+        ),
+        // A tag in a prototype isn't the one at file scope.
+        (
+            "int f(struct S *); struct S *h(void); int k(struct S *);",
+            "int f(struct S *); int k(struct S *);",
+            "int g(void) { return 2; }",
+        ),
+        // The object keeps its name but not its size.
+        (
+            "typedef int T; extern T values[4]; int f(void) { return sizeof values; }",
+            "typedef long T; extern T values[4]; int f(void) { return sizeof values; }",
+            "int g(void) { return sizeof values[0]; }",
+        ),
+        (
+            "enum { N = 2 }; struct A { char data[N]; }; struct B { struct A a[2]; int x; };",
+            "enum { N = 8 }; struct A { char data[N]; }; struct B { struct A a[2]; int x; };",
+            "int g(struct B *b) { return b->x; }",
+        ),
+    ] {
+        for prefix in ["", "#define STREAM 1\n"] {
+            let dir = incremental_dir("capsule-earlier");
+            let file = dir.join("input.c");
+            for text in [before, after, before] {
+                fs::write(&file, format!("{prefix}{text}\n{body}\n")).unwrap();
+                let clean = driver(&dir, &["-c", "input.c", "-o", "clean.o"]);
+                let cached = driver(&dir, &["--incremental", "cache", "-c", "input.c"]);
+                assert_eq!(cached, clean, "{text}");
+                if clean.status.success() {
+                    assert_eq!(
+                        fs::read(dir.join("input.o")).unwrap(),
+                        fs::read(dir.join("clean.o")).unwrap(),
+                        "{text}"
+                    );
+                }
+            }
         }
     }
 }

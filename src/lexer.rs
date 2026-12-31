@@ -296,7 +296,7 @@ impl<'a, 'input> Lexer<'a, 'input> {
         Ok(token)
     }
 
-    fn next_source_token(&mut self) -> Result<Token, Error> {
+    pub(crate) fn next_source_token(&mut self) -> Result<Token, Error> {
         self.skip_trivia()?;
         let start = self.pos;
         let Some(&c) = self.src.get(start) else {

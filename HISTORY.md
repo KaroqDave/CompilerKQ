@@ -419,6 +419,10 @@ peak memory and cache size, including the cost on a clean build.
       headers to replay. Check macro state, include order, scope and
       diagnostics before enabling each case.
       [Results](#step-79-kq-replay).
+- [x] **80. Extend KQ Capsule.** Reuse more function bodies across
+      declaration changes. Reparse when a type, layout or symbol
+      dependency cannot be validated.
+      [Results](#step-80-declaration-dependencies).
 
 ## Measurements and results
 
@@ -2641,6 +2645,51 @@ Builds with one source per invocation do not share headers and are
 unaffected. The [condition tests](tests/suite.rs) replay
 [one header](tests/run/pp/replay_config.h) under 11 macro environments
 and compare objects and diagnostics with separate compilations.
+
+#### Step 80 Declaration dependencies
+
+KQ Capsule used to accept only added or removed scalar declarations
+whose names appeared nowhere else in the file. It now
+[follows an edit](src/codegen/edits.rs) through the declarations. A
+changed record affects the typedefs that name it, then the objects,
+prototypes and records that use those typedefs. A function is parsed
+again if its body or signature uses an affected name. Every other body
+keeps its code.
+
+The walk covers records, enumerations, typedefs, prototypes, function
+signatures and objects without an initialiser, including several
+declarators in one declaration. It returns to earlier declarations when
+an edit completes a record that they already pointed to. kqcc parses the
+remaining functions if an edit could move static data, affects a body
+that later code depends on or has an unknown form. It also stops after
+32 changed declarations.
+
+These builds added a prototype with parameters or a record field to a
+shared header in each project. The counts are function bodies that had
+to be parsed because of a declaration change. Every object matched a
+clean build.
+
+| Project | Edit | Before | After | Bodies reused across the edit |
+|---|---|---:|---:|---:|
+| Git | prototype | 24,584 | 0 | 24,277 |
+| Git | field in `oid_array` | 2,771 | 455 | 2,316 |
+| Redis | prototype | 2,911 | 0 | 2,911 |
+| Redis | field in `redisDb` | 2,911 | 2,082 | 829 |
+| BusyBox | prototype | 6,367 | 0 | 6,367 |
+| BusyBox | field in `bb_uidgid_t` | 6,367 | 72 | 6,295 |
+
+The effect on build time is small. Declarations from headers account for
+most of the parsing time, and following an edit costs about as much as
+parsing the bodies it saves. In single timing rounds, the prototype edits
+took between 17% less time and 5% more than a clean build. The field
+edits took between 77% less and 7% more, depending on how many files
+include the header.
+
+Run `cargo test capsules`. The tests apply 15 edits to
+[one header](tests/run/pp/capsule_layout.h) in both directions, as raw
+source and as expanded tokens, and check how many bodies are skipped.
+Others cover completed records, prototype-scoped tags and static data
+that moves.
 
 #### Step 17 benchmarks
 

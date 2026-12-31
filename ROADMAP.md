@@ -15,9 +15,6 @@ flags and source changes each one still needs.
 
 ### Faster incremental compilation
 
-- [ ] **80. Extend KQ Capsule.** Reuse more function bodies across
-      declaration changes. Reparse when a type, layout or symbol
-      dependency cannot be validated.
 - [ ] **81. Restore objects with `-MMD`.** Save enough information to
       regenerate Make dependencies on cache hits. Check header edits,
       missing dependency files and changes to output names and targets.
