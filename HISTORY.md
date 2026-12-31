@@ -415,6 +415,10 @@ peak memory and cache size, including the cost on a clean build.
       lookup results where safe. Test edits, replaced files and changes
       in include search order against clean builds.
       [Results](#step-78-header-reads).
+- [x] **79. Extend KQ Replay.** Use the profiles to choose more complex
+      headers to replay. Check macro state, include order, scope and
+      diagnostics before enabling each case.
+      [Results](#step-79-kq-replay).
 
 ## Measurements and results
 
@@ -2597,6 +2601,46 @@ The [stamp tests](tests/suite.rs) write a header 20 times in quick
 succession, restore its modification time, replace it by renaming and
 turn it into a directory. The include-order tests from
 [step 55](#step-55-whole-file-validation) still pass unchanged.
+
+#### Step 79 KQ Replay
+
+The profiles from [step 77](#step-77-incremental-profiles) put most
+preprocessing time in headers. A multi-file build already shares their
+tokens, but still ran every directive in each source file. The earlier
+[replay](#step-61-kq-replay) needed a one-page user header made up of
+numeric macros and simple typedefs. It applied to 52 of 153,024
+repeated BusyBox includes.
+
+kqcc now records a header while the first source file processes it. The
+recording holds the macros the header tested and their definitions, the
+macros it defined and undefined, and the tokens of its declarations.
+Another source file applies the changes at once if every tested macro
+has the same definition or is still undefined. An `#if` also depends on
+each macro its operands expand to.
+
+Recording stops before the first line that depends on more than macro
+state. Nested includes, redefinitions, warnings, macro expansions in
+declarations and `##` or `__has_include` in a condition all stop it.
+System declarations stop it too because they pass through a filter that
+depends on the types of each source file. A replay continues from that
+line with the same guard and conditional state, so diagnostics keep
+their order and location.
+
+This table compares one `-c -j1` invocation per project before and after
+the change, using the largest group of sources with the same flags. Each
+cell is the median of five wall times in milliseconds. All objects
+matched.
+
+| Project | Files | Before | After | Headers replayed |
+|---|---:|---:|---:|---:|
+| Git | 362 | 4,160 | 3,825 (-8.1%) | 78,037 |
+| Redis | 93 | 1,006 | 937 (-6.8%) | 11,658 |
+| BusyBox | 567 | 6,503 | 5,619 (-13.6%) | 105,309 |
+
+Builds with one source per invocation do not share headers and are
+unaffected. The [condition tests](tests/suite.rs) replay
+[one header](tests/run/pp/replay_config.h) under 11 macro environments
+and compare objects and diagnostics with separate compilations.
 
 #### Step 17 benchmarks
 

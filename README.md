@@ -28,7 +28,7 @@ gcc and clang.
 | [**KQ Header Tape**](HISTORY.md#shared-header-scanning) | Available | Shares scanned header tokens across source files while each file applies its own macros and conditional directives. |
 | [**KQ Ripple**](HISTORY.md#step-59-kq-ripple) | Available | Traces a change in a macro or declaration to the functions rebuilt and the objects that changed. |
 | [**KQ Capsule**](HISTORY.md#step-60-kq-capsule) | Available | Reuses a compiled function when its body and dependencies still match, even if several unrelated declarations changed. |
-| [**KQ Replay**](HISTORY.md#step-61-kq-replay) | Available | Replays numeric macros and simple typedefs from eligible shared user headers in a multi-file build. |
+| [**KQ Replay**](HISTORY.md#step-79-kq-replay) | Available | Applies the macros and declarations recorded from a shared header in one step when the macros it tests have the same state. |
 
 In the [Redis rebuild test](HISTORY.md#step-66-parsing-after-header-edits),
 changing one macro in `server.h` affected 4 of 137 object files.
@@ -285,10 +285,10 @@ syscall
   limit. Each file has its own preprocessor, parser and code generator.
   A [single input](HISTORY.md#step-68-startup-and-output-replacement)
   can use the main thread when the stack limit permits it.
-  [KQ Replay](HISTORY.md#step-61-kq-replay) reuses simple typedefs
-  and numeric macro definitions from small shared user headers when
-  their inputs match. It also recognises [guarded headers](HISTORY.md#step-65-guarded-and-nested-headers)
-  and resolves nested includes again after restoring an opening guard.
+  [KQ Replay](HISTORY.md#step-79-kq-replay) applies the macros and
+  declarations recorded from a shared header when the macros it tests
+  match. It stops before a nested include, warning or macro expansion
+  and processes the rest of the header normally.
 - **Incremental compilation** with `--incremental <dir>`. Skip parsing
   unchanged function bodies when their dependencies match. Restore [string literals](HISTORY.md#step-66-parsing-after-header-edits)
   at their original offsets. For bodies parsed again, reuse machine
@@ -477,7 +477,7 @@ Preprocessing with `-E` bypasses the disk cache.
 | `functions reused` | Functions that reused machine code, including those parsed again. |
 | `function bodies skipped` | Reused functions whose bodies also skipped parsing. |
 | `capsules reused` | Skipped bodies that survived independent declaration changes. |
-| `headers replayed` | Full header replays and opening guards replayed before nested includes in the same multi-file invocation. |
+| `headers replayed` | Headers replayed in full or up to a line that needs normal processing, within the same multi-file invocation. |
 
 On an object miss, kqcc checks declarations, references and body input before skipping a
 function. A body that defines static locals or declares external symbols
@@ -664,7 +664,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–78 are done and v0.1.0 is released. [ROADMAP.md](ROADMAP.md) lists
+Steps 1–79 are done and v0.1.0 is released. [ROADMAP.md](ROADMAP.md) lists
 the open steps for v0.2.0 and what is not planned. [HISTORY.md](HISTORY.md)
 has the completed steps with their measurements.
 

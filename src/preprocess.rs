@@ -22,7 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tape::{Contents, Reader, Text};
+use tape::{Contents, Reader, Recorder, Text};
 use tokens::{Spelling, is_ident, tokenize};
 use validation::Stamp;
 
@@ -194,6 +194,7 @@ impl Preprocessor<'_> {
     }
 }
 
+#[derive(Clone)]
 struct Group {
     parent: bool,
     taken: bool,
@@ -204,11 +205,13 @@ struct Group {
 
 // Only commit a guard after seeing the entire file. A second outer
 // branch or any tokens outside the group can matter on the next include.
+#[derive(Clone, Default)]
 enum Guard {
     Start,
-    Ifndef(String),
-    Defined(String),
-    Closed(String),
+    Ifndef(Spelling),
+    Defined(Spelling),
+    Closed(Spelling),
+    #[default]
     None,
 }
 
@@ -221,18 +224,15 @@ impl Guard {
         };
         match self {
             Start if directive == b"ifndef" && line.len() == 3 => {
-                *self = Ifndef(line[2].text.to_string());
+                *self = Ifndef(line[2].text.clone());
             }
             Ifndef(name)
-                if directive == b"define"
-                    && line
-                        .get(2)
-                        .is_some_and(|t| t.text.as_bytes() == name.as_bytes()) =>
+                if directive == b"define" && line.get(2).is_some_and(|t| t.text == *name) =>
             {
-                *self = Defined(std::mem::take(name));
+                *self = Defined(name.clone());
             }
             Defined(_) if depth > 1 => {}
-            Defined(name) if directive == b"endif" => *self = Closed(std::mem::take(name)),
+            Defined(name) if directive == b"endif" => *self = Closed(name.clone()),
             Defined(_) if !matches!(directive, b"else" | b"elif") => {}
             _ => *self = None,
         }
@@ -255,24 +255,30 @@ struct FileInput {
     groups: Vec<Group>,
     line: Vec<Token>,
     boundary: bool,
+    system: bool,
+    recorder: Option<Box<Recorder>>,
 }
 
 impl FileInput {
     // A directive ends the current rescan. Leave it for the driver so it
     // cannot change the macro environment underneath a pending replacement.
     #[inline(always)]
-    fn next(&mut self, source: &Source) -> Result<Option<Token>, Failure> {
+    fn next(&mut self, source: &Source, macros: &Macros) -> Result<Option<Token>, Failure> {
         if self.boundary {
             return Ok(None);
         }
         if self.line.is_empty() {
-            self.scan(source)?;
+            self.scan(source, macros)?;
         }
         Ok(if self.boundary { None } else { self.line.pop() })
     }
 
-    fn scan(&mut self, source: &Source) -> Result<(), Failure> {
+    fn scan(&mut self, source: &Source, macros: &Macros) -> Result<(), Failure> {
         while self.line.is_empty() {
+            if let Some(recorder) = &mut self.recorder {
+                recorder.mark = self.lines.mark();
+                recorder.guard = self.guard.clone();
+            }
             if !Metric::Tokenize.time(|| {
                 self.lines
                     .next(&source.contents, self.groups.last(), &mut self.line)
@@ -291,10 +297,22 @@ impl FileInput {
                 self.boundary = true;
                 return Ok(());
             }
+            if let Some(recorder) = &mut self.recorder {
+                if !recorder.tokens(&self.line, macros, self.system) {
+                    self.stop_recording(source, &[]);
+                }
+            }
             self.line[0].space = true;
             self.line.reverse();
         }
         Ok(())
+    }
+
+    // Publish what came before the current line.
+    fn stop_recording(&mut self, source: &Source, aliases: &[crate::types::Ty]) {
+        if let Some(recorder) = self.recorder.take() {
+            recorder.finish(&source.contents, Some(&self.groups), aliases);
+        }
     }
 }
 
@@ -308,7 +326,7 @@ pub struct Preprocessor<'a> {
     rescan: macros::Rescan,
     macros: Macros,
     once: HashSet<PathBuf>,
-    guards: HashMap<PathBuf, String>,
+    guards: HashMap<PathBuf, Spelling>,
     local_headers: HashMap<PathBuf, Rc<Text>>,
     found_headers: std::cell::RefCell<HashMap<String, (PathBuf, bool)>>,
     headers: headers::Declarations,
@@ -578,6 +596,8 @@ impl<'a> Preprocessor<'a> {
                 groups: Vec::new(),
                 line: Vec::new(),
                 boundary: false,
+                system,
+                recorder: None,
             },
         }
     }
@@ -592,7 +612,7 @@ impl<'a> Preprocessor<'a> {
             // go through the declaration filter, even in this fast path.
             if !raw && self.rescan.idle() && !input.boundary {
                 if input.line.is_empty() {
-                    input.scan(source)?;
+                    input.scan(source, &self.macros)?;
                 }
                 if !input.boundary {
                     while let Some(t) = input.line.last() {
@@ -631,7 +651,7 @@ impl<'a> Preprocessor<'a> {
             };
             let mut next = || {
                 self.rescan
-                    .next(&self.macros, &builtins, || input.next(source))
+                    .next(&self.macros, &builtins, || input.next(source, &self.macros))
             };
             let Some(token) = next()? else {
                 if self.output.last_line.take().is_some() {
@@ -672,19 +692,33 @@ impl<'a> Preprocessor<'a> {
         let mut frame = self.stack.pop().unwrap();
         let input = &mut frame.input;
         if !input.line.is_empty() {
+            if let Some(recorder) = &mut input.recorder {
+                if !recorder.directive(&input.line, &input.groups, &self.macros) {
+                    let source = &self.files[input.file as usize];
+                    input.stop_recording(source, &frame.aliases);
+                }
+            }
             let include = crate::stats::time_directive(|| self.directive(&mut frame))?;
+            if let Some(recorder) = &mut frame.input.recorder {
+                recorder.directive_done(&self.macros);
+            }
             frame.input.line.clear();
             frame.input.boundary = false;
             self.stack.push(frame);
             if let Some(mut child) = include {
                 // Lookup, guard, once and depth checks have already run.
-                let file = child.input.file;
-                if !raw && !child.system && self.rescan.idle() && self.output.tokens.is_empty() {
-                    self.files[file as usize].contents.replay(
+                if !raw && self.rescan.idle() {
+                    let contents = &self.files[child.input.file as usize].contents;
+                    child.input.recorder = contents.recorder();
+                    let once = contents.replay(
                         &mut child.input,
                         &mut self.macros,
                         &mut self.output,
+                        child.system,
                     );
+                    if once {
+                        self.once.insert(self.once_path(&child.path));
+                    }
                 }
                 self.stack.push(child);
             }
@@ -693,10 +727,13 @@ impl<'a> Preprocessor<'a> {
         if let Some(g) = input.groups.last() {
             return Err(Failure::at(g.loc, "unterminated conditional directive"));
         }
-        if !raw && !frame.system && input.file != 0 {
-            self.files[input.file as usize]
-                .contents
-                .record(&self.macros, &frame.aliases);
+        if let Some(mut recorder) = input.recorder.take() {
+            recorder.guard = input.guard.clone();
+            recorder.finish(
+                &self.files[input.file as usize].contents,
+                None,
+                &frame.aliases,
+            );
         }
         if let Guard::Closed(name) = std::mem::replace(&mut input.guard, Guard::None) {
             self.guards.insert(frame.path, name);

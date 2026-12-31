@@ -1,82 +1,250 @@
-//! Replay a single-page user header after resolving its path. For a guarded
-//! wrapper, replay only the opening guard and resume at the first include.
-//! This leaves nested searches, diagnostics and macro effects in order.
-use super::{Contents, Page};
-use crate::preprocess::macros::{Macros, SavedMacro};
-use crate::preprocess::{FileInput, Group, Guard, Output, Spelling, TokenKind};
+//! Record what a shared header tests and changes while one translation unit
+//! processes it. Another can then apply the same changes at once if every
+//! macro the header tested has the same state. Recording stops at the first
+//! line that needs more than that, such as an include, a macro expansion or
+//! a warning, and the replay resumes there.
+use super::{Contents, Mark};
+use crate::lexer::TokenKind;
+use crate::preprocess::macros::{Definition, Macros};
+use crate::preprocess::{FileInput, Group, Guard, Output, Spelling, Token};
 use crate::stats::Metric;
 use crate::types::Ty;
+use std::collections::HashSet;
+use std::sync::Arc;
 
+enum Change {
+    Define(Spelling, Arc<Definition>),
+    Undef(Spelling),
+}
+
+#[derive(Default)]
 pub(super) struct Replay {
-    guard: Option<Spelling>,
-    nested: Option<crate::diag::Loc>,
-    absent: Vec<Spelling>,
-    definitions: Vec<SavedMacro>,
+    // Macros tested before the header changed them. None is undefined.
+    conditions: Vec<(Spelling, Option<Arc<Definition>>)>,
+    changes: Vec<Change>,
     output: Output,
+    once: bool,
+    // Where to continue. None is the end of the file.
+    resume: Option<(Mark, Vec<Group>)>,
+    guard: Guard,
+}
+
+#[derive(Default)]
+pub(in crate::preprocess) struct Recorder {
+    plan: Replay,
+    // Names whose state is already a condition or set by this header.
+    known: HashSet<Spelling>,
+    defining: Option<Spelling>,
+    // The state before the line being processed.
+    pub mark: Mark,
+    pub guard: Guard,
+}
+
+impl Recorder {
+    fn observe(&mut self, name: &Spelling, macros: &Macros) -> bool {
+        if macros.builtin(name) || name.as_bytes() == b"_Pragma" {
+            return false;
+        }
+        if self.known.insert(name.clone()) {
+            let state = macros.definition(name).cloned();
+            self.plan.conditions.push((name.clone(), state));
+        }
+        true
+    }
+
+    // A condition depends on the macros it names and on the ones their
+    // replacements name. Pasting could form a name that is not spelled out.
+    fn expression(&mut self, args: &[Token], macros: &Macros) -> bool {
+        let mut names = Vec::new();
+        let mut operand = false;
+        for t in args {
+            match t.text.as_bytes() {
+                b"defined" => operand = true,
+                b"(" => {}
+                _ if t.kind == TokenKind::Ident => {
+                    if t.text.starts_with("__has_") || !self.observe(&t.text, macros) {
+                        return false;
+                    }
+                    if !std::mem::take(&mut operand) {
+                        names.push(t.text.clone());
+                    }
+                }
+                _ => operand = false,
+            }
+        }
+        let mut next = 0;
+        while let Some(name) = names.get(next) {
+            next += 1;
+            let Some(definition) = macros.definition(name) else {
+                continue;
+            };
+            let Some(words) = definition.words().filter(|_| names.len() < 64) else {
+                return false;
+            };
+            for word in words {
+                if !names.contains(word) {
+                    if !self.observe(word, macros) {
+                        return false;
+                    }
+                    names.push(word.clone());
+                }
+            }
+        }
+        true
+    }
+
+    // Returns false for a line this recording cannot represent.
+    pub fn directive(&mut self, line: &[Token], groups: &[Group], macros: &Macros) -> bool {
+        let [_, name, args @ ..] = line else {
+            return true;
+        };
+        let active = groups.last().is_none_or(|g| g.active);
+        match name.text.as_ref() {
+            "ifdef" | "ifndef" | "undef" if active => {
+                let [name] = args else {
+                    return false;
+                };
+                if !self.observe(&name.text, macros) {
+                    return false;
+                }
+                if line[1].text.as_ref() == "undef" {
+                    self.plan.changes.push(Change::Undef(name.text.clone()));
+                }
+                true
+            }
+            "if" if active => self.expression(args, macros),
+            "elif" if groups.last().is_some_and(|g| g.parent && !g.taken) => {
+                self.expression(args, macros)
+            }
+            "if" | "ifdef" | "ifndef" | "elif" | "else" | "endif" => true,
+            _ if !active => true,
+            // Redefinitions depend on the previous definition.
+            "define" => match args.first() {
+                Some(t) if !macros.defined(&t.text) => {
+                    self.defining = Some(t.text.clone());
+                    self.observe(&t.text, macros)
+                }
+                _ => false,
+            },
+            "pragma" if matches!(args, [once] if once.text.as_ref() == "once") => {
+                self.plan.once = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn directive_done(&mut self, macros: &Macros) {
+        if let Some(name) = self.defining.take() {
+            if let Some(definition) = macros.definition(&name) {
+                let change = Change::Define(name, definition.clone());
+                self.plan.changes.push(change);
+            }
+        }
+    }
+
+    // System declarations go through a filter that depends on the types
+    // of each translation unit, so only a user header can record them.
+    pub fn tokens(&mut self, line: &[Token], macros: &Macros, system: bool) -> bool {
+        !system
+            && line.iter().all(|t| {
+                t.kind != TokenKind::Ident
+                    || (!macros.expandable(t) && self.observe(&t.text, macros))
+            })
+            && line.iter().all(|t| self.plan.output.emit(t, false).is_ok())
+    }
+
+    pub fn finish(mut self, contents: &Contents, resume: Option<&[Group]>, aliases: &[Ty]) {
+        let Contents::Shared(header) = contents else {
+            return;
+        };
+        let _timer = Metric::ReplayRecord.start();
+        self.plan.guard = self.guard;
+        self.plan.resume = resume.map(|groups| (self.mark, groups.to_vec()));
+        // The parser can skip a declaration if every one it consumed so
+        // far has the form it recognises. Only primitive types have the
+        // same ID in each translation unit.
+        let output = &mut self.plan.output;
+        let simple = output.tokens.chunks(4).zip(aliases).all(|(tokens, &ty)| {
+            let [typedef, base, name, end] = tokens else {
+                return false;
+            };
+            let expected = match base.kind {
+                TokenKind::KwInt => Ty::INT,
+                TokenKind::KwLong => Ty::LONG,
+                TokenKind::KwChar => Ty::CHAR,
+                TokenKind::KwFloat => Ty::FLOAT,
+                TokenKind::KwDouble => Ty::DOUBLE,
+                _ => return false,
+            };
+            ty == expected
+                && typedef.kind == TokenKind::KwTypedef
+                && name.kind == TokenKind::Ident
+                && end.kind == TokenKind::Semi
+        });
+        if simple && output.tokens.len() == 4 * aliases.len() {
+            output.aliases = aliases.to_vec();
+        }
+        let plan = self.plan;
+        let useful = plan.once || !plan.changes.is_empty() || !plan.output.tokens.is_empty();
+        let _ = header.replay.set(useful.then_some(plan));
+    }
 }
 
 impl Contents {
-    pub(in crate::preprocess) fn record(&self, macros: &Macros, aliases: &[Ty]) {
-        let Self::Shared(header) = self else {
-            return;
-        };
-        let [page] = header.pages.as_slice() else {
-            return;
-        };
-        let Some(page) = page.get() else {
-            return;
-        };
-        header
-            .replay
-            .get_or_init(|| Metric::ReplayRecord.time(|| Replay::capture(page, macros, aliases)));
+    pub(in crate::preprocess) fn recorder(&self) -> Option<Box<Recorder>> {
+        matches!(self, Self::Shared(header) if header.replay.get().is_none()).then(Box::default)
     }
 
+    // Report whether the header contained #pragma once.
     pub(in crate::preprocess) fn replay(
         &self,
         input: &mut FileInput,
         macros: &mut Macros,
         out: &mut Output,
-    ) {
+        system: bool,
+    ) -> bool {
         let Self::Shared(header) = self else {
-            return;
+            return false;
         };
         let Some(Some(plan)) = header.replay.get() else {
-            return;
+            return false;
         };
         let valid = Metric::ReplayCheck.time(|| {
-            (out.position() as usize + plan.output.bytes.len() + 2 < u32::MAX as usize)
-                && plan.absent.iter().all(|word| !macros.defined(word))
+            (plan.output.tokens.is_empty() || (!system && out.tokens.is_empty()))
+                && (out.position() as usize + plan.output.bytes.len() + 2 < u32::MAX as usize)
+                && plan
+                    .conditions
+                    .iter()
+                    .all(|(name, state)| macros.matches(name, state.as_ref()))
         });
         if !valid {
-            return;
+            return false;
         }
         // No mutations until every precondition holds. Remap positions to
         // this inclusion, retaining normal tokens for diagnostics, body
         // comparisons, and includes in contexts other than file scope.
-        for definition in &plan.definitions {
-            macros.restore(definition);
+        for change in &plan.changes {
+            match change {
+                Change::Define(name, definition) => macros.restore(name, definition),
+                Change::Undef(name) => macros.undef(name),
+            }
         }
         let file = input.file;
         Metric::Replayed.add(1);
-        if let Some(name) = &plan.guard {
-            if let Some(mut loc) = plan.nested {
-                loc.file = file;
-                input.lines.index = 2;
-                input.groups.push(Group {
-                    parent: true,
-                    active: true,
-                    taken: true,
-                    seen_else: false,
-                    loc,
-                });
-                input.guard = Guard::Defined(name.to_string());
-                return;
-            }
-            input.guard = Guard::Closed(name.to_string());
+        input.guard = plan.guard.clone();
+        if let Some((mark, groups)) = &plan.resume {
+            input.lines.resume(mark);
+            input.groups.extend(groups.iter().map(|group| {
+                let mut group = group.clone();
+                group.loc.file = file;
+                group
+            }));
+        } else {
+            // Keep the frame until the parser has consumed its tokens. The
+            // normal end-of-file path registers its guard and pops the frame.
+            input.boundary = true;
         }
-        // Keep the frame until the parser has consumed its tokens. The
-        // normal end-of-file path registers its guard and pops the frame.
-        input.boundary = true;
         let start = out.position();
         out.bytes.extend_from_slice(&plan.output.bytes);
         out.aliases.extend_from_slice(&plan.output.aliases);
@@ -91,131 +259,6 @@ impl Contents {
                 loc.file = file;
                 (pos + start, loc)
             }));
-    }
-}
-
-fn opening_guard(page: &Page, macros: &Macros) -> Option<(Spelling, SavedMacro)> {
-    let [first, second, _, .., last] = &*page.lines else {
-        return None;
-    };
-    let [hash, directive, name] = &page.tokens[first.tokens.clone()] else {
-        return None;
-    };
-    let [mark, define, word, body @ ..] = &page.tokens[second.tokens.clone()] else {
-        return None;
-    };
-    let [end, endif] = &page.tokens[last.tokens.clone()] else {
-        return None;
-    };
-    if hash.text.as_bytes() != b"#"
-        || directive.text.as_bytes() != b"ifndef"
-        || mark.text.as_bytes() != b"#"
-        || define.text.as_bytes() != b"define"
-        || word.text != name.text
-        || name.kind != TokenKind::Ident
-        || name.text.as_bytes().starts_with(b"__")
-        || matches!(name.text.as_bytes(), b"defined" | b"_Pragma")
-        || end.text.as_bytes() != b"#"
-        || endif.text.as_bytes() != b"endif"
-    {
-        return None;
-    }
-    let value = match body {
-        [] => None,
-        [t] if t.kind == TokenKind::Number && t.space => Some(&t.text),
-        _ => return None,
-    };
-    Some((name.text.clone(), macros.save_literal(&name.text, value)?))
-}
-
-impl Replay {
-    fn capture(page: &Page, macros: &Macros, aliases: &[Ty]) -> Option<Self> {
-        if page.block.is_some() || page.lines.iter().any(|line| line.error.is_some()) {
-            return None;
-        }
-        let mut output = Output::default();
-        let mut absent = Vec::new();
-        let mut definitions = Vec::new();
-        let tokens = |i: usize| &page.tokens[page.lines[i].tokens.clone()];
-        let mut lines = &page.lines[..];
-        let mut guard = None;
-        if let Some((name, definition)) = opening_guard(page, macros) {
-            definitions.push(definition);
-            absent.push(name.clone());
-            guard = Some(name);
-            lines = &lines[2..lines.len() - 1];
-            if matches!(tokens(2), [hash, include, ..] if hash.text.as_bytes() == b"#" && include.text.as_bytes() == b"include")
-            {
-                return Some(Self {
-                    guard,
-                    nested: Some(tokens(0)[0].loc),
-                    absent,
-                    definitions,
-                    output,
-                });
-            }
-        }
-        if aliases.is_empty() {
-            return None;
-        }
-        let mut aliases = aliases.iter();
-        for line in lines {
-            let tokens = &page.tokens[line.tokens.clone()];
-            let [first, second, name, last] = tokens else {
-                return None;
-            };
-            if name.kind != TokenKind::Ident
-                || name.text.as_bytes().starts_with(b"__")
-                || name.text.as_bytes() == b"_Pragma"
-            {
-                return None;
-            }
-            if first.text.as_bytes() == b"#"
-                && second.text.as_bytes() == b"define"
-                && last.kind == TokenKind::Number
-            {
-                definitions.push(macros.save_literal(&name.text, Some(&last.text))?);
-                absent.push(name.text.clone());
-                continue;
-            }
-            if first.text.as_bytes() != b"typedef" || last.kind != TokenKind::Semi {
-                return None;
-            }
-            // Only primitive types have stable IDs across translation units.
-            // Check the actual type recorded by the first parser against
-            // the unexpanded tape before sharing the declaration.
-            let ty = *aliases.next()?;
-            let expected = match second.text.as_bytes() {
-                b"int" => Ty::INT,
-                b"long" => Ty::LONG,
-                b"char" => Ty::CHAR,
-                b"float" => Ty::FLOAT,
-                b"double" => Ty::DOUBLE,
-                _ => return None,
-            };
-            if ty != expected || crate::lexer::word_kind(name.text.as_bytes()) != TokenKind::Ident {
-                return None;
-            }
-            for token in tokens {
-                if token.kind == TokenKind::Ident {
-                    if macros.defined(&token.text) {
-                        return None;
-                    }
-                    absent.push(token.text.clone());
-                }
-                output.emit(token, false).ok()?;
-            }
-            output.aliases.push(ty);
-        }
-        if aliases.next().is_some() {
-            return None;
-        }
-        Some(Self {
-            guard,
-            nested: None,
-            absent,
-            definitions,
-            output,
-        })
+        plan.once
     }
 }

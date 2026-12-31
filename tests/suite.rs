@@ -2845,7 +2845,7 @@ fn replay_preserves_diagnostics_and_local_bindings() {
         let out = driver(&dir, &["-j1", "-c", "first.c", "second.c", "--stats"]);
         let stats = text(&out.stderr);
         assert!(
-            out.status.success() && stats.contains("headers replayed: 0\n"),
+            out.status.success() && stats.contains("headers replayed: 1\n"),
             "{stats}"
         );
         assert_eq!(
@@ -3047,7 +3047,7 @@ fn replay_rechecks_nested_includes_guards_and_diagnostics() {
             3,
             true,
         ),
-        ("", "", "#warning nested warning\n", 1, true),
+        ("", "", "#warning nested warning\n", 2, true),
         ("int Points;\n", "", "", 2, false),
         ("#define EXTRA 17\n", "", "", 1, false),
     ] {
@@ -3080,6 +3080,66 @@ fn replay_rechecks_nested_includes_guards_and_diagnostics() {
                     fs::read(dir.join("ref.o")).unwrap(),
                     fs::read(dir.join("second.o")).unwrap()
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn replay_requires_the_same_macro_conditions() {
+    let dir = incremental_dir("replay-config");
+    fs::create_dir_all(dir.join("pp")).unwrap();
+    let source = include_str!("run/pp_replay_config.c");
+    fs::write(
+        dir.join("pp/replay_config.h"),
+        include_str!("run/pp/replay_config.h"),
+    )
+    .unwrap();
+    fs::write(dir.join("first.c"), source).unwrap();
+    // Every definition in the header is visible in the generated code.
+    for (change, replayed) in [
+        ("", true),
+        ("#define UNRELATED 1\n", true),
+        // Its value matters only when WIDTH is expanded.
+        ("#define BASE 31\n#define SKIP\n", true),
+        ("#define LIMIT 2\n", false),
+        ("#define MODE\n", false),
+        ("#define MODE\n#define LEVEL 2\n", false),
+        ("#define configure renamed\n", false),
+        ("#define size length\n", false),
+        ("#define JOIN(a, b) SECOND\n", false),
+        ("#define LEVEL __LINE__\n", false),
+        ("int SECOND;\n", true),
+    ] {
+        let mut second = source.to_owned();
+        for name in ["BASE", "LIMIT"] {
+            if change.contains(&format!("#define {name} ")) {
+                let line = second.find(&format!("#define {name} ")).unwrap();
+                let end = line + second[line..].find('\n').unwrap() + 1;
+                second.replace_range(line..end, "");
+            }
+        }
+        fs::write(dir.join("second.c"), format!("{change}{second}")).unwrap();
+        let single = driver(&dir, &["-c", "second.c", "-o", "ref.o"]);
+        for jobs in ["-j1", "-j2"] {
+            let _ = fs::remove_file(dir.join("second.o"));
+            let result = driver(&dir, &["-c", jobs, "--stats", "first.c", "second.c"]);
+            assert_eq!(result.status, single.status, "{change}");
+            let report = text(&result.stderr);
+            assert!(report.contains(&text(&single.stderr)), "{change}: {report}");
+            if single.status.success() {
+                assert_eq!(
+                    fs::read(dir.join("ref.o")).unwrap(),
+                    fs::read(dir.join("second.o")).unwrap(),
+                    "{change}"
+                );
+                if jobs == "-j1" {
+                    let hits = usize::from(replayed);
+                    assert!(
+                        report.contains(&format!("headers replayed: {hits}\n")),
+                        "{change}: {report}"
+                    );
+                }
             }
         }
     }

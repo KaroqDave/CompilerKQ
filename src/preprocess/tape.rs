@@ -2,6 +2,7 @@
 //! has its own file number, conditional stack, macro expansion and #line map.
 
 mod replay;
+pub(super) use replay::Recorder;
 
 use super::tokens::{LineKind, Lines, Selection};
 use super::validation::{Digest, Stamp, digest};
@@ -196,6 +197,15 @@ impl Page {
     }
 }
 
+// A position between two logical lines of a shared header.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Mark {
+    pos: usize,
+    line: u32,
+    block: Option<Loc>,
+    index: usize,
+}
+
 pub(super) struct Reader {
     lines: Lines,
     index: usize,
@@ -211,6 +221,22 @@ impl Reader {
 
     pub fn line(&self) -> u32 {
         self.lines.line
+    }
+
+    pub fn mark(&self) -> Mark {
+        Mark {
+            pos: self.lines.pos,
+            line: self.lines.line,
+            block: self.lines.block,
+            index: self.index,
+        }
+    }
+
+    fn resume(&mut self, mark: &Mark) {
+        self.lines.pos = mark.pos;
+        self.lines.line = mark.line;
+        self.lines.block = mark.block;
+        self.index = mark.index;
     }
 
     pub fn next(

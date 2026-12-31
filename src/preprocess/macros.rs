@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::{Builtins, Failure, Loc, Spelling, Token, TokenKind, is_ident, tokenize};
 use crate::stats::Metric;
@@ -9,20 +10,30 @@ use crate::stats::Metric;
 #[derive(Default)]
 pub(super) struct Macros {
     pub(super) trace: Option<crate::ripple::Trace>,
-    definitions: HashMap<Spelling, (usize, Definition)>,
+    definitions: HashMap<Spelling, (usize, Arc<Definition>)>,
     initials: [u64; 32],
     next_id: usize,
     empty: Hidden,
     undefined_builtins: HashSet<String>,
 }
 
-#[derive(Clone, PartialEq)]
-struct Definition {
+#[derive(PartialEq)]
+pub(super) struct Definition {
     parameters: Option<Parameters>,
     body: Vec<Part>,
 }
 
 impl Definition {
+    // Every identifier in the replacement, unless pasting can form others.
+    pub(super) fn words(&self) -> Option<impl Iterator<Item = &Spelling>> {
+        (!self.body.iter().any(|part| is_paste(&part.text))).then(|| {
+            self.body
+                .iter()
+                .filter(|part| part.kind == TokenKind::Ident)
+                .map(|part| &part.text)
+        })
+    }
+
     fn attribute_fallback(&self) -> bool {
         self.body.is_empty()
             && self
@@ -56,37 +67,32 @@ fn is_hash(text: &Spelling) -> bool {
     matches!(text.as_bytes(), b"#" | b"%:")
 }
 
-pub(super) struct SavedMacro {
-    name: Spelling,
-    definition: Definition,
-}
-
 impl Macros {
-    pub(super) fn save_literal(
-        &self,
-        name: &Spelling,
-        number: Option<&Spelling>,
-    ) -> Option<SavedMacro> {
-        let (_, definition) = self.definitions.get(name)?;
-        if definition.parameters.is_some() {
-            return None;
-        }
-        match (definition.body.as_slice(), number) {
-            ([], None) => (),
-            ([part], Some(n)) if part.kind == TokenKind::Number && &part.text == n => (),
-            _ => return None,
-        }
-        Some(SavedMacro {
-            name: name.clone(),
-            definition: definition.clone(),
-        })
+    pub(super) fn definition(&self, name: &Spelling) -> Option<&Arc<Definition>> {
+        self.definitions.get(name).map(|(_, definition)| definition)
     }
 
-    pub(super) fn restore(&mut self, saved: &SavedMacro) {
-        let (bucket, bit) = Self::initial(&saved.name);
+    // Translation units that replayed the same header share definitions.
+    pub(super) fn matches(&self, name: &Spelling, state: Option<&Arc<Definition>>) -> bool {
+        Metric::Lookups.add(1);
+        let (bucket, bit) = Self::initial(name);
+        let current = if self.initials[bucket] & bit != 0 {
+            self.definition(name)
+        } else {
+            None
+        };
+        match (current, state) {
+            (None, None) => !self.builtin(name),
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+            _ => false,
+        }
+    }
+
+    pub(super) fn restore(&mut self, name: &Spelling, definition: &Arc<Definition>) {
+        let (bucket, bit) = Self::initial(name);
         self.initials[bucket] |= bit;
         self.definitions
-            .insert(saved.name.clone(), (self.next_id, saved.definition.clone()));
+            .insert(name.clone(), (self.next_id, definition.clone()));
         self.next_id += 1;
     }
 
@@ -151,7 +157,7 @@ impl Macros {
                 parameter,
             });
         }
-        let definition = Definition { parameters, body };
+        let definition = Arc::new(Definition { parameters, body });
         let redefinition =
             || Failure::at(name.loc, format!("redefinition of macro '{}'", name.text));
         if self.builtin(&name.text) {
@@ -196,7 +202,7 @@ impl Macros {
         }
     }
 
-    fn builtin(&self, name: &str) -> bool {
+    pub(super) fn builtin(&self, name: &str) -> bool {
         matches!(name, "__LINE__" | "__FILE__" | "__DATE__" | "__TIME__")
             && !self.undefined_builtins.contains(name)
     }

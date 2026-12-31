@@ -15,9 +15,6 @@ flags and source changes each one still needs.
 
 ### Faster incremental compilation
 
-- [ ] **79. Extend KQ Replay.** Use the profiles to choose more complex
-      headers to replay. Check macro state, include order, scope and
-      diagnostics before enabling each case.
 - [ ] **80. Extend KQ Capsule.** Reuse more function bodies across
       declaration changes. Reparse when a type, layout or symbol
       dependency cannot be validated.

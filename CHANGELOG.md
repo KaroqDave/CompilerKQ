@@ -19,6 +19,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Extend [KQ Replay](HISTORY.md#step-79-kq-replay) to function-like
+  macros, conditionals, `#undef`, `#pragma once`, declarations and headers
+  of any size, including the macros in system headers. Compiling Git and
+  BusyBox in one invocation takes 8% and 14% less time.
+
 - Check unchanged headers by their metadata instead of rereading them,
   and record each include search once. Unchanged Git, Redis and BusyBox
   builds now take [85–89% less time](HISTORY.md#step-78-header-reads)
