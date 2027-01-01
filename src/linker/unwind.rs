@@ -12,6 +12,8 @@ const ENTRY: usize = 8;
 pub(super) struct Unwind {
     // Where the record of each function is in the data.
     functions: Vec<usize>,
+    /// The first file with functions that the index leaves out.
+    pub incomplete: Option<String>,
 }
 
 // Each record starts with its length.
@@ -22,10 +24,12 @@ fn record(section: &[u8], at: usize) -> Result<&[u8], String> {
 
 impl Unwind {
     /// Add an input section that is placed at an offset in the data.
-    pub fn add(&mut self, section: &[u8], start: usize) -> Result<(), String> {
+    /// Return whether all of its functions go into the index.
+    pub fn add(&mut self, section: &[u8], start: usize) -> Result<bool, String> {
+        let mut complete = true;
         let mut at = 0;
         // Neighbouring functions usually share what they have in common.
-        let mut checked = None;
+        let mut checked = (usize::MAX, false);
         while at < section.len() {
             let function = record(section, at)?;
             // An empty record ends a table, but another can follow it.
@@ -35,20 +39,20 @@ impl Unwind {
             };
             if back != 0 {
                 let common = (at + 4).checked_sub(back).ok_or("invalid record")?;
-                if checked != Some(common) {
-                    if encoding(record(section, common)?) != Some(0x1b) {
-                        return Err("unsupported kind of address".into());
-                    }
-                    checked = Some(common);
+                if checked.0 != common {
+                    let known = encoding(record(section, common)?) == Some(0x1b);
+                    checked = (common, known);
                 }
+                if !checked.1 {
+                    complete = false;
                 // A function without code would hide the next one.
-                if word(slice(function, 8, 4)?, 0) != 0 {
+                } else if word(slice(function, 8, 4)?, 0) != 0 {
                     self.functions.push(start + at);
                 }
             }
             at += 4 + function.len();
         }
-        Ok(())
+        Ok(complete)
     }
 
     /// Make room for the index. Its contents depend on all addresses.

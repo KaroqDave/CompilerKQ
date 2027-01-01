@@ -190,9 +190,12 @@ impl<'a> Linker<'a> {
                     segment.resize(start, 0);
                     segment.extend(contents);
                     if label == ".eh_frame" {
-                        self.unwind
-                            .add(contents, start)
-                            .map_err(|e| format!("{e} in section '{label}'"))?;
+                        let complete = self.unwind.add(contents, start);
+                        if !complete.map_err(|e| format!("{e} in section '{label}'"))? {
+                            self.unwind
+                                .incomplete
+                                .get_or_insert_with(|| file.to_string());
+                        }
                     }
                     base(start)
                 }

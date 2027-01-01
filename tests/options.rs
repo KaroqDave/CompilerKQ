@@ -1342,10 +1342,6 @@ fn unwinding_passes_functions_compiled_by_gcc() {
     for (table, message) in [
         ("20, 0", "truncated ELF file in section '.eh_frame'"),
         ("12, 9, 0, 1", "invalid record in section '.eh_frame'"),
-        (
-            "8, 0, 1, 12, 16, 0, 1",
-            "unsupported kind of address in section '.eh_frame'",
-        ),
     ] {
         let source =
             format!("__asm__(\".section .eh_frame,\\\"a\\\"; .long {table}; .text\"); int unused;");
@@ -1354,6 +1350,22 @@ fn unwinding_passes_functions_compiled_by_gcc() {
         succeed("gcc", &dir, &flags);
         refuse(&dir, &["plain.c", "bad.o"], 1, message);
     }
+
+    // Tables with absolute addresses only miss from the index.
+    write(
+        &dir,
+        "other.c",
+        "int main(void) { return 0; } int plain(void) { return 1; }",
+    );
+    let flags = ["-c", "-fno-pic", "-fno-dwarf2-cfi-asm", "other.c"];
+    succeed("gcc", &dir, &flags);
+    let hosted = kqcc(&dir, &["other.o", "frames.o", "-l:libgcc_s.so.1"]);
+    assert!(text(&hosted.stderr).contains("other.o: unsupported kind of address"));
+    assert_eq!(program(&dir, "a.out"), "");
+    assert!(headers(&dir).contains("GNU_EH_FRAME"));
+    // Without a loader nothing would use the index anyway.
+    assert!(kqcc(&dir, &["other.o"]).stderr.is_empty());
+    assert_eq!(program(&dir, "a.out"), "");
 }
 
 // Build a shared library from one line of C.

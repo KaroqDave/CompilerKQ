@@ -352,6 +352,12 @@ impl<'a> Linker<'a> {
             }
             let start = start.address.value(0, 0);
             warnings = imports.export(&self.definitions, options)?;
+            if let Some(file) = self.unwind.incomplete.take() {
+                warnings.push(format!(
+                    "kqcc: warning: {file}: unsupported kind of address in section \
+                     '.eh_frame' (unwinding stops at its functions)"
+                ));
+            }
             Some(start)
         };
         // Only the C library has use for the index.
