@@ -48,8 +48,7 @@ pub fn executable(image: Image, symbols: &[DataRef]) -> Result<Vec<u8>, Error> {
     } else {
         initialized.next_multiple_of(data.align.max(16).into())
     };
-    let mut out = Vec::with_capacity((data_offset + initialized) as usize);
-
+    let mut out = Vec::new();
     header(&mut out, BASE_ADDR + code_offset + entry as u64, phdr_count);
     program_header(
         &mut out,
@@ -76,8 +75,7 @@ pub fn executable(image: Image, symbols: &[DataRef]) -> Result<Vec<u8>, Error> {
     program_header(&mut out, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 16);
     debug_assert_eq!(out.len() as u64, code_offset);
 
-    out.extend_from_slice(&code);
-    drop(code);
+    let mut out = crate::object::prepend(out, code, (data_offset + initialized) as usize);
     out.resize(data_offset as usize, 0);
     out.extend_from_slice(&data.bytes);
     let address = |target| {

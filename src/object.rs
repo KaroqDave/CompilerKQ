@@ -146,9 +146,8 @@ pub fn relocatable(
         Section::new(".note.GNU-stack", SHT_PROGBITS, 0, 1, 0),
     ];
     sections[SHSTRTAB as usize].size = sections.iter().map(|s| s.name.len() + 1).sum();
-    let mut out = headers(&mut sections);
-    out.extend_from_slice(&code);
-    drop(code);
+    let (header, size) = headers(&mut sections);
+    let mut out = prepend(header, code, size);
     out.resize(sections[DATA as usize].offset, 0);
     out.extend_from_slice(&data.bytes);
     drop(data.bytes);
@@ -206,6 +205,15 @@ pub fn relocatable(
         out.push(0);
     }
     Ok(out)
+}
+
+/// Puts a header in front of the code and leaves room for a file of `size`
+/// bytes. Moving the code within its own memory is cheaper than filling a
+/// second buffer, which costs a page fault for every 4 KiB.
+pub(crate) fn prepend(header: Vec<u8>, mut code: Vec<u8>, size: usize) -> Vec<u8> {
+    code.reserve_exact(size.saturating_sub(code.len()));
+    code.splice(0..0, header);
+    code
 }
 
 pub(crate) fn relocation(out: &mut Vec<u8>, at: usize, symbol: u32, kind: u32, addend: i64) {
@@ -267,7 +275,7 @@ impl Section {
 
 /// Place the section headers directly after the ELF header. BSS has an
 /// aligned address like data but occupies no bytes in the file.
-fn headers(sections: &mut [Section]) -> Vec<u8> {
+fn headers(sections: &mut [Section]) -> (Vec<u8>, usize) {
     let mut end = usize::from(EHDR_SIZE) + sections.len() * usize::from(SHDR_SIZE);
     for section in &mut sections[1..] {
         end = end.next_multiple_of(section.align);
@@ -276,7 +284,7 @@ fn headers(sections: &mut [Section]) -> Vec<u8> {
             end += section.size;
         }
     }
-    let mut out = Vec::with_capacity(end);
+    let mut out = Vec::new();
     out.extend(b"\x7FELF");
     out.extend([2, 1, 1, 0]); // 64-bit, little-endian, ELF version 1, System V ABI
     out.extend([0; 8]);
@@ -309,5 +317,5 @@ fn headers(sections: &mut [Section]) -> Vec<u8> {
         name += section.name.len() as u32 + 1;
     }
     debug_assert_eq!(out.len(), sections[TEXT as usize].offset);
-    out
+    (out, end)
 }
