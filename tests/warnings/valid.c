@@ -43,6 +43,12 @@ int forever(int n) { for (;;) if (n++ > 9) return 1; }
 int inner_break(int n) { while (1) { switch (n++) { case 1: break; case 9: return 1; } } }
 int both(int n) { if (n) { return 1; } else { return 2; } }
 int either(int n) { n ? exit(1) : abort(); }
+#define CHECK(x) ((void)((x) || (fail("check\n"), 0)))
+int never(int n) { if (n) return 1; CHECK(0); }
+int checked(int n) { if (n || (exit(1), 0)) return 1; }
+int negated(int n) { if (!n && (exit(1), 1)) ; else return 1; }
+int by_size(void) { switch (sizeof(long)) { case 4: return 1; case 8: return 2; } }
+int literal(int n) { while ("forever") if (n++ > 9) return 1; }
 int backwards(int n) { goto middle; top: return n; middle: n++; goto top; }
 
 int locals(int n, int unused __attribute__((unused)), int dropped) {
@@ -70,6 +76,12 @@ int expressions(int n, int m, char *p, volatile int *port) {
     p++;
     n ? printf("a") : printf("b");
     TRACE("%d", n);
+    n > m && (m = 1);
+    n || (m && (n = 1));
+    int discarded;
+    (void)(discarded = n);
+    +printf("c");
+    if (n++, n = m) m++;
     if ((n = m)) m++;
     while ((n = m) != 0) m--;
     if (n += m) m++;
@@ -90,6 +102,13 @@ int expressions(int n, int m, char *p, volatile int *port) {
     if (n) {}
     return isdigit(*p) || isspace((unsigned char)*p) || p['a'];
 }
+
+// The attribute belongs to the parameter.
+static void listen(const char *text, void (*log)(const char *, ...)
+                   __attribute__((format(printf, 1, 2)))) {
+    log("%s", text);
+}
+void listening(void) { listen("100%", 0); }
 
 void formats(char *s, size_t n, void *p, const unsigned char *bytes) {
     short h = 1;

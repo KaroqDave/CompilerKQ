@@ -96,7 +96,7 @@ impl Preprocessor<'_> {
     }
 
     /// The attributes between two offsets in the token stream.
-    pub(super) fn hints(&self, start: u32, end: u32) -> Vec<Hint> {
+    pub(super) fn hints(&self, start: u32, end: u32) -> Vec<(u32, Hint)> {
         let Some(notes) = &self.macros.notes else {
             return Vec::new();
         };
@@ -105,7 +105,7 @@ impl Preprocessor<'_> {
         notes.hints[first..]
             .iter()
             .take_while(|&&(at, _)| at <= end)
-            .map(|&(_, hint)| hint)
+            .copied()
             .collect()
     }
 

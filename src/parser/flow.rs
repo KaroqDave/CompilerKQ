@@ -49,23 +49,14 @@ impl Flow<'_> {
     }
 
     fn loops(&mut self, body: StmtId, cond: Option<ExprId>, reached: bool, first: bool) -> bool {
-        let constant = match cond {
-            Some(cond) => constants::integer(self.ast, cond).map(|n| n != 0),
-            None => Some(true),
-        };
-        let returns = cond.is_none_or(|cond| self.expr(cond));
+        let (holds, fails) = cond.map_or((true, false), |cond| self.outcomes(cond));
         let outer = (self.breaks, self.continues);
         (self.breaks, self.continues) = (false, false);
-        let enter = if first {
-            reached
-        } else {
-            reached && returns && constant != Some(false)
-        };
-        let end = self.stmt(body, enter);
+        let end = self.stmt(body, reached && (first || holds));
         let tested = end || self.continues || reached && !first;
         let breaks = self.breaks;
         (self.breaks, self.continues) = outer;
-        breaks || tested && returns && constant != Some(true)
+        breaks || tested && fails
     }
 
     fn stmt(&mut self, id: StmtId, reached: bool) -> bool {
@@ -76,10 +67,9 @@ impl Flow<'_> {
             Stmt::Return(_) => false,
             Stmt::Block(list) => self.list(list, reached),
             Stmt::If(cond, then, otherwise) => {
-                let constant = constants::integer(self.ast, cond);
-                let reached = reached && self.expr(cond);
-                let a = self.stmt(then, reached && constant != Some(0));
-                let other = reached && constant.is_none_or(|n| n == 0);
+                let (holds, fails) = self.outcomes(cond);
+                let a = self.stmt(then, reached && holds);
+                let other = reached && fails;
                 let b = match otherwise {
                     Some(otherwise) => self.stmt(otherwise, other),
                     None => other,
@@ -101,19 +91,25 @@ impl Flow<'_> {
                 default,
             } => {
                 let reached = reached && self.expr(value);
+                // Programs select code by the size of a type this way.
+                let constant = constants::integer(self.ast, value);
+                let mut default_reached = reached;
                 let mut next = cases;
                 while let Some(index) = next {
                     let case = &self.ast.cases[index as usize];
                     next = case.next;
-                    self.jump(case.label, reached);
+                    let taken =
+                        constant.map(|n| [n as u64, u64::from(n as u32)].contains(&case.value));
+                    self.jump(case.label, reached && taken != Some(false));
+                    default_reached &= taken != Some(true);
                 }
                 if let Some(label) = default {
-                    self.jump(label, reached);
+                    self.jump(label, default_reached);
                 }
                 let outer = std::mem::replace(&mut self.breaks, false);
                 let end = self.stmt(body, false);
                 let breaks = std::mem::replace(&mut self.breaks, outer);
-                end || breaks || reached && default.is_none()
+                end || breaks || default_reached && default.is_none()
             }
             Stmt::Label(label, stmt) => {
                 let reached = reached || self.targets[label as usize];
@@ -134,6 +130,42 @@ impl Flow<'_> {
         }
     }
 
+    // Whether a condition can hold, and whether it can fail. Neither is
+    // possible if evaluating it never finishes, as in `n || (exit(1), 0)`.
+    fn outcomes(&mut self, id: ExprId) -> (bool, bool) {
+        let ast = self.ast;
+        if let Some(holds) = constants::truth(ast, id) {
+            return (holds, !holds);
+        }
+        match ast.expr(id) {
+            Expr::LogicalAnd(a, b) => {
+                let (a, b) = (self.outcomes(a), self.outcomes(b));
+                (a.0 && b.0, a.1 || a.0 && b.1)
+            }
+            Expr::LogicalOr(a, b) => {
+                let (a, b) = (self.outcomes(a), self.outcomes(b));
+                (a.0 || a.1 && b.0, a.1 && b.1)
+            }
+            Expr::Conditional(cond, a, b) => {
+                let (holds, fails) = self.outcomes(cond);
+                let (a, b) = (self.outcomes(a), self.outcomes(b));
+                (holds && a.0 || fails && b.0, holds && a.1 || fails && b.1)
+            }
+            Expr::Unary(UnaryOp::LogicalNot, a, _) => {
+                let (holds, fails) = self.outcomes(a);
+                (fails, holds)
+            }
+            Expr::Comma(a, b) => match self.expr(a) {
+                true => self.outcomes(b),
+                false => (false, false),
+            },
+            _ => {
+                let finishes = self.expr(id);
+                (finishes, finishes)
+            }
+        }
+    }
+
     // Whether evaluating the expression can finish.
     fn expr(&mut self, id: ExprId) -> bool {
         let ast = self.ast;
@@ -143,8 +175,10 @@ impl Flow<'_> {
                     && self.expr(callee)
                     && ast.expr_list(args).iter().all(|arg| self.expr(arg.id))
             }
-            Expr::Conditional(cond, a, b) => self.expr(cond) && (self.expr(a) || self.expr(b)),
-            Expr::LogicalAnd(a, _) | Expr::LogicalOr(a, _) => self.expr(a),
+            Expr::Conditional(..) | Expr::LogicalAnd(..) | Expr::LogicalOr(..) => {
+                let (holds, fails) = self.outcomes(id);
+                holds || fails
+            }
             Expr::Comma(a, b)
             | Expr::Binary(_, a, b, _)
             | Expr::Assign(a, b, _)

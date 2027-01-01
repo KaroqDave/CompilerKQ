@@ -11,6 +11,13 @@ static int callback(int n, void *data __attribute__((unused))) { return n; } // 
 static int counter; // 'counter' defined but not used [-Wunused-variable]
 static const int limit = 3; // 'limit' defined but not used [-Wunused-const-variable=]
 static int *const fixed = 0; // 'fixed' defined but not used [-Wunused-const-variable=]
+static int *const *chain; // 'chain' defined but not used [-Wunused-variable]
+static const struct point *place; // 'place' defined but not used [-Wunused-variable]
+static struct { const int x; } record; // 'record' defined but not used [-Wunused-variable]
+typedef const int constant;
+static constant named = 1; // 'named' defined but not used [-Wunused-const-variable=]
+typedef char *text;
+static const text title = 0; // 'title' defined but not used [-Wunused-const-variable=]
 static const int *moving; // 'moving' defined but not used [-Wunused-variable]
 __attribute__((format(printf, 2, 3))) void report(int level, const char *text, ...);
 
@@ -26,6 +33,13 @@ int missing_default(int n) {
 int leaves_loop(int n) {
     while (1) {
         if (n++ > 3) break;
+    }
+} // control reaches end of non-void function [-Wreturn-type]
+static void handler(void (*call)(int) __attribute__((noreturn))) { call(1); }
+int not_noreturn(void) { handler(exit); } // control reaches end of non-void function [-Wreturn-type]
+int wrong_size(void) {
+    switch (sizeof(long)) {
+    case 4: return 1;
     }
 } // control reaches end of non-void function [-Wreturn-type]
 int jumps_out(int n) {
@@ -86,6 +100,7 @@ void values(int n, int m) {
     -n; // statement with no effect [-Wunused-value]
     3; // statement with no effect [-Wunused-value]
     n && m++; // value computed is not used [-Wunused-value]
+    n && (m = n); // value computed is not used [-Wunused-value]
     n + m++; // value computed is not used [-Wunused-value]
     n++, m == 1; // right-hand operand of comma expression has no effect [-Wunused-value]
     m = (n + 1, 2); // left-hand operand of comma expression has no effect [-Wunused-value]

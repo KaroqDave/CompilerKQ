@@ -116,7 +116,7 @@ impl Stream<'_> {
         self.pp.warn(flag, pos, until, msg, &self.chunks);
     }
 
-    pub fn hints(&self, start: u32, end: u32) -> Vec<super::Hint> {
+    pub fn hints(&self, start: u32, end: u32) -> Vec<(u32, super::Hint)> {
         self.pp.hints(start, end)
     }
 

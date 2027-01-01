@@ -7,6 +7,8 @@ pub(super) struct Storage {
     pub class: Option<TokenKind>,
     pub inline: bool,
     pub noreturn: bool,
+    /// Only for warnings. Types do not keep their qualifiers.
+    pub constant: bool,
 }
 
 impl Storage {
@@ -224,8 +226,8 @@ impl<'a> Parser<'a, '_> {
                     }
                 }
                 KwConst => {
-                    if let Some(lints) = &mut self.lints {
-                        lints.constant = true;
+                    if let Some(storage) = storage.as_mut() {
+                        storage.constant = true;
                     }
                 }
                 KwVolatile | KwRestrict => (),
@@ -289,6 +291,9 @@ impl<'a> Parser<'a, '_> {
                     let Some(ty) = self.alias(self.text(self.tok)) else {
                         break;
                     };
+                    if let (Some(lints), Some(storage)) = (&self.lints, storage.as_mut()) {
+                        storage.constant |= lints.constant_type(self.text(self.tok));
+                    }
                     base = Some(ty);
                     named = true;
                 }

@@ -188,7 +188,8 @@ fn system_macros_are_silent() {
     let dir = directory("system");
     fs::write(
         dir.join("own.h"),
-        "static int in_own(int n) { if (n) return 1; }\n\
+        "typedef char *text; static const text title = 0; static const int size = 1; \
+         static int in_own(int n) { if (n) return 1; }\n\
          #define DECLARE int from_own\n#define EXITED(x) (((x) & 0x7f) == 0)\n",
     )
     .unwrap();

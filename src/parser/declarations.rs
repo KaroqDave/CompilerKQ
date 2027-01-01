@@ -193,6 +193,9 @@ impl<'a> Parser<'a, '_> {
                     }
                 }
                 if typedef {
+                    if self.lints.is_some() {
+                        self.lint_typedef(token, &spec);
+                    }
                     self.add_typedef(token, ty)?;
                     self.lexer.record_alias(ty);
                 } else if is_function {
@@ -815,6 +818,9 @@ impl<'a> Parser<'a, '_> {
                 }
             }
         }
+        if self.lints.is_some() {
+            self.lint_parameters(start);
+        }
         self.expect(TokenKind::RParen, "')'")?;
         self.depth -= 1;
         if let Some(context) = definition {
@@ -835,15 +841,22 @@ impl<'a> Parser<'a, '_> {
         base: usize,
         context: &mut Declarator,
     ) -> Result<Option<Token>, Error> {
+        // Parameters are not about the name that is being declared.
+        let declares = matches!(context, Declarator::External(_) | Declarator::Named);
         let mut stars = 0;
         while self.eat(TokenKind::Star)? {
             stars += 1;
+            if let (Some(lints), true) = (&mut self.lints, declares) {
+                lints.constant_pointer = Some(false);
+            }
             while matches!(
                 self.tok.kind,
                 TokenKind::KwConst | TokenKind::KwVolatile | TokenKind::KwRestrict
             ) {
-                if let (Some(lints), TokenKind::KwConst) = (&mut self.lints, self.tok.kind) {
-                    lints.constant_pointer = true;
+                if let (Some(lints), true, TokenKind::KwConst) =
+                    (&mut self.lints, declares, self.tok.kind)
+                {
+                    lints.constant_pointer = Some(true);
                 }
                 self.bump()?;
             }

@@ -20,11 +20,12 @@ pub(super) struct Lints<'a> {
     /// An attribute before the first declarator applies to all of them.
     all_unused: bool,
     unused: bool,
-    /// Attributes of parameters, which are not about the function.
-    unused_parameters: usize,
-    /// Whether the specifiers and the last pointer were const.
-    pub constant: bool,
-    pub constant_pointer: bool,
+    /// Where the parameter lists of the declarator are. Attributes in them
+    /// are not about the function.
+    parameters: Option<(u32, u32)>,
+    /// Whether the last pointer of the declarator was const, if it had any.
+    pub constant_pointer: Option<bool>,
+    constant_types: HashSet<&'a str>,
     /// The last use of a local, to recognise it as the target of `=`.
     last_use: Option<(ExprId, usize)>,
     /// The targets of the assignments being read, innermost last, and the
@@ -35,7 +36,7 @@ pub(super) struct Lints<'a> {
     /// These are the offset of the token after it, the operator and where
     /// that is.
     last_operator: Option<(u32, TokenKind, u32)>,
-    last_assignment: Option<u32>,
+    pub last_assignment: Option<u32>,
     last_fold: Option<u32>,
     left_operators: Vec<Option<(TokenKind, u32)>>,
     /// The last statement was an `if` with an `else`, not inside braces.
@@ -83,9 +84,8 @@ impl<'a> Lints<'a> {
     #[cold]
     pub fn start(&mut self, pos: u32) {
         self.start = Some(pos);
-        self.constant = false;
-        self.constant_pointer = false;
-        self.unused_parameters = 0;
+        self.constant_pointer = None;
+        self.parameters = None;
     }
 
     #[cold]
@@ -114,6 +114,11 @@ impl<'a> Lints<'a> {
         for local in &mut self.locals {
             local.body = true;
         }
+    }
+
+    #[cold]
+    pub fn constant_type(&self, name: &str) -> bool {
+        self.constant_types.contains(name)
     }
 
     pub fn format(&self, name: &str) -> Option<Format> {
@@ -166,15 +171,19 @@ impl<'a> Parser<'a, '_> {
     /// token.
     fn declarator_hints(&mut self, pos: u32) -> Vec<Hint> {
         let start = self.lints().start.take();
-        let hints = self.lexer.hints(start.unwrap_or(pos), self.tok.start);
+        let mut hints = self.lexer.hints(start.unwrap_or(pos), self.tok.start);
+        if let Some((first, last)) = self.lints().parameters.take() {
+            hints.retain(|&(at, _)| at < first || at > last);
+        }
+        let hints: Vec<Hint> = hints.into_iter().map(|(_, hint)| hint).collect();
         if let Some(start) = start {
-            let unused = self.lexer.hints(start, pos).contains(&Hint::Unused);
+            let before = self.lexer.hints(start, pos);
+            let unused = before.iter().any(|h| h.1 == Hint::Unused);
             self.lints().all_unused = unused;
         }
-        let count = hints.iter().filter(|&&hint| hint == Hint::Unused).count();
+        let unused = hints.contains(&Hint::Unused);
         let lints = self.lints();
-        let parameters = std::mem::take(&mut lints.unused_parameters);
-        lints.unused = lints.all_unused || count > parameters;
+        lints.unused = lints.all_unused || unused;
         hints
     }
 
@@ -185,11 +194,19 @@ impl<'a> Parser<'a, '_> {
 
     #[cold]
     pub(super) fn lint_parameter(&mut self, start: u32) {
-        // Parameters can be part of the declarator that is being read.
         let hints = self.lexer.hints(start, self.tok.start);
+        self.lints().unused = hints.iter().any(|h| h.1 == Hint::Unused);
+    }
+
+    /// At the parenthesis that closes a parameter list.
+    #[cold]
+    pub(super) fn lint_parameters(&mut self, start: u32) {
+        let end = self.tok.start;
         let lints = self.lints();
-        lints.unused = hints.contains(&Hint::Unused);
-        lints.unused_parameters += hints.iter().filter(|&&h| h == Hint::Unused).count();
+        let start = lints
+            .parameters
+            .map_or(start, |(first, _)| first.min(start));
+        lints.parameters = Some((start, end));
     }
 
     #[cold]
@@ -198,11 +215,6 @@ impl<'a> Parser<'a, '_> {
         let hints = self.declarator_hints(token.start);
         let function = matches!(self.types[ty].kind, Kind::Function(_));
         let internal = spec.class == Some(TokenKind::KwStatic);
-        let mut element = ty;
-        while let Kind::Array(ty, _) = self.types[element].kind {
-            element = ty;
-        }
-        let pointer = matches!(self.types[element].kind, Kind::Pointer(_));
         let lints = self.lints();
         let unused = std::mem::take(&mut lints.unused);
         if unused || spec.noreturn || !hints.is_empty() {
@@ -216,12 +228,7 @@ impl<'a> Parser<'a, '_> {
                 attributes.format = Some(format);
             }
         }
-        let constant = if pointer {
-            lints.constant_pointer
-        } else {
-            lints.constant
-        };
-        lints.constant_pointer = false;
+        let constant = lints.constant_pointer.take().unwrap_or(spec.constant);
         // Point at the definition if there is one.
         if let Some(old) = lints.statics.iter_mut().find(|s| s.name == name) {
             old.pos = token.start;
@@ -241,6 +248,15 @@ impl<'a> Parser<'a, '_> {
                 token.start,
                 "'main' is normally a non-static function",
             );
+        }
+    }
+
+    #[cold]
+    pub(super) fn lint_typedef(&mut self, token: Token, spec: &specifiers::Storage) {
+        let name = self.text(token);
+        let lints = self.lints();
+        if lints.constant_pointer.take().unwrap_or(spec.constant) {
+            lints.constant_types.insert(name);
         }
     }
 
@@ -310,10 +326,14 @@ impl<'a> Parser<'a, '_> {
     /// The value of an expression is not used, so an assignment does not
     /// read its target.
     #[cold]
-    pub(super) fn lint_unused(&mut self, ast: &Ast, id: ExprId) {
-        let id = match ast.expr(id) {
+    pub(super) fn lint_unused(&mut self, ast: &Ast, value: ParsedExpr) {
+        // A cast to void says that this is intended.
+        if value.ty == Ty::VOID {
+            return;
+        }
+        let id = match ast.expr(value.id) {
             Expr::Comma(_, right) => right,
-            _ => id,
+            _ => value.id,
         };
         let lints = self.lints();
         if let Some((_, index)) = lints.last_target.take_if(|&mut (last, _)| last == id) {
@@ -368,7 +388,7 @@ impl<'a> Parser<'a, '_> {
     /// Whether an attribute after the label says that it can be unused.
     pub(super) fn label_hint(&self) -> bool {
         let at = self.tok.start;
-        self.lints.is_some() && self.lexer.hints(at, at).contains(&Hint::Unused)
+        self.lints.is_some() && self.lexer.hints(at, at).iter().any(|h| h.1 == Hint::Unused)
     }
 
     // Expressions and statements
@@ -469,7 +489,7 @@ impl<'a> Parser<'a, '_> {
 
     #[cold]
     pub(super) fn lint_comma(&mut self, ast: &Ast, left: ParsedExpr, pos: u32) {
-        self.lint_unused(ast, left.id);
+        self.lint_unused(ast, left);
         if left.ty != Ty::VOID && self.pointless(ast, left.id) && left.form != Form::Place {
             let msg = "left-hand operand of comma expression has no effect";
             self.warn(Flag::UnusedValue, pos, msg);
@@ -480,7 +500,7 @@ impl<'a> Parser<'a, '_> {
     /// know which objects are volatile, so never report a plain access.
     #[cold]
     pub(super) fn lint_statement(&mut self, ast: &Ast, value: ParsedExpr, first: Token) {
-        self.lint_unused(ast, value.id);
+        self.lint_unused(ast, value);
         let end = self.tok.start;
         if value.ty == Ty::VOID || value.form == Form::Place || self.lints().last_fold == Some(end)
         {
@@ -509,7 +529,9 @@ impl<'a> Parser<'a, '_> {
     fn unused_value(&self, ast: &Ast, id: ExprId) -> bool {
         match ast.expr(id) {
             Expr::Cast(inner, ..) => self.unused_value(ast, inner),
-            Expr::LogicalAnd(..) | Expr::LogicalOr(..) | Expr::Unary(..) | Expr::Binary(..) => true,
+            Expr::LogicalAnd(_, right) | Expr::LogicalOr(_, right) => !ends_in_constant(ast, right),
+            Expr::Unary(UnaryOp::Plus, inner, _) => self.unused_value(ast, inner),
+            Expr::Unary(..) | Expr::Binary(..) => true,
             _ => false,
         }
     }
@@ -566,6 +588,10 @@ impl<'a> Parser<'a, '_> {
 
     /// The name of a type in the words of gcc, for messages.
     pub(super) fn describe(&self, ty: Ty) -> String {
+        self.describe_within(ty, false)
+    }
+
+    fn describe_within(&self, ty: Ty, parameter: bool) -> String {
         let name = match ty {
             Ty::BOOL => "_Bool",
             Ty::CHAR => "char",
@@ -584,12 +610,12 @@ impl<'a> Parser<'a, '_> {
             Ty::LONG_DOUBLE => "long double",
             Ty::VOID => "void",
             Ty::VA_LIST => "va_list",
-            _ => return self.describe_derived(ty),
+            _ => return self.describe_derived(ty, parameter),
         };
         name.to_owned()
     }
 
-    fn describe_derived(&self, ty: Ty) -> String {
+    fn describe_derived(&self, ty: Ty, parameter: bool) -> String {
         // The declarator around a name that is not there.
         let mut declarator = String::new();
         let mut ty = ty;
@@ -615,9 +641,15 @@ impl<'a> Parser<'a, '_> {
                     declarator = format!("{}[*]", group(declarator));
                     ty = element;
                 }
+                // Nested parameter lists can double with each typedef.
+                Kind::Function(_) if parameter => {
+                    declarator = format!("{}(...)", group(declarator));
+                    ty = self.types.signature(ty).result;
+                }
                 Kind::Function(_) => {
                     let sig = self.types.signature(ty);
-                    let mut params: Vec<_> = sig.params.iter().map(|&p| self.describe(p)).collect();
+                    let describe = |&p: &Ty| self.describe_within(p, true);
+                    let mut params: Vec<_> = sig.params.iter().map(describe).collect();
                     if sig.variadic {
                         params.push("...".into());
                     } else if params.is_empty() {
@@ -645,6 +677,28 @@ impl<'a> Parser<'a, '_> {
         } else {
             format!("{base} {declarator}")
         }
+    }
+}
+
+/// Whether an operand leaves no value but that of a constant. gcc does not
+/// complain about `n > 9 && (big = 1);`, as opposed to `(big = n)`, nor
+/// about a conditional operand.
+fn ends_in_constant(ast: &Ast, id: ExprId) -> bool {
+    let constant = |id| {
+        let expr = ast.expr(id);
+        matches!(expr, Expr::Address(_) | Expr::Local(_, Width::Block(_)))
+            || constants::truth(ast, id).is_some()
+            || ends_in_constant(ast, id)
+    };
+    match ast.expr(id) {
+        Expr::Assign(_, value, _) => constant(value),
+        Expr::Comma(_, right) => constant(right),
+        Expr::Conditional(..) => true,
+        Expr::Cast(inner, ..)
+        | Expr::Unary(_, inner, _)
+        | Expr::LogicalAnd(_, inner)
+        | Expr::LogicalOr(_, inner) => ends_in_constant(ast, inner),
+        _ => false,
     }
 }
 

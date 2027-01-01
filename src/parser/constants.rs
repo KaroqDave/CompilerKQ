@@ -107,6 +107,11 @@ pub(super) fn integer(ast: &Ast, id: ExprId) -> Option<i128> {
     }
 }
 
+/// Whether a condition has a known result, which an address also has.
+pub(super) fn truth(ast: &Ast, id: ExprId) -> Option<bool> {
+    evaluate(ast, id).map(Value::truth)
+}
+
 fn evaluate(ast: &Ast, id: ExprId) -> Option<Value> {
     use Value::*;
     let eval = |id| evaluate(ast, id);

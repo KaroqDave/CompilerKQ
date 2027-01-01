@@ -144,6 +144,10 @@ impl Parser<'_, '_> {
                 self.lint_comma(ast, left, comma);
             }
             let right = self.assignment(ast)?;
+            if let Some(lints) = &mut self.lints {
+                // gcc does not look for an assignment behind a comma.
+                lints.last_assignment = None;
+            }
             let ty = self.types.decay(right.ty);
             left = self.node(
                 ast,
@@ -590,7 +594,7 @@ impl Parser<'_, '_> {
                     break value;
                 }
                 if self.lints.is_some() {
-                    self.lint_unused(ast, value.id);
+                    self.lint_unused(ast, value);
                 }
                 ast.add_stmt(Stmt::Expr(value.id))
             };

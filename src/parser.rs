@@ -839,7 +839,7 @@ impl<'a, 'input> Parser<'a, 'input> {
         } else {
             let value = self.expr(ast)?;
             if self.lints.is_some() {
-                self.lint_unused(ast, value.id);
+                self.lint_unused(ast, value);
             }
             self.expect(TokenKind::Semi, "';'")?;
             Some(ast.add_stmt(Stmt::Expr(value.id)))
@@ -861,7 +861,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             _ => {
                 let value = self.expr(ast)?;
                 if self.lints.is_some() {
-                    self.lint_unused(ast, value.id);
+                    self.lint_unused(ast, value);
                 }
                 Some(value.id)
             }

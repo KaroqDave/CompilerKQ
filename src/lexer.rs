@@ -243,7 +243,7 @@ impl<'a, 'input> Lexer<'a, 'input> {
         }
     }
 
-    pub fn hints(&self, start: u32, end: u32) -> Vec<crate::preprocess::Hint> {
+    pub fn hints(&self, start: u32, end: u32) -> Vec<(u32, crate::preprocess::Hint)> {
         match &self.input {
             Input::Stream(stream) => stream.hints(start, end),
             _ => Vec::new(),
