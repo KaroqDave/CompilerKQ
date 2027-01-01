@@ -536,6 +536,9 @@ impl<'a> Parser<'a, '_> {
             effects.declares = false;
         }
         let mut body = self.block_items(ast)?;
+        if self.debug {
+            ast.positions.function = Some((token.start, self.tok.start));
+        }
         if !bounds.is_empty() {
             bounds.extend_from_slice(ast.stmt_list(body));
             body = ast.add_stmt_list(&bounds);
@@ -982,6 +985,7 @@ impl<'a> Parser<'a, '_> {
     }
 
     pub(super) fn declaration(&mut self, ast: &mut Ast) -> Result<StmtId, Error> {
+        let start = self.tok.start;
         let mut storage = Storage::default();
         let base = self.specifiers(ast, Some(&mut storage))?;
         let typedef = storage.class == Some(TokenKind::KwTypedef);
@@ -1074,6 +1078,9 @@ impl<'a> Parser<'a, '_> {
             }
         };
         self.pending_stmts.truncate(bottom);
+        if self.debug {
+            ast.positions.set_stmt(stmt, Some(start));
+        }
         Ok(stmt)
     }
 

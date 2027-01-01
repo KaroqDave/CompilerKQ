@@ -9,7 +9,8 @@ You need x86-64 Linux, glibc development headers and Rust 1.85 or newer.
 The tests need zlib and glibc resolver development files and glibc 2.34 or newer for pthread
 functions in libc. They use gcc as the reference
 compiler, GNU `ar` to build static archives, GNU `timeout` to bound program
-execution, and `sh` to simulate a failed write.
+execution, and `sh` to simulate a failed write. With gdb installed, they
+also set breakpoints and step through programs built with `-g`.
 
 ```sh
 cargo build
@@ -74,8 +75,9 @@ int main(void) { return 42 }
 ```
 
 Keep each test to one behaviour and name the file after it. Multi-file
-driver and linker checks belong in `tests/suite.rs`. The mixed-object tests
-link each combination with both kqcc and gcc.
+driver and linker checks belong in `tests/suite.rs`. The programs in
+`tests/debug` are for the tests of `-g`, which depend on their line
+numbers. The mixed-object tests link each combination with both kqcc and gcc.
 
 ### Testing incremental changes
 

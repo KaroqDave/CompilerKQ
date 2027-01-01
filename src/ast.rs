@@ -387,6 +387,47 @@ pub struct Ast {
     pub cases: Vec<Case>,
     pub label_count: u32,
     pub has_alloca: bool,
+    /// Left empty without -g.
+    pub positions: Positions,
+}
+
+/// Where the statements of a function are in the source, for line tables.
+#[derive(Default)]
+pub struct Positions {
+    /// The function's name and the brace that ends its body.
+    pub function: Option<(u32, u32)>,
+    stmts: Vec<Option<u32>>,
+    // Conditions and steps of loops, in the order of their expressions.
+    exprs: Vec<(u32, u32)>,
+}
+
+impl Positions {
+    pub fn set_stmt(&mut self, id: StmtId, pos: Option<u32>) {
+        let index = id.0 as usize;
+        if self.stmts.len() <= index {
+            self.stmts.resize(index + 1, None);
+        }
+        self.stmts[index] = pos;
+    }
+
+    pub fn stmt(&self, id: StmtId) -> Option<u32> {
+        self.stmts.get(id.0 as usize).copied().flatten()
+    }
+
+    pub fn set_expr(&mut self, id: ExprId, pos: u32) {
+        self.exprs.push((id.0, pos));
+    }
+
+    pub fn expr(&self, id: ExprId) -> Option<u32> {
+        let index = self.exprs.binary_search_by_key(&id.0, |e| e.0).ok()?;
+        Some(self.exprs[index].1)
+    }
+
+    fn clear(&mut self) {
+        self.function = None;
+        self.stmts.clear();
+        self.exprs.clear();
+    }
 }
 
 impl Ast {
@@ -413,6 +454,7 @@ impl Ast {
             cases,
             label_count,
             has_alloca: _, // Alloca nodes already participate in the key.
+            positions: _,  // The function cache is not used with -g.
         } = self;
         exprs.len().hash(key);
         for &expr in exprs {
@@ -443,6 +485,7 @@ impl Ast {
         self.cases.clear();
         self.label_count = 0;
         self.has_alloca = false;
+        self.positions.clear();
     }
 
     pub fn new_label(&mut self) -> u32 {

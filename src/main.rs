@@ -6,6 +6,7 @@ mod cache;
 mod codegen;
 mod dependencies;
 mod diag;
+mod dwarf;
 mod elf;
 mod extended;
 mod hash;
@@ -44,6 +45,7 @@ options:
   -E             preprocess only
   -c             write a relocatable ELF object without linking
   -O0 -std=c11   select the default unoptimised C11 subset
+  -g             write DWARF 5 line information (-g0 turns it off)
   -pthread       define _REENTRANT for glibc thread support
   -MMD           write Make dependencies for one -c input (omit system headers)
   -MF <path>     choose the dependency file (default: object path with .d)
@@ -274,12 +276,14 @@ fn link_input(path: &str) -> bool {
 fn compile(
     mut lexer: lexer::Lexer<'_, '_>,
     object: bool,
+    debug: Option<&str>,
     mut cache: Option<&mut Cache<'_>>,
 ) -> Result<Product, Error> {
     if cache.is_some() {
         lexer.record_input();
     }
     let mut parser = Metric::Parse.time(|| Parser::new(lexer))?;
+    parser.debug = debug.is_some();
     let mut codegen = Codegen::new();
     // One tree, reused: each function is parsed, turned into code and
     // forgotten before the next one is read.
@@ -295,6 +299,7 @@ fn compile(
         }
         Metric::Functions.add(1);
     }
+    let lines = debug.map(|input| Metric::Emit.time(|| parser.lines(input, &codegen.lines)));
     let unit = Metric::Parse.time(|| parser.finish(object))?;
     Metric::Emit.time(|| match unit {
         TranslationUnit::Direct(main, data, symbols) => Ok(Product::Output(elf::executable(
@@ -305,7 +310,9 @@ fn compile(
             names,
             globals,
             data,
-        } => codegen.object(data, &names, &globals).map(Product::Object),
+        } => codegen
+            .object(data, &names, &globals, lines.as_ref())
+            .map(Product::Object),
     })
 }
 
@@ -382,6 +389,16 @@ fn process(
             return Ok(compiled);
         }
     }
+    // Cached functions have no line information, and an edit can move them.
+    if opts.pp.debug {
+        let product = translate(input, src, opts, warnings, None, check.as_ref())?;
+        let mut compiled = Compiled::plain(product);
+        compiled.restored = check.is_some().then_some(false);
+        compiled.validation = check.and_then(|check| {
+            Metric::ObjectCheck.time(|| check.finish(compiled.product.bytes(), warnings))
+        });
+        return Ok(compiled);
+    }
     let mut bytes = Default::default();
     let mut cache = Cache::open(dir, input, &mut bytes)
         .map_err(|e| format!("kqcc: error: cannot read function cache for '{input}': {e}"))?;
@@ -414,6 +431,7 @@ fn translate(
 ) -> Result<Product, String> {
     let object = opts.mode == Mode::Object || opts.inputs.len() > 1;
     let raw = opts.mode == Mode::Preprocess;
+    let debug = opts.pp.debug.then_some(input);
     let timer = Metric::Preprocess.start();
     let trace = cache.as_deref().and_then(|c| c.trace.clone());
     if !raw && !preprocess::needed(&src, &opts.pp) {
@@ -421,7 +439,8 @@ fn translate(
             trace.borrow_mut().source(&src);
         }
         drop(timer);
-        return compile(lexer::Lexer::new(&src), object, cache).map_err(|e| e.render(input, &src));
+        return compile(lexer::Lexer::new(&src), object, debug, cache)
+            .map_err(|e| e.render(input, &src));
     }
     let mut pp = preprocess::Preprocessor::new(input, src, &opts.pp, warnings)?;
     pp.validation = validation;
@@ -430,7 +449,7 @@ fn translate(
         return pp.text().map(Product::Output);
     }
     drop(timer);
-    pp.with_tokens(|lexer| compile(lexer, object, cache))
+    pp.with_tokens(|lexer| compile(lexer, object, debug, cache))
 }
 
 fn compile_all(opts: &Options, cache_enabled: bool) -> Result<Vec<Compiled>, String> {
@@ -518,6 +537,15 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
         }
         if matches!(arg.as_str(), "-O0" | "-std=c11") {
             continue;
+        } else if arg.starts_with("-g") {
+            // There is only one level of detail.
+            pp.debug = match arg.as_str() {
+                "-g0" | "-ggdb0" => false,
+                "-g" | "-g1" | "-g2" | "-g3" | "-ggdb" | "-ggdb1" | "-ggdb2" | "-ggdb3"
+                | "-gdwarf" | "-gdwarf-5" => true,
+                "-gdwarf-4" => return Err("'-gdwarf-4' is unsupported, use '-gdwarf-5'".into()),
+                _ => return Err(format!("unknown option '{arg}'")),
+            };
         } else if arg == "-pthread" {
             pthread = true;
         } else if arg == "-MMD" {
@@ -662,6 +690,9 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
     }
     if ripple && (incremental.is_none() || mode == Mode::Preprocess) {
         return Err("--ripple requires --incremental and compilation".into());
+    }
+    if ripple && pp.debug {
+        return Err("--ripple traces function reuse, which '-g' turns off".into());
     }
     if pthread {
         pp.definitions.insert(0, (true, "_REENTRANT=1".into()));

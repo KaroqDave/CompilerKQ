@@ -618,7 +618,11 @@ impl Parser<'_, '_> {
                     }
                     break value;
                 }
-                ast.add_stmt(Stmt::Expr(value.id))
+                let id = ast.add_stmt(Stmt::Expr(value.id));
+                if self.debug {
+                    ast.positions.set_stmt(id, Some(result_pos));
+                }
+                id
             };
             self.pending_stmts.push(item);
         };

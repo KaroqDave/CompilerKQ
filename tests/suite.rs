@@ -3978,3 +3978,347 @@ fn missing_posix_declarations_keep_remapped_header_locations() {
         );
     }
 }
+
+// Sources for a debugger: two files, a header and a remapped section.
+fn debug_dir(name: &str) -> PathBuf {
+    let dir = incremental_dir(name);
+    for (name, source) in [
+        ("main.c", include_str!("debug/main.c")),
+        ("util.c", include_str!("debug/util.c")),
+        ("util.h", include_str!("debug/util.h")),
+    ] {
+        fs::write(dir.join(name), source).unwrap();
+    }
+    dir
+}
+
+fn tool(dir: &Path, name: &str, args: &[&str]) -> String {
+    let out = run(Command::new(name).current_dir(dir).args(args));
+    assert!(out.status.success(), "{name}: {}", text(&out.stderr));
+    text(&out.stdout) + &text(&out.stderr)
+}
+
+fn build(dir: &Path, args: &[&str]) {
+    let out = driver(dir, args);
+    assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+}
+
+// The ways to link the two files, including next to code from gcc.
+fn debug_programs(dir: &Path) -> [&'static str; 5] {
+    build(dir, &["-g", "-c", "main.c"]);
+    build(dir, &["-g", "-c", "util.c"]);
+    tool(
+        dir,
+        "gcc",
+        &["-g", "-gz=none", "-c", "util.c", "-o", "gcc.o"],
+    );
+    let objects = ["main.o", "util.o", "-o", "by-gcc"];
+    tool(dir, "gcc", &[&["-no-pie"][..], &objects].concat());
+    build(dir, &["main.o", "util.o", "-o", "by-kqcc"]);
+    build(dir, &["-g", "main.c", "util.c", "-o", "direct"]);
+    build(dir, &["main.o", "gcc.o", "-o", "mixed"]);
+    fs::write(
+        dir.join("one.c"),
+        "#include \"main.c\"\n#include \"util.c\"\n",
+    )
+    .unwrap();
+    build(dir, &["-g", "one.c", "-o", "one"]);
+    ["by-gcc", "by-kqcc", "direct", "mixed", "one"]
+}
+
+#[test]
+fn debug_sections_are_well_formed() {
+    let dir = debug_dir("debug-sections");
+    for program in debug_programs(&dir) {
+        assert_eq!(run_program(&dir.join(program)).stdout, b"total 9\n");
+        let dump = tool(
+            &dir,
+            "readelf",
+            &[
+                "-W",
+                "-S",
+                "-l",
+                "-s",
+                "-d",
+                "--debug-dump=info,abbrev,decodedline",
+                program,
+            ],
+        );
+        for bad in ["Warning", "Error", "<corrupt"] {
+            assert!(!dump.contains(bad), "{program}: {dump}");
+        }
+        let source = tool(&dir, "objdump", &["-dl", program]);
+        for line in ["main.c:13", "util.h:4", "gen.y:102"] {
+            assert!(source.contains(line), "{program}: {line}");
+        }
+    }
+    let lines = tool(
+        &dir,
+        "readelf",
+        &["-W", "--debug-dump=decodedline", "main.o"],
+    );
+    for line in 11..=25 {
+        let row = |l: &str| l.starts_with("main.c ") && l.contains(&format!(" {line} "));
+        // Braces and labels have no code of their own.
+        assert_eq!(lines.lines().any(row), ![16, 20].contains(&line), "{lines}");
+    }
+}
+
+#[test]
+fn gdb_stops_at_lines_steps_and_unwinds() {
+    if Command::new("gdb").arg("--version").output().is_err() {
+        eprintln!("skipped: gdb is not installed");
+        return;
+    }
+    let dir = debug_dir("debug-gdb");
+    fs::write(
+        dir.join("script"),
+        "\
+set pagination off
+set debuginfod enabled off
+break main
+break util.h:4
+break gen.y:103
+run
+next 15
+next 3
+continue
+backtrace
+finish
+next
+backtrace
+finish
+next
+next
+info sharedlibrary
+break *twice
+run
+continue
+backtrace
+stepi
+backtrace
+delete
+finish
+",
+    )
+    .unwrap();
+    for program in debug_programs(&dir) {
+        let out = tool(&dir, "gdb", &["-nx", "-batch", "-x", "script", program]);
+        // gdb only shows some of the directories.
+        let out = out.replace(&format!("{}/", dir.canonicalize().unwrap().display()), "");
+        let mut rest = out.as_str();
+        for want in [
+            "main () at main.c:11",
+            // next, through three loops
+            "22\t    } while (j > 0);",
+            "23\t    total += visit(total, twice);",
+            "#0  inc (",
+            "util.h:4",
+            "#1 ",
+            "in visit (",
+            "gen.y:102",
+            "#2 ",
+            "in main () at main.c:23",
+            // finish, next, finish
+            "in visit (",
+            "gen.y:102",
+            "gen.y:103",
+            "#0  visit (",
+            "#1 ",
+            "in main () at main.c:23",
+            "23\t    total += visit(total, twice);",
+            "24\t    printf(",
+            // over the import stub and libc
+            "25\t    return 0;",
+            "libc.so.6",
+            "twice () at main.c:4",
+            "#1 ",
+            "in main () at main.c:13",
+            "#1 ",
+            "in main () at main.c:13",
+            "main () at main.c:13",
+        ] {
+            let Some(at) = rest.find(want) else {
+                panic!("{program}: no {want:?} in\n{rest}\nfrom\n{out}");
+            };
+            rest = &rest[at + want.len()..];
+        }
+    }
+}
+
+#[test]
+fn debugging_options_leave_the_code_alone() {
+    let dir = debug_dir("debug-options");
+    let text_of = |flags: &[&str]| {
+        build(&dir, &[flags, &["-c", "main.c", "-o", "main.o"]].concat());
+        tool(
+            &dir,
+            "objcopy",
+            &["-O", "binary", "-j", ".text", "main.o", "text"],
+        );
+        (
+            fs::read(dir.join("text")).unwrap(),
+            fs::read(dir.join("main.o")).unwrap(),
+        )
+    };
+    let (code, plain) = text_of(&[]);
+    let (_, debug) = text_of(&["-g"]);
+    assert_ne!(plain, debug);
+    for flag in ["-g1", "-g2", "-g3", "-ggdb", "-ggdb3", "-gdwarf-5"] {
+        assert_eq!(text_of(&[flag]), (code.clone(), debug.clone()), "{flag}");
+    }
+    for flags in [&["-g0"][..], &["-g", "-g0"]] {
+        assert_eq!(text_of(flags), (code.clone(), plain.clone()), "{flags:?}");
+    }
+    for (flags, message) in [
+        (&["-gdwarf-4"][..], "use '-gdwarf-5'"),
+        (&["-gsplit-dwarf"], "unknown option '-gsplit-dwarf'"),
+        (&["-g", "--ripple", "--incremental", "cache"], "--ripple"),
+    ] {
+        let out = driver(&dir, &[flags, &["-c", "main.c"]].concat());
+        assert_eq!(out.status.code(), Some(2));
+        assert!(text(&out.stderr).contains(message), "{}", text(&out.stderr));
+    }
+    // A program that needs no linker fails in the same way with -g.
+    fs::write(dir.join("empty.c"), "int answer;\n").unwrap();
+    for flags in [&[][..], &["-g"]] {
+        let out = driver(&dir, &[flags, &["empty.c"]].concat());
+        assert_eq!(
+            text(&out.stderr).trim_end(),
+            "empty.c: error: no 'main' function defined"
+        );
+    }
+    build(&dir, &["-g", "-c", "empty.c"]);
+    let dump = tool(&dir, "readelf", &["-W", "-S", "empty.o"]);
+    assert!(!dump.contains(".debug"), "{dump}");
+}
+
+#[test]
+fn incremental_line_information_matches_a_clean_build() {
+    let dir = debug_dir("debug-incremental");
+    let cached = ["-g", "--incremental", "cache", "--stats"];
+    let check = |flags: &[&str], restored: bool| {
+        build(&dir, &["-g", "-c", "main.c", "-o", "clean.o"]);
+        let out = driver(&dir, &[flags, &["-c", "main.c", "-o", "main.o"]].concat());
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert_eq!(
+            fs::read(dir.join("main.o")).unwrap(),
+            fs::read(dir.join("clean.o")).unwrap()
+        );
+        let stats = text(&out.stderr);
+        let line = stats.lines().find(|l| l.contains("objects restored"));
+        let count = line.unwrap().split_whitespace().last().unwrap();
+        assert_eq!(count, if restored { "1" } else { "0" }, "{stats}");
+    };
+    // Functions and objects from a build without -g must not be used.
+    build(&dir, &["--incremental", "cache", "-c", "main.c"]);
+    check(&cached, false);
+    check(&cached, true);
+    let main = include_str!("debug/main.c");
+    let header = include_str!("debug/util.h");
+    for (name, source) in [
+        // Before, between and inside functions, without changing a token.
+        ("main.c", format!("\n\n{main}")),
+        ("main.c", main.replace("int main", "\nint main")),
+        (
+            "main.c",
+            main.replace("total = 0;\n    for", "total = 0; for"),
+        ),
+        ("main.c", main.replace("static", "#line 50 \"x.c\"\nstatic")),
+        ("util.h", format!("// comment\n{header}")),
+        ("util.h", header.replace("x++;", "\nx++;")),
+    ] {
+        fs::write(dir.join(name), source).unwrap();
+        check(&cached, false);
+        check(&cached, true);
+        check(&[&cached[..], &["--verify-objects"]].concat(), false);
+    }
+    // A build without -g does not pick up the other object either.
+    build(&dir, &["-c", "main.c", "-o", "clean.o"]);
+    build(&dir, &["--incremental", "cache", "-c", "main.c"]);
+    assert_eq!(
+        fs::read(dir.join("main.o")).unwrap(),
+        fs::read(dir.join("clean.o")).unwrap()
+    );
+}
+
+#[test]
+fn linking_debug_information_never_imports_or_mixes_formats() {
+    let dir = debug_dir("debug-link");
+    // Without line information the executable has no sections at all.
+    build(&dir, &["main.c", "util.c", "-o", "plain"]);
+    let bytes = fs::read(dir.join("plain")).unwrap();
+    assert_eq!(bytes[40..48], [0; 8]);
+    // Macro information uses section groups and more section names.
+    tool(&dir, "gcc", &["-g3", "-O2", "-gz=none", "-c", "util.c"]);
+    build(&dir, &["main.c", "util.o", "-o", "macros"]);
+    assert_eq!(run_program(&dir.join("macros")).stdout, b"total 9\n");
+    let dump = tool(
+        &dir,
+        "readelf",
+        &["-W", "--debug-dump=info,macro", "macros"],
+    );
+    assert!(!dump.contains("Warning"), "{dump}");
+    // A member of an archive only counts when it is linked.
+    tool(&dir, "ar", &["rcs", "libutil.a", "util.o"]);
+    build(&dir, &["main.c", "libutil.a", "-o", "archive"]);
+    assert_eq!(
+        fs::read(dir.join("archive")).unwrap(),
+        fs::read(dir.join("macros")).unwrap()
+    );
+    let gz = run(Command::new("gcc")
+        .current_dir(&dir)
+        .args(["-g", "-gz=zlib", "-c", "util.c"]));
+    if gz.status.success() {
+        let out = driver(&dir, &["main.c", "util.o", "-o", "compressed"]);
+        assert!(out.status.success());
+        assert_eq!(
+            text(&out.stderr).trim_end(),
+            "kqcc: warning: util.o: compressed debugging information is not supported"
+        );
+        assert_eq!(fs::read(dir.join("compressed")).unwrap()[40..48], [0; 8]);
+    }
+}
+
+#[test]
+fn line_tables_follow_loops_blocks_and_discarded_branches() {
+    let dir = incremental_dir("debug-rows");
+    let source = "\
+inline int late(void)
+{ return 1; }
+int first(int n) {
+    int a[n + 1];
+    for (int i = 0;
+         i < n;
+         i++)
+        a[i] = ({ int t = i;
+            t++;
+            t; }) + late();
+    if (1)
+        n = a[1];
+    else
+        n = 2;
+    goto end;
+end:
+    return n;
+}
+extern int late(void);
+";
+    fs::write(dir.join("rows.c"), source).unwrap();
+    fs::write(
+        dir.join("same.c"),
+        format!("#define NONE\n#line 1\n{source}"),
+    )
+    .unwrap();
+    let rows = |file: &str, object: &str| -> Vec<String> {
+        build(&dir, &["-g", "-c", file, "-o", object]);
+        let dump = tool(&dir, "readelf", &["-W", "--debug-dump=decodedline", object]);
+        let rows = dump.lines().filter(|l| l.starts_with(file));
+        let line = |l: &str| l.split_whitespace().nth(1).map(str::to_owned);
+        rows.filter_map(line).collect()
+    };
+    // The external definition of an inline function comes last.
+    let want = "3 4 5 6 8 9 8 7 12 15 17 18 1 2 -";
+    assert_eq!(rows("rows.c", "rows.o").join(" "), want);
+    assert_eq!(rows("same.c", "same.o").join(" "), want);
+}

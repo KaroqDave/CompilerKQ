@@ -201,6 +201,15 @@ impl<'a, 'input> Lexer<'a, 'input> {
         }
     }
 
+    /// The source line of each row, a code offset and a token position.
+    pub fn lines(&self, input: &str, rows: &[(usize, u32)]) -> crate::dwarf::Lines {
+        match &self.input {
+            Input::Source => crate::dwarf::Lines::from_source(input, self.src, rows),
+            Input::Stream(stream) => stream.lines(rows),
+            Input::Declaration(..) => unreachable!(),
+        }
+    }
+
     pub fn record_input(&mut self) {
         if let Input::Stream(stream) = &mut self.input {
             stream.record();

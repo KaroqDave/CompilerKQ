@@ -17,6 +17,12 @@ pub(super) struct Imports {
     entries: Vec<Import>,
 }
 
+/// Where the loader's string table and dynamic table are in the data.
+pub(super) struct Tables {
+    pub strings: Range<usize>,
+    pub dynamic: Range<usize>,
+}
+
 struct Import {
     name: String,
     slot: usize,
@@ -109,6 +115,7 @@ impl Imports {
             Definition {
                 address,
                 kind,
+                size: 0,
                 file: ObjectName {
                     path: "shared library",
                     member: None,
@@ -176,7 +183,7 @@ impl Imports {
         Ok(slot)
     }
 
-    pub(super) fn write(self, data: &mut Vec<u8>, base: u64) -> Option<Range<usize>> {
+    pub(super) fn write(self, data: &mut Vec<u8>, base: u64, debug: bool) -> Option<Tables> {
         if self.is_empty() {
             return None;
         }
@@ -268,7 +275,12 @@ impl Imports {
             data[last + 12..last + 16].fill(0);
             tags.push((0x6fff_ffff, count)); // DT_VERNEEDNUM
         }
-        let strtab = base + data.len() as u64;
+        if debug {
+            // The loader stores the list of loaded libraries here.
+            tags.push((21, 0)); // DT_DEBUG
+        }
+        let strings_at = data.len();
+        let strtab = base + strings_at as u64;
         data.extend(&strings);
         data.resize(data.len().next_multiple_of(8), 0);
         let start = data.len();
@@ -288,6 +300,9 @@ impl Imports {
             data.extend(tag.to_le_bytes());
             data.extend(value.to_le_bytes());
         }
-        Some(start..data.len())
+        Some(Tables {
+            strings: strings_at..start,
+            dynamic: start..data.len(),
+        })
     }
 }

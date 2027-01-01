@@ -2,6 +2,7 @@
 //! their segments until all input sections and import stubs have been placed.
 
 mod archive;
+mod debug;
 mod dynamic;
 mod input;
 mod library;
@@ -57,6 +58,7 @@ impl fmt::Display for ObjectName<'_> {
 struct Definition<'a> {
     address: Address,
     kind: u8,
+    size: usize,
     file: ObjectName<'a>,
 }
 
@@ -91,6 +93,7 @@ struct Linker<'a> {
     definitions: HashMap<&'a str, Definition<'a>>,
     undefined: HashSet<&'a str>,
     fixups: Vec<Fixup<'a>>,
+    debug: debug::Debug<'a>,
 }
 
 pub fn link<'a>(
@@ -145,6 +148,11 @@ impl<'a> Linker<'a> {
             .ok_or("no 'main' function defined")?
             .address
             .value(0, 0);
+        let debug = !self.debug.is_empty();
+        if debug {
+            self.debug.symbols(&self.definitions);
+        }
+        let stubs = self.code.len();
         let mut imports = dynamic::Imports::default();
         for fixup in std::mem::take(&mut self.fixups) {
             let mut address = match fixup.target {
@@ -194,10 +202,11 @@ impl<'a> Linker<'a> {
             }
             Some(start.address.value(0, 0))
         };
-        let entry = elf::CODE_ADDR + self.code.len() as u64;
+        let stubs = stubs..self.code.len();
         self.code.extend(codegen::startup(main, start));
+        let entry = elf::CODE_ADDR + stubs.end as u64;
         let data = (elf::CODE_ADDR + self.code.len() as u64).next_multiple_of(elf::PAGE_SIZE);
-        let dynamic = imports.write(&mut self.data, data);
+        let tables = imports.write(&mut self.data, data, debug);
         let bss = (data + self.data.len() as u64).next_multiple_of(elf::PAGE_SIZE);
         for fixup in self.fixups {
             let Target::Local(address) = fixup.target else {
@@ -226,8 +235,23 @@ impl<'a> Linker<'a> {
                 Relocation::GotPcRel => unreachable!("GOT slots already allocated"),
             }
         }
-        Ok(elf::linked(
-            &self.code, &self.data, self.bss, entry, dynamic,
-        ))
+        let dynamic = tables.as_ref().map(|t| t.dynamic.clone());
+        let image = elf::linked(&self.code, &self.data, self.bss, entry, dynamic);
+        if !debug {
+            return Ok(image);
+        }
+        self.debug.write(
+            image,
+            &debug::Layout {
+                code: self.code.len(),
+                stubs,
+                data,
+                data_len: self.data.len(),
+                bss,
+                bss_len: self.bss,
+                tables,
+            },
+            &self.definitions,
+        )
     }
 }

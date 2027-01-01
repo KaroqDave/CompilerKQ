@@ -35,6 +35,8 @@ pub struct Parser<'a, 'input> {
     lexer: Lexer<'a, 'input>,
     /// The token being looked at; not consumed yet.
     tok: Token,
+    /// Keep the positions of statements.
+    pub debug: bool,
 
     funcs: Vec<FuncInfo<'a>>,
     func_ids: HashMap<&'a str, FuncId>,
@@ -196,6 +198,7 @@ impl<'a, 'input> Parser<'a, 'input> {
         Parser {
             lexer,
             tok,
+            debug: false,
             funcs: Vec::new(),
             func_ids: HashMap::default(),
             redirects: Vec::new(),
@@ -245,6 +248,10 @@ impl<'a, 'input> Parser<'a, 'input> {
         }
     }
 
+    pub fn lines(&self, input: &str, rows: &[(usize, u32)]) -> crate::dwarf::Lines {
+        self.lexer.lines(input, rows)
+    }
+
     pub fn finish(mut self, object: bool) -> Result<TranslationUnit<'a>, Error> {
         self.finish_tentatives()?;
         let main = self
@@ -265,7 +272,9 @@ impl<'a, 'input> Parser<'a, 'input> {
                 }
             }
         }
-        let link = self.hosted_main
+        // Only the linker writes the sections that hold line information.
+        let link = self.debug
+            || self.hosted_main
             || self
                 .symbols
                 .iter()
@@ -625,6 +634,7 @@ impl<'a, 'input> Parser<'a, 'input> {
                 "jump or label in statement expression",
             ));
         }
+        let mut folded = None;
         let stmt = match tok.kind {
             TokenKind::Semi => {
                 self.bump()?;
@@ -679,9 +689,13 @@ impl<'a, 'input> Parser<'a, 'input> {
                 // or case can still enter either arm past the condition.
                 match constants::integer(ast, cond.id) {
                     Some(0) if labels == self.label_definitions => {
+                        folded = otherwise;
                         otherwise.map_or(Stmt::Empty, |id| ast.stmt(id))
                     }
-                    Some(_) if labels == self.label_definitions => ast.stmt(then),
+                    Some(_) if labels == self.label_definitions => {
+                        folded = Some(then);
+                        ast.stmt(then)
+                    }
                     _ => Stmt::If(cond.id, then, otherwise),
                 }
             }
@@ -694,8 +708,11 @@ impl<'a, 'input> Parser<'a, 'input> {
             TokenKind::KwDo => {
                 self.bump()?;
                 let body = self.loop_body(ast)?;
-                self.expect(TokenKind::KwWhile, "'while'")?;
+                let pos = self.expect(TokenKind::KwWhile, "'while'")?.start;
                 let cond = self.condition(ast)?;
+                if self.debug {
+                    ast.positions.set_expr(cond.id, pos);
+                }
                 self.expect(TokenKind::Semi, "';'")?;
                 Stmt::DoWhile(body, cond.id)
             }
@@ -762,7 +779,16 @@ impl<'a, 'input> Parser<'a, 'input> {
             stmt
         };
         self.depth -= 1;
-        Ok(ast.add_stmt(stmt))
+        let id = ast.add_stmt(stmt);
+        if self.debug {
+            // The statements in a block have positions of their own.
+            let pos = match folded {
+                Some(branch) => ast.positions.stmt(branch),
+                None => (tok.kind != TokenKind::LBrace).then_some(tok.start),
+            };
+            ast.positions.set_stmt(id, pos);
+        }
+        Ok(id)
     }
 
     fn memory_barrier(&mut self) -> Result<(), Error> {
@@ -800,13 +826,24 @@ impl<'a, 'input> Parser<'a, 'input> {
             _ => {
                 let pos = self.tok.start;
                 let value = self.expr(ast)?;
-                Some(self.truth(ast, value, pos)?.id)
+                let cond = self.truth(ast, value, pos)?.id;
+                if self.debug {
+                    ast.positions.set_expr(cond, pos);
+                }
+                Some(cond)
             }
         };
         self.expect(TokenKind::Semi, "';'")?;
         let step = match self.tok.kind {
             TokenKind::RParen => None,
-            _ => Some(self.expr(ast)?.id),
+            _ => {
+                let pos = self.tok.start;
+                let step = self.expr(ast)?.id;
+                if self.debug {
+                    ast.positions.set_expr(step, pos);
+                }
+                Some(step)
+            }
         };
         self.expect(TokenKind::RParen, "')'")?;
         let body = self.loop_body(ast)?;

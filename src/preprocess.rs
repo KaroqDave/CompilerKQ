@@ -30,6 +30,8 @@ use validation::Stamp;
 pub struct Options {
     pub includes: Vec<PathBuf>,
     pub definitions: Vec<(bool, String)>,
+    /// Write line information, which depends on where the source is.
+    pub debug: bool,
     pub cache: Option<Cache>,
     // Whether each device holds a local filesystem.
     devices: std::sync::Mutex<HashMap<u64, bool>>,
@@ -152,16 +154,32 @@ impl Output {
 }
 
 impl Preprocessor<'_> {
-    fn diagnostic(&self, loc: Loc, msg: &str) -> String {
+    // The file and line that a source position claims to be at.
+    fn presumed(&self, loc: Loc) -> (&str, u32) {
         let src = &self.files[loc.file as usize];
-        let (file, line) = src
-            .remaps
+        src.remaps
             .iter()
             .rev()
             .find(|r| r.0 <= loc.line)
             .map_or((src.name.as_str(), loc.line), |(start, number, name)| {
                 (name.as_str(), number + (loc.line - start))
-            });
+            })
+    }
+
+    fn lines(&self, rows: &[(usize, u32)]) -> crate::dwarf::Lines {
+        let mut lines = crate::dwarf::Lines::new(&self.files[0].name);
+        let origins = &self.output.locations;
+        for &(code, pos) in rows {
+            let i = origins.partition_point(|&(start, _)| start <= pos);
+            let (file, line) = self.presumed(origins[i - 1].1);
+            lines.push(code, file, line);
+        }
+        lines
+    }
+
+    fn diagnostic(&self, loc: Loc, msg: &str) -> String {
+        let src = &self.files[loc.file as usize];
+        let (file, line) = self.presumed(loc);
         let text = src
             .contents
             .text()

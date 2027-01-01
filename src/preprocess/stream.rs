@@ -177,6 +177,10 @@ impl<'a> Stream<'a> {
         Ok(token)
     }
 
+    pub fn lines(&self, rows: &[(usize, u32)]) -> crate::dwarf::Lines {
+        self.pp.lines(rows)
+    }
+
     pub fn record(&mut self) {
         self.history = Some(History {
             pending: Some(self.pos),

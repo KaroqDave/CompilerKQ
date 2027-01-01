@@ -181,6 +181,10 @@ impl Validation {
             prefix.push(if *define { b'D' } else { b'U' });
             put(&mut prefix, arg.as_bytes());
         }
+        // The record already holds the working directory.
+        if options.debug {
+            prefix.push(b'g');
+        }
         prefix.push(0);
         put(&mut prefix, src);
         let mut check = Self {

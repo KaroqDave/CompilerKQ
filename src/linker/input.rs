@@ -3,18 +3,18 @@
 
 use super::{Address, Definition, Fixup, Linker, ObjectName, Relocation, Target};
 
-const SHT_PROGBITS: u32 = 1;
-const SHT_SYMTAB: u32 = 2;
+pub(super) const SHT_PROGBITS: u32 = 1;
+pub(super) const SHT_SYMTAB: u32 = 2;
 pub(super) const SHT_STRTAB: u32 = 3;
-const SHT_RELA: u32 = 4;
-const SHT_NOBITS: u32 = 8;
+pub(super) const SHT_RELA: u32 = 4;
+pub(super) const SHT_NOBITS: u32 = 8;
 const SHT_REL: u32 = 9;
-const SHF_WRITE: u64 = 1;
-const SHF_ALLOC: u64 = 2;
+pub(super) const SHF_WRITE: u64 = 1;
+pub(super) const SHF_ALLOC: u64 = 2;
 const SHF_GROUP: u64 = 0x200;
 const SHF_TLS: u64 = 0x400;
-const SHF_COMPRESSED: u64 = 0x800;
-const SHF_EXECINSTR: u64 = 4;
+pub(super) const SHF_COMPRESSED: u64 = 0x800;
+pub(super) const SHF_EXECINSTR: u64 = 4;
 
 // Callers take fields only from complete fixed-size records.
 pub(super) fn half(record: &[u8], at: usize) -> u16 {
@@ -58,9 +58,9 @@ pub(super) fn check_header(bytes: &[u8], kind: u16) -> Result<(), String> {
     Ok(())
 }
 
-struct Elf<'a> {
+pub(super) struct Elf<'a> {
     bytes: &'a [u8],
-    sections: Vec<&'a [u8]>,
+    pub sections: Vec<&'a [u8]>,
 }
 
 impl<'a> Elf<'a> {
@@ -73,11 +73,11 @@ impl<'a> Elf<'a> {
         })
     }
 
-    fn contents(&self, section: &[u8]) -> Result<&'a [u8], String> {
+    pub fn contents(&self, section: &[u8]) -> Result<&'a [u8], String> {
         slice(self.bytes, long(section, 24), long(section, 32))
     }
 
-    fn table(&self, section: &[u8], size: u64) -> Result<&'a [u8], String> {
+    pub fn table(&self, section: &[u8], size: u64) -> Result<&'a [u8], String> {
         if long(section, 56) != size || long(section, 32) % size != 0 {
             return Err("invalid ELF table entry size".into());
         }
@@ -122,6 +122,7 @@ impl<'a> Linker<'a> {
         let elf = Elf::parse(bytes, 1)?;
         let mut bases = vec![None; elf.sections.len()];
         let mut symtab = None;
+        let mut debug = false;
         let section_names = elf.strings(u32::from(half(bytes, 62)))?;
         for (i, &section) in elf.sections.iter().enumerate() {
             let kind = word(section, 4);
@@ -137,6 +138,7 @@ impl<'a> Linker<'a> {
                 return Err("link-time optimization objects are unsupported".into());
             }
             if flags & SHF_ALLOC == 0 {
+                debug |= label.starts_with(".debug_");
                 continue;
             }
             let align = (long(section, 48) as usize).max(1);
@@ -218,6 +220,7 @@ impl<'a> Linker<'a> {
                         Definition {
                             address,
                             kind,
+                            size: long(sym, 16) as usize,
                             file,
                         },
                     ) {
@@ -279,6 +282,10 @@ impl<'a> Linker<'a> {
                     addend: long(rela, 16) as i64,
                 });
             }
+        }
+        if debug {
+            self.debug
+                .add(file, &elf, section_names, symtab, &symbols)?;
         }
         Ok(())
     }

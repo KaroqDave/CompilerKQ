@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use crate::ast::{
     Abi, Ast, AtomicOp, BinaryOp, Data, DataRef, Expr, ExprId, FuncId, Function, REGISTER_ARGS,
-    ResultValue, Slot, Stmt, StmtId, UnaryOp, Width,
+    ResultValue, Slot, Stmt, StmtId, StmtList, UnaryOp, Width,
 };
 use crate::diag::Error;
 
@@ -50,6 +50,8 @@ pub struct Codegen {
     funcs: Vec<Option<Range<usize>>>,
     /// Calls to fill in at the end: where the displacement is, and the callee.
     calls: Vec<(usize, FuncId)>,
+    /// With -g, where each statement's code starts and its source position.
+    pub lines: Vec<(usize, u32)>,
     /// Set when some jump or call cannot reach its target.
     too_large: bool,
 
@@ -82,6 +84,7 @@ impl Codegen {
             recording: None,
             funcs: Vec::new(),
             calls: Vec::new(),
+            lines: Vec::new(),
             too_large: false,
             labels: Vec::new(),
             jumps: Vec::new(),
@@ -128,6 +131,7 @@ impl Codegen {
     }
 
     fn generate(&mut self, func: &Function, ast: &Ast) {
+        self.line(ast.positions.function.map(|(name, _)| name));
         self.prologue(func);
         self.alloca_floor = ast.has_alloca.then(|| -(func.frame_size as Slot) - 8);
         if let Some(slot) = self.alloca_floor {
@@ -145,6 +149,7 @@ impl Codegen {
             .last()
             .is_some_and(|&last| matches!(ast.stmt(last), Stmt::Return(_)));
         if !ends_with_return {
+            self.line(ast.positions.function.map(|(_, end)| end));
             // Running off the end of main returns 0 (C11 5.1.2.2.3). For any
             // other function the caller may not use the value.
             if func.name == "main" {
@@ -197,6 +202,7 @@ impl Codegen {
         data: Data,
         names: &[&str],
         globals: &[(&str, DataRef, u32)],
+        lines: Option<&crate::dwarf::Lines>,
     ) -> Result<Vec<u8>, Error> {
         self.check_size()?;
         crate::object::relocatable(
@@ -207,6 +213,7 @@ impl Codegen {
             data,
             names,
             globals,
+            lines,
         )
     }
 
@@ -228,6 +235,18 @@ impl Codegen {
             return;
         };
         self.asm.code[at..at + 4].copy_from_slice(&rel.to_le_bytes());
+    }
+
+    /// The code from here on belongs to the source at `pos`. A statement
+    /// without code leaves no trace in the table.
+    #[inline]
+    fn line(&mut self, pos: Option<u32>) {
+        let Some(pos) = pos else { return };
+        let at = self.asm.code.len();
+        match self.lines.last_mut() {
+            Some(last) if last.0 == at => last.1 = pos,
+            _ => self.lines.push((at, pos)),
+        }
     }
 
     // Labels and jumps
@@ -255,6 +274,7 @@ impl Codegen {
     // Statements
 
     fn stmt(&mut self, ast: &Ast, id: StmtId) {
+        self.line(ast.positions.stmt(id));
         match ast.stmt(id) {
             Stmt::Empty => {}
             Stmt::ArraySize {
@@ -327,6 +347,9 @@ impl Codegen {
                 self.place(top);
                 self.branch(ast, cond, false, end);
                 self.loop_body(ast, body, end, Some(top));
+                // A jump past the end of the body lands here. It must not
+                // look like a part of the last statement.
+                self.line(ast.positions.stmt(id));
                 self.jump(top);
                 self.place(end);
             }
@@ -337,6 +360,7 @@ impl Codegen {
                 self.place(top);
                 self.loop_body(ast, body, end, Some(check));
                 self.place(check);
+                self.line(ast.positions.expr(cond));
                 self.branch(ast, cond, true, top);
                 self.place(end);
             }
@@ -354,11 +378,14 @@ impl Codegen {
                 }
                 self.place(top);
                 if let Some(cond) = cond {
+                    self.line(ast.positions.expr(cond));
                     self.branch(ast, cond, false, end);
                 }
                 self.loop_body(ast, body, end, Some(next));
                 self.place(next);
+                self.line(ast.positions.stmt(id));
                 if let Some(step) = step {
+                    self.line(ast.positions.expr(step));
                     self.expr(ast, step);
                 }
                 self.jump(top);
@@ -445,9 +472,7 @@ impl Codegen {
                 );
             }
             Expr::Sequence(stmts, value) => {
-                for &stmt in ast.stmt_list(stmts) {
-                    self.stmt(ast, stmt);
-                }
+                self.sequence(ast, stmts);
                 self.expr(ast, value);
             }
             // Aligned integer loads are atomic on x86-64, including for
@@ -618,14 +643,23 @@ impl Codegen {
         }
     }
 
+    fn sequence(&mut self, ast: &Ast, stmts: StmtList) {
+        let line = self.lines.last().map(|&(_, pos)| pos);
+        for &stmt in ast.stmt_list(stmts) {
+            self.stmt(ast, stmt);
+        }
+        // The rest of the expression is back on the line it started on.
+        if line != self.lines.last().map(|&(_, pos)| pos) {
+            self.line(line);
+        }
+    }
+
     /// Keep a computed address in `reg` so a read-modify-write never
     /// evaluates a dereference or compound literal twice.
     fn target(&mut self, ast: &Ast, id: ExprId, reg: Reg) -> (Mem, Width) {
         match ast.expr(id) {
             Expr::Sequence(stmts, value) => {
-                for &stmt in ast.stmt_list(stmts) {
-                    self.stmt(ast, stmt);
-                }
+                self.sequence(ast, stmts);
                 self.target(ast, value, reg)
             }
             Expr::Function(func) => {

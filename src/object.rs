@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use crate::ast::{Data, DataRef, FuncId};
 use crate::diag::Error;
+use crate::dwarf;
 
 const ET_REL: u16 = 1;
 const EM_X86_64: u16 = 62;
@@ -33,13 +34,20 @@ const STRTAB: u16 = 7;
 const SHSTRTAB: u16 = 8;
 const FIRST_GLOBAL: u32 = 4;
 
+// With -g these follow. The second and third also have local symbols.
+const DEBUG_INFO: u16 = 10;
+const DEBUG_ABBREV: u16 = 11;
+const DEBUG_LINE: u16 = 12;
+
 const STB_GLOBAL: u8 = 1 << 4;
 const STT_OBJECT: u8 = 1;
 const STT_FUNC: u8 = 2;
 const STT_SECTION: u8 = 3;
 const R_X86_64_64: u32 = 1;
 const R_X86_64_PLT32: u32 = 4;
+const R_X86_64_32: u32 = 10;
 
+#[allow(clippy::too_many_arguments)]
 pub fn relocatable(
     code: Vec<u8>,
     functions: &[Option<Range<usize>>],
@@ -48,6 +56,7 @@ pub fn relocatable(
     data: Data,
     names: &[&str],
     globals: &[(&str, DataRef, u32)],
+    lines: Option<&dwarf::Lines>,
 ) -> Result<Vec<u8>, Error> {
     // A header may declare hundreds of names. Only definitions and actual
     // references belong in the symbol table. Mark references first, then
@@ -85,8 +94,11 @@ pub fn relocatable(
         (name, STT_OBJECT, section, value as usize, size as usize)
     });
     let symbols = funcs.chain(objects);
+    let debug = lines
+        .filter(|_| !code.is_empty())
+        .map(|lines| dwarf::sections(lines, functions, names, &data.internal, code.len()));
     // ELF requires every STB_LOCAL symbol to precede every STB_GLOBAL.
-    let mut count = FIRST_GLOBAL;
+    let mut count = FIRST_GLOBAL + if debug.is_some() { 2 } else { 0 };
     let mut first_global = count;
     let mut string_size = 1usize;
     let order = [true, false].into_iter().flat_map(|local| {
@@ -110,7 +122,8 @@ pub fn relocatable(
         ));
     }
 
-    let mut sections = [
+    let mut sections = Vec::with_capacity(15);
+    sections.extend([
         Section::default(),
         Section::new(
             ".text",
@@ -144,7 +157,21 @@ pub fn relocatable(
         Section::new(".strtab", SHT_STRTAB, 0, 1, string_size),
         Section::new(".shstrtab", SHT_STRTAB, 0, 1, 0),
         Section::new(".note.GNU-stack", SHT_PROGBITS, 0, 1, 0),
-    ];
+    ]);
+    if let Some(debug) = &debug {
+        let (info, line) = (&debug.info, &debug.line);
+        let plain = |name, size| Section::new(name, SHT_PROGBITS, 0, 1, size);
+        let fixups = |name, target, section: &dwarf::Section| {
+            Section::relocations(name, target, section.relocations.len())
+        };
+        sections.extend([
+            plain(".debug_info", info.bytes.len()),
+            plain(".debug_abbrev", debug.abbrev.len()),
+            plain(".debug_line", line.bytes.len()),
+            fixups(".rela.debug_info", DEBUG_INFO, info),
+            fixups(".rela.debug_line", DEBUG_LINE, line),
+        ]);
+    }
     sections[SHSTRTAB as usize].size = sections.iter().map(|s| s.name.len() + 1).sum();
     let (header, size) = headers(&mut sections);
     let mut out = prepend(header, code, size);
@@ -182,6 +209,10 @@ pub fn relocatable(
     for section in [TEXT, DATA, BSS] {
         symbol(&mut out, 0, STT_SECTION, section, 0, 0);
     }
+    if debug.is_some() {
+        symbol(&mut out, 0, STT_SECTION, DEBUG_ABBREV, 0, 0);
+        symbol(&mut out, 0, STT_SECTION, DEBUG_LINE, 0, 0);
+    }
     let exported = order.filter(|&(i, _)| indices[i] != 0);
     let mut name_at = 1;
     for (i, (name, kind, section, value, size)) in exported.clone() {
@@ -200,9 +231,28 @@ pub fn relocatable(
         out.push(0);
     }
     debug_assert_eq!(out.len(), sections[SHSTRTAB as usize].offset);
-    for section in sections {
+    for section in &sections {
         out.extend_from_slice(section.name.as_bytes());
         out.push(0);
+    }
+    if let Some(debug) = debug {
+        out.extend(debug.info.bytes);
+        out.extend(debug.abbrev);
+        out.extend(debug.line.bytes);
+        out.resize(out.len().next_multiple_of(8), 0);
+        for (at, target, offset) in debug
+            .info
+            .relocations
+            .into_iter()
+            .chain(debug.line.relocations)
+        {
+            let (symbol, kind) = match target {
+                dwarf::Target::Code => (u32::from(TEXT), R_X86_64_64),
+                dwarf::Target::Abbrev => (FIRST_GLOBAL, R_X86_64_32),
+                dwarf::Target::Line => (FIRST_GLOBAL + 1, R_X86_64_32),
+            };
+            relocation(&mut out, at, symbol, kind, offset as i64);
+        }
     }
     Ok(out)
 }
