@@ -378,6 +378,11 @@ git checkout v0.1.0
 cargo build --release --locked
 ```
 
+Set `RUSTFLAGS="-C target-feature=+crt-static"` for a static compiler. It
+starts [about 0.2 ms faster](HISTORY.md#step-84-startup-and-allocation)
+and needs the static C library, which some distributions package
+separately. Programs that it builds still use the shared libc.
+
 The compiler is then at `target/release/kqcc`. To put it on your `PATH`
 instead:
 
@@ -684,7 +689,7 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–82 are done and v0.1.0 is released. [ROADMAP.md](ROADMAP.md) lists
+Steps 1–84 are done and v0.1.0 is released. [ROADMAP.md](ROADMAP.md) lists
 the open steps for v0.2.0 and what is not planned. [HISTORY.md](HISTORY.md)
 has the completed steps with their measurements.
 

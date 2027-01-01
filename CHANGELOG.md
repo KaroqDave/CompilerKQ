@@ -23,6 +23,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Start faster and link small programs in about half the time. Release
+  binaries are static, and kqcc reads only the symbol tables of system
+  libraries. Project builds take [5–10% less time](HISTORY.md#step-84-startup-and-allocation)
+  with a new allocator.
+
 - Restore unchanged objects with `-MMD` and write the
   [dependency file](HISTORY.md#step-81-restored-dependency-files) from
   the cache record. These builds used to compile again every time.

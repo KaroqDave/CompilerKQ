@@ -431,6 +431,10 @@ peak memory and cache size, including the cost on a clean build.
       configurable size limit and safely remove unused entries. Test
       cleanup with shared headers and concurrent builds.
       [Results](#step-82-cache-size).
+- [x] **84. Profile startup and allocation.** Measure startup time,
+      allocation counts and compiler binary size. Separate fixed costs
+      from work that grows with the input.
+      [Results](#step-84-startup-and-allocation).
 
 ## Measurements and results
 
@@ -2754,6 +2758,38 @@ is an input of the same build.
 own, shared headers and invalid options. One test runs four builders with
 different limits next to a constant cleanup and compares every object
 with a clean one.
+
+#### Step 84 Startup and allocation
+
+Each row is the median of at least 400 runs on one core. Commands
+alternated, and the output went to an ext4 volume. The profile covers
+the step 82 compiler and the changes that came out of it.
+
+| Command | Before, ms | After, ms | Page faults before | After |
+|---|---:|---:|---:|---:|
+| Empty static C program | 0.29 | 0.29 | 29 | 29 |
+| `kqcc --version` | 0.56 | 0.38 | 87 | 81 |
+| Return 42 | 0.66 | 0.48 | 97 | 92 |
+| stdio | 2.95 | 1.64 | 803 | 303 |
+
+Startup is a fixed cost. The dynamic loader took most of it, so release
+binaries are now static. That grows the file from 1.73 MB to 2.96 MB.
+Compiling and writing Return 42 takes another 0.1 ms. A position-dependent
+binary and `panic=abort` made no measurable difference.
+
+The stdio program spent nearly half its time reading all 2.1 MB of
+`libc.so.6`. kqcc now [reads only its symbol tables](src/linker/library.rs)
+and looks up each import in the library's own hash table. All 286 test
+programs linked to the same bytes as before.
+
+Allocations grow slowly with the input because function trees are reused.
+Generated programs of 30, 300 and 3,000 functions need 100, 605 and 5,580
+allocations. Preprocessing headers allocates far more: 3,223 for stdio and
+about 34,000 for an average Git source. [Small blocks](src/alloc.rs) now
+come from chunks that the kernel maps in one call, with free lists for
+each thread. Clean builds of Git, Redis and BusyBox took 5–10% less time.
+Serving blocks above 64 KiB the same way used more memory and saved
+nothing.
 
 #### Step 17 benchmarks
 

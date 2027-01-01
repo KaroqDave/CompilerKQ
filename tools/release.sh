@@ -31,6 +31,8 @@ git archive "$revision" Cargo.toml Cargo.lock src | isolated "$builder" sh -euc 
     cd /tmp
     tar -xf -
     export CARGO_HOME=/tmp/cargo
+    # Skip the dynamic loader: it costs more than a small compilation.
+    export RUSTFLAGS="-C target-feature=+crt-static"
     cargo build --release --frozen >&2
     test "$(target/release/kqcc --version)" = "kqcc ${1#v}"
     cat target/release/kqcc

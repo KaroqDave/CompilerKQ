@@ -23,9 +23,6 @@ flags and source changes each one still needs.
 
 ### Serial compilation speed
 
-- [ ] **84. Profile startup and allocation.** Measure startup time,
-      allocation counts and compiler binary size. Separate fixed costs
-      from work that grows with the input.
 - [ ] **85. Speed up system headers and macro expansion.** Measure
       improvements on the stdio, Lua and SQLite workloads. Check
       expanded tokens and source locations.
