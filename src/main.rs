@@ -192,12 +192,11 @@ fn build(opts: &Options) -> Result<(), String> {
                 .map_err(|e| format!("kqcc: error: cannot limit cache '{}': {e}", dir.display()))?;
         }
     }
-    let save = |path: &Path, bytes: &[u8], permissions| {
+    let write = |path: &Path, bytes: &[u8], kind| {
         Metric::Write
-            .time(|| write_output(&inputs, path, bytes, Some(permissions)))
+            .time(|| write_output(&inputs, path, bytes, kind))
             .map_err(|e| format!("kqcc: error: cannot write '{}': {e}", path.display()))
     };
-    let write = |path: &Path, bytes: &[u8]| save(path, bytes, 0o644);
     if let Some(headers) = &opts.pp.dependencies {
         let headers = headers.lock().unwrap();
         let mut rules = Vec::new();
@@ -226,11 +225,11 @@ fn build(opts: &Options) -> Result<(), String> {
             {
                 return Err("kqcc: error: dependency and object output are the same file".into());
             }
-            write(&path, &contents)?;
+            write(&path, &contents, Output::Text)?;
         }
         if opts.mode == Mode::Dependencies {
             return match opts.deps.file.as_ref().or(opts.output.as_ref()) {
-                Some(path) => write(path, &rules),
+                Some(path) => write(path, &rules, Output::Text),
                 None => print(&rules),
             };
         }
@@ -238,7 +237,7 @@ fn build(opts: &Options) -> Result<(), String> {
     if opts.mode == Mode::Executable {
         let path = opts.output.as_deref().unwrap_or(Path::new("a.out"));
         if let [Product::Output(bytes)] = products.as_slice() {
-            return save(path, bytes, 0o755);
+            return write(path, bytes, Output::Executable);
         }
         let objects = opts
             .inputs
@@ -257,19 +256,28 @@ fn build(opts: &Options) -> Result<(), String> {
                 Ok(linked.bytes)
             })
             .map_err(|e| format!("kqcc: error: link failed: {e}"))?;
-        let permissions = if opts.link.relocatable { 0o644 } else { 0o755 };
-        save(path, &bytes, permissions)?;
+        let kind = if opts.link.relocatable {
+            Output::Object
+        } else {
+            Output::Executable
+        };
+        write(path, &bytes, kind)?;
         return match &opts.map {
-            Some(path) => write(path, map.as_bytes()),
+            Some(path) => write(path, map.as_bytes(), Output::Text),
             None => Ok(()),
         };
     }
     for (input, product) in opts.inputs.iter().zip(&products) {
         let bytes = product.bytes();
         if let Some(output) = &opts.output {
-            write(output, bytes)?;
+            let kind = if opts.mode == Mode::Object {
+                Output::Object
+            } else {
+                Output::Text
+            };
+            write(output, bytes, kind)?;
         } else if opts.mode == Mode::Object {
-            write(&object_path(input)?, bytes)?;
+            write(&object_path(input)?, bytes, Output::Object)?;
         } else {
             print(bytes)?;
         }
@@ -581,45 +589,92 @@ fn compile_all(opts: &Options, cache_enabled: bool) -> Result<Vec<Compiled>, Str
     })
 }
 
-// Pass no permissions for a cache entry. Replacing a file by renaming makes
-// ext4 allocate and flush the new blocks right away. A missing entry is only
-// a cache miss, so remove the old one once the new contents are complete.
-fn write_output(
-    inputs: &InputFiles,
-    output: &Path,
-    bytes: &[u8],
-    permissions: Option<u32>,
-) -> io::Result<()> {
-    let publish = |temp: &Path| {
-        if permissions.is_none() {
-            let _ = fs::remove_file(output);
+#[derive(Clone, Copy, PartialEq)]
+enum Output {
+    Cache,
+    Text,
+    Object,
+    Executable,
+}
+
+fn directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+// Find where a symbolic link leads, even if nothing is there yet. The caller
+// has ruled out a loop. Links in /proc, such as the one behind /dev/stdout,
+// stand for an open file and not for its name, so there is no path for them.
+fn follow(link: &Path) -> io::Result<Option<PathBuf>> {
+    let mut path = link.to_owned();
+    while fs::symlink_metadata(&path).is_ok_and(|info| info.is_symlink()) {
+        let dir = directory(&path).canonicalize()?;
+        if dir.starts_with("/proc") {
+            return Ok(None);
         }
-        fs::rename(temp, output)
+        path = dir.join(fs::read_link(&path)?);
+    }
+    Ok(Some(path))
+}
+
+// Replacing a file by renaming makes ext4 allocate and flush the new blocks
+// right away. A missing cache entry is only a miss, so remove the old one
+// once the new contents are complete.
+fn write_output(inputs: &InputFiles, output: &Path, bytes: &[u8], kind: Output) -> io::Result<()> {
+    let in_place = |path: &Path| {
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(path)?
+            .write_all(bytes)
     };
-    match fs::metadata(output) {
+    let mut link = false;
+    let dest = fs::symlink_metadata(output).and_then(|info| {
+        link = info.is_symlink();
+        if link { fs::metadata(output) } else { Ok(info) }
+    });
+    let dest = match dest {
         Ok(dest) => {
-            if permissions.is_some() && dest.file_type().is_char_device() {
-                return fs::OpenOptions::new()
-                    .write(true)
-                    .open(output)?
-                    .write_all(bytes);
+            if kind != Output::Cache && dest.file_type().is_char_device() {
+                return in_place(output);
             }
             if inputs.contains(&(dest.dev(), dest.ino())) {
                 return Err(io::Error::other("input and output are the same file"));
             }
-            if !dest.is_file() {
-                return Err(io::Error::other("output is not a regular file"));
-            }
+            Some(dest)
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
+    };
+    let mut target = None;
+    if link && kind != Output::Cache {
+        let Some(path) = follow(output)? else {
+            return in_place(output);
+        };
+        // Like gcc, write text through a link, but replace a link to an
+        // older object or executable, which may belong to another tree.
+        if kind == Output::Text || dest.as_ref().is_none_or(|dest| dest.len() == 0) {
+            target = Some(path);
+        }
+    }
+    let output = target.as_deref().unwrap_or(output);
+    if dest.is_some_and(|dest| !dest.is_file()) {
+        return Err(io::Error::other("output is not a regular file"));
     }
 
-    let permissions = permissions.unwrap_or(0o644);
-    let parent = output
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let publish = |temp: &Path| {
+        if kind == Output::Cache {
+            let _ = fs::remove_file(output);
+        }
+        fs::rename(temp, output)
+    };
+    let permissions = if kind == Output::Executable {
+        0o755
+    } else {
+        0o644
+    };
+    let parent = directory(output);
     // An unnamed file is invisible until the complete write succeeds.
     // Close it before the rename so an immediate exec cannot hit ETXTBSY.
     if let Ok(mut file) = fs::OpenOptions::new()

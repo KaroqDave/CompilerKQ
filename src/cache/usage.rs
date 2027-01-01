@@ -253,7 +253,8 @@ fn fold_counts(dir: &Path) -> io::Result<()> {
     if fs::symlink_metadata(&path).is_ok_and(|info| info.is_file() && info.len() > MAX_COUNTS) {
         let (restored, compiled) = counts(&fs::read(&path)?);
         let line = format!("{restored} {compiled}\n");
-        crate::write_output(&InputFiles::default(), &path, line.as_bytes(), None)?;
+        let inputs = InputFiles::default();
+        crate::write_output(&inputs, &path, line.as_bytes(), crate::Output::Cache)?;
     }
     Ok(())
 }

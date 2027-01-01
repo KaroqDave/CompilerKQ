@@ -46,7 +46,7 @@ pub fn header(magic: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 pub fn write(inputs: &InputFiles, kind: &str, path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let write = || crate::write_output(inputs, path, bytes, None);
+    let write = || crate::write_output(inputs, path, bytes, crate::Output::Cache);
     write()
         .or_else(|e| {
             // Only the first write has to create the directory.

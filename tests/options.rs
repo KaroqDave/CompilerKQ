@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -675,6 +675,94 @@ fn standard_input_and_explicit_languages() {
     // A failed probe must not leave a file, and devices stay devices.
     kqcc(&dir, &["-xc", "source.txt", "-o", "/dev/null"]);
     assert!(!fs::metadata("/dev/null").unwrap().is_file());
+}
+
+// Text goes through a link. An object replaces one unless nothing is there.
+#[test]
+fn outputs_follow_symbolic_links_like_gcc() {
+    let dir = folder("links");
+    write(&dir, "a.c", "int main(void) { return 0; }");
+    kqcc(&dir, &["-c", "a.c", "-o", "a.o"]);
+    fs::create_dir(dir.join("sub")).unwrap();
+    let (real, middle) = (dir.join("sub/real"), dir.join("sub/middle"));
+    let link = dir.join("link");
+    for args in [
+        &["-E", "a.c", "-o", "link"][..],
+        &["-M", "a.c", "-o", "link"],
+        &["-c", "a.c", "-o", "x.o", "-MMD", "-MF", "link"],
+        &["a.c", "-o", "x", "-Wl,-Map,link"],
+        &["-c", "a.c", "-o", "link"],
+        &["a.c", "-o", "link"],
+        &["-r", "-nostdlib", "a.o", "-o", "link"],
+    ] {
+        for old in [Some("old"), Some(""), None] {
+            let result = |program: &str| {
+                for path in [&real, &middle, &link] {
+                    let _ = fs::remove_file(path);
+                }
+                if let Some(old) = old {
+                    fs::write(&real, old).unwrap();
+                }
+                symlink("real", &middle).unwrap();
+                symlink("sub/middle", &link).unwrap();
+                succeed(program, &dir, args);
+                assert!(fs::metadata(&link).unwrap().len() > 3);
+                let kept = fs::read(&real).unwrap() == b"old";
+                let mode = fs::metadata(&link).unwrap().permissions().mode();
+                (fs::read_link(&link).is_ok(), kept, mode & 0o100)
+            };
+            assert_eq!(result(KQCC), result("gcc"), "{args:?} {old:?}");
+        }
+    }
+    for entry in fs::read_dir(dir.join("sub")).unwrap() {
+        let name = entry.unwrap().file_name();
+        assert!(name == "real" || name == "middle", "{name:?}");
+    }
+
+    // An input stays safe behind a link, and a loop is an error.
+    fs::remove_file(&link).unwrap();
+    symlink("a.c", &link).unwrap();
+    refuse(&dir, &["-E", "a.c", "-o", "link"], 1, "same file");
+    fs::remove_file(&link).unwrap();
+    symlink("link", &link).unwrap();
+    refuse(&dir, &["-E", "a.c", "-o", "link"], 1, "cannot write 'link'");
+}
+
+// This is what /dev/stdout is, but a test must not put the real one at risk.
+#[test]
+fn outputs_reach_an_open_file() {
+    let dir = folder("descriptor");
+    write(&dir, "a.c", "int main(void) { return 0; }");
+    let link = dir.join("out");
+    symlink("/proc/self/fd/1", &link).unwrap();
+    for (args, plain) in [
+        (&["-E", "a.c", "-o"][..], "a.i"),
+        (&["-M", "a.c", "-o"], "a.d"),
+        (&["-c", "a.c", "-o", "x.o", "-MMD", "-MF"], "x.d"),
+        (&["-c", "a.c", "-o"], "a.o"),
+        (&["a.c", "-o"], "a"),
+    ] {
+        kqcc(&dir, &[args, &[plain]].concat());
+        let expected = fs::read(dir.join(plain)).unwrap();
+        assert!(!expected.is_empty());
+        let args = [args, &["out"]].concat();
+        // A pipe, and then a file with longer contents.
+        assert_eq!(kqcc(&dir, &args).stdout, expected, "{args:?}");
+        fs::write(dir.join("result"), vec![b'x'; 100_000]).unwrap();
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join("result"))
+            .unwrap();
+        let status = Command::new(KQCC)
+            .current_dir(&dir)
+            .args(&args)
+            .stdout(file)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?}");
+        assert_eq!(fs::read(dir.join("result")).unwrap(), expected, "{args:?}");
+        assert!(fs::read_link(&link).is_ok(), "{args:?}");
+    }
 }
 
 #[test]
