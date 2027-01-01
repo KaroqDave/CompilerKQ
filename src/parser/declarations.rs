@@ -24,10 +24,18 @@ pub(super) struct Effects {
     pub(super) declares: bool,
 }
 
+/// A pointer in a declarator, with where to report its qualifiers and
+/// where it has `_Atomic`.
+struct Star {
+    quals: Quals,
+    pos: u32,
+    atomic: Option<u32>,
+}
+
 // Read from the name outwards, then apply in reverse: *a[3] is an array
 // of pointers, whereas (*a)[3] is a pointer to an array.
 enum Derived {
-    Pointer(Quals, u32),
+    Pointer(Star),
     Array(Option<u32>, u32),
     Runtime(ExprId, u32),
     Unspecified(u32),
@@ -40,8 +48,8 @@ enum Derived {
 pub(super) struct Declarators {
     parts: Vec<Derived>,
     params: Vec<Ty>,
-    // The stars read so far, with their qualifiers and where to report them.
-    stars: Vec<(Quals, u32)>,
+    // The stars read so far.
+    stars: Vec<Star>,
 }
 
 // Only the first declarator at file scope can introduce a function body.
@@ -56,6 +64,9 @@ enum Declarator {
     TypeName,
     RuntimeType,
 }
+
+/// A page, to which both linkers align segments.
+const STATIC_ALIGNMENT: u32 = 4096;
 
 #[derive(Default)]
 struct Parameters {
@@ -74,6 +85,7 @@ pub struct HeaderTypes<'a> {
     incomplete: Vec<Ty>,
     tags: Vec<(&'a str, Ty)>,
     names: specifiers::Names<'a>,
+    forward_enums: Vec<usize>,
     declarators: Declarators,
 }
 
@@ -99,13 +111,14 @@ impl<'a> HeaderTypes<'a> {
         let mut parser = Parser::with_types(lexer, tok, types);
         parser.tags = std::mem::take(&mut self.tags);
         parser.names = std::mem::take(&mut self.names);
+        parser.forward_enums = std::mem::take(&mut self.forward_enums);
         parser.declarators = std::mem::take(&mut self.declarators);
         let accepted = matches!(parser.next_function(&mut self.ast, None), Ok(None));
         if !accepted {
             parser.declarators.parts.clear();
             parser.declarators.params.clear();
             parser.declarators.stars.clear();
-            parser.tags.truncate(before.0);
+            parser.truncate_tags(before.0);
             parser.names.truncate(before.1);
             parser.types.rollback(checkpoint, &self.incomplete);
         }
@@ -113,6 +126,7 @@ impl<'a> HeaderTypes<'a> {
         self.types = Some(parser.types);
         self.tags = parser.tags;
         self.names = parser.names;
+        self.forward_enums = parser.forward_enums;
         accepted
     }
 }
@@ -171,13 +185,22 @@ impl<'a> Parser<'a, '_> {
                 continue;
             }
 
+            let mut leading = 1;
             if !self.starts_type() {
-                return Err(self.unexpected("a function"));
+                leading = self.object_alignment(ast, STATIC_ALIGNMENT)?;
+                if leading == 1 || !self.starts_type() {
+                    return Err(self.unexpected("a function"));
+                }
             }
             let mut spec = Storage::default();
             let base = self.specifiers(ast, Some(&mut spec))?;
             let storage = spec.class;
-            if storage.is_none() && spec.function_specifier().is_none() && self.tag_only(base)? {
+            let undefined = self.undefined_enum;
+            if storage.is_none()
+                && spec.function_specifier().is_none()
+                && !spec.thread
+                && self.tag_only(base)?
+            {
                 continue;
             }
             self.frame_max = 0;
@@ -195,6 +218,12 @@ impl<'a> Parser<'a, '_> {
                     trace.borrow_mut().name(self.text(token));
                 }
                 let is_function = matches!(self.types[ty].kind, Kind::Function(_));
+                if leading > 1 && (is_function || typedef) {
+                    return Err(Error::at(
+                        token.start,
+                        "this alignment attribute requires an object",
+                    ));
+                }
                 spec.check_function(is_function, token.start)?;
                 if !typedef {
                     self.file_name(token, storage == Some(TokenKind::KwStatic))?;
@@ -240,10 +269,20 @@ impl<'a> Parser<'a, '_> {
                         return Err(self.unexpected("'{' or ';'"));
                     }
                 } else {
-                    let align = self.object_alignment(ast)?;
+                    if storage != Some(TokenKind::KwExtern) {
+                        self.check_enum(undefined, ty)?;
+                    }
+                    let align = self.object_alignment(ast, STATIC_ALIGNMENT)?.max(leading);
                     let name = self.text(token);
                     let align = self.global_alignment(token, align)?;
-                    if self.tok.kind == TokenKind::Assign {
+                    self.check_thread(token, spec.thread)?;
+                    if spec.thread {
+                        let tentative = storage != Some(TokenKind::KwExtern);
+                        self.declare_object(token, ty, tentative, true)?;
+                        if self.tok.kind == TokenKind::Assign {
+                            self.thread_global(ast, token, align)?;
+                        }
+                    } else if self.tok.kind == TokenKind::Assign {
                         let ty = self.object_type(token, ty)?;
                         if let Some((_, DataRef::Bytes(_))) = self.globals.get(name) {
                             return Err(Error::at(
@@ -253,7 +292,8 @@ impl<'a> Parser<'a, '_> {
                         }
                         self.object(ast, Some(token), ty, token.start, true, align)?;
                     } else {
-                        self.declare_object(token, ty, storage != Some(TokenKind::KwExtern))?;
+                        let tentative = storage != Some(TokenKind::KwExtern);
+                        self.declare_object(token, ty, tentative, false)?;
                     }
                 }
                 if !self.eat(TokenKind::Comma)? {
@@ -269,7 +309,11 @@ impl<'a> Parser<'a, '_> {
         let name = self.text(token);
         let old = self.alignments.get(name).copied().unwrap_or(1);
         if align > old {
-            if let Some(&(_, DataRef::Bytes(addr))) = self.globals.get(name) {
+            let addr = match self.globals.get(name) {
+                Some(&(_, DataRef::Bytes(addr))) => Some(addr),
+                _ => self.thread_definition(name),
+            };
+            if let Some(addr) = addr {
                 if addr % align != 0 {
                     return Err(Error::at(
                         token.start,
@@ -282,7 +326,7 @@ impl<'a> Parser<'a, '_> {
         Ok(old.max(align))
     }
 
-    fn object_alignment(&mut self, ast: &mut Ast) -> Result<u32, Error> {
+    fn object_alignment(&mut self, ast: &mut Ast, max: u32) -> Result<u32, Error> {
         use TokenKind::*;
         if self.tok.kind != Ident || self.text(self.tok) != "__attribute__" {
             return Ok(1);
@@ -294,7 +338,7 @@ impl<'a> Parser<'a, '_> {
             return Err(self.unexpected("an object alignment attribute"));
         }
         self.bump()?;
-        let align = self.alignment_value(ast, 16)?;
+        let align = self.alignment_value(ast, max)?;
         self.expect(RParen, "')'")?;
         self.expect(RParen, "')'")?;
         Ok(align)
@@ -338,12 +382,18 @@ impl<'a> Parser<'a, '_> {
         Ok(ty)
     }
 
-    fn declare_object(&mut self, token: Token, ty: Ty, tentative: bool) -> Result<(), Error> {
+    fn declare_object(
+        &mut self,
+        token: Token,
+        ty: Ty,
+        tentative: bool,
+        thread: bool,
+    ) -> Result<(), Error> {
         let name = self.text(token);
         let ty = self.object_type(token, ty)?;
         if let Some((old, data)) = self.globals.get_mut(name) {
             *old = ty;
-            if let (true, DataRef::Symbol(i)) = (tentative, *data) {
+            if let (true, DataRef::Symbol(i) | DataRef::Thread(i)) = (tentative, *data) {
                 self.symbols[i as usize]
                     .tentative
                     .get_or_insert(token.start);
@@ -353,8 +403,15 @@ impl<'a> Parser<'a, '_> {
             self.symbols.push(ObjectSymbol {
                 name,
                 tentative: tentative.then_some(token.start),
+                thread: None,
+                local: false,
             });
-            self.globals.insert(name, (ty, DataRef::Symbol(index)));
+            let data = if thread {
+                DataRef::Thread(index)
+            } else {
+                DataRef::Symbol(index)
+            };
+            self.globals.insert(name, (ty, data));
         }
         Ok(())
     }
@@ -366,10 +423,15 @@ impl<'a> Parser<'a, '_> {
             let ObjectSymbol {
                 name,
                 tentative: Some(pos),
+                ..
             } = self.symbols[i]
             else {
                 continue;
             };
+            if let DataRef::Thread(symbol) = self.globals[name].1 {
+                self.finish_thread(symbol, pos)?;
+                continue;
+            }
             let (mut ty, DataRef::Symbol(_)) = self.globals[name] else {
                 continue;
             };
@@ -624,10 +686,12 @@ impl<'a> Parser<'a, '_> {
 
     fn abstract_type(&mut self, ast: &mut Ast, mut context: Declarator) -> Result<Ty, Error> {
         let base = self.specifier(ast)?;
+        let undefined = self.undefined_enum;
         let (name, ty) = self.derived(ast, base, &mut context)?;
         if let Some(name) = name {
             return Err(Error::at(name.start, "unexpected identifier in type name"));
         }
+        self.check_enum(undefined, ty)?;
         Ok(ty)
     }
 
@@ -669,12 +733,15 @@ impl<'a> Parser<'a, '_> {
         while self.declarators.parts.len() > base {
             let part = self.declarators.parts.pop().unwrap();
             ty = match part {
-                Derived::Pointer(quals, pos) => {
-                    let pointer = self.types.pointer(ty);
-                    if quals == Quals::NONE {
+                Derived::Pointer(star) => {
+                    let mut pointer = self.types.pointer(ty);
+                    if let Some(pos) = star.atomic {
+                        pointer = self.types.atomic(pointer, pos)?;
+                    }
+                    if star.quals == Quals::NONE {
                         pointer
                     } else {
-                        self.qualify(pointer, quals, pos)?
+                        self.qualify(pointer, star.quals, star.pos)?
                     }
                 }
                 Derived::Unspecified(pos) => {
@@ -854,12 +921,23 @@ impl<'a> Parser<'a, '_> {
     ) -> Result<Option<Token>, Error> {
         let first_star = self.declarators.stars.len();
         while self.tok.kind == TokenKind::Star {
-            let mut star = (Quals::NONE, self.bump()?.start);
-            while let Some(quals) = qualifier(self.tok.kind) {
-                star.0 |= quals;
+            let mut star = Star {
+                quals: Quals::NONE,
+                pos: self.bump()?.start,
+                atomic: None,
+            };
+            loop {
+                if self.tok.kind == TokenKind::KwAtomic {
+                    star.atomic = Some(self.bump()?.start);
+                    continue;
+                }
+                let Some(quals) = qualifier(self.tok.kind) else {
+                    break;
+                };
+                star.quals |= quals;
                 let token = self.bump()?;
                 if quals == Quals::RESTRICT {
-                    star.1 = token.start;
+                    star.pos = token.start;
                 }
             }
             self.declarators.stars.push(star);
@@ -928,7 +1006,8 @@ impl<'a> Parser<'a, '_> {
             let count = if !minimum && self.tok.kind == TokenKind::RBracket {
                 None
             } else {
-                let bound = self.assignment(ast)?;
+                let mut bound = self.assignment(ast)?;
+                bound.ty = self.types.plain(bound.ty);
                 if !bound.ty.integer() {
                     return Err(Error::at(pos, "array bound must have integer type"));
                 }
@@ -960,8 +1039,8 @@ impl<'a> Parser<'a, '_> {
         }
         // The last star is closest to the name.
         while self.declarators.stars.len() > first_star {
-            let (quals, pos) = self.declarators.stars.pop().unwrap();
-            self.declarators.parts.push(Derived::Pointer(quals, pos));
+            let star = self.declarators.stars.pop().unwrap();
+            self.declarators.parts.push(Derived::Pointer(star));
         }
         Ok(name)
     }
@@ -988,6 +1067,7 @@ impl<'a> Parser<'a, '_> {
         let start = self.tok.start;
         let mut storage = Storage::default();
         let base = self.specifiers(ast, Some(&mut storage))?;
+        let undefined = self.undefined_enum;
         let typedef = storage.class == Some(TokenKind::KwTypedef);
         let external = storage.class == Some(TokenKind::KwExtern);
         let persistent = storage.class == Some(TokenKind::KwStatic);
@@ -1003,6 +1083,10 @@ impl<'a> Parser<'a, '_> {
             return Ok(ast.add_stmt(Stmt::Empty));
         }
         let bottom = self.pending_stmts.len();
+        if storage.auto_type {
+            self.auto_type(ast, &storage, base.quals())?;
+            return self.finish_declaration(ast, bottom, start);
+        }
         loop {
             let (token, ty) = self.derived(ast, base, &mut Declarator::Local)?;
             let token = token.ok_or_else(|| self.unexpected("a variable name"))?;
@@ -1053,21 +1137,69 @@ impl<'a> Parser<'a, '_> {
                 if !self.globals.contains_key(name) {
                     self.block_only.insert(name);
                 }
-                let align = self.object_alignment(ast)?;
+                let align = self.object_alignment(ast, STATIC_ALIGNMENT)?;
                 self.global_alignment(token, align)?;
-                self.declare_object(token, ty, false)?;
+                self.check_thread(token, storage.thread)?;
+                self.declare_object(token, ty, false, storage.thread)?;
                 let (ty, data) = self.globals[name];
                 self.bind_external(token, data, ty)?;
             } else if let Kind::Vla(_, size) = self.types[ty].kind {
                 self.allocate_vla(ast, token, ty, size)?;
             } else {
-                let align = self.object_alignment(ast)?;
-                self.object(ast, Some(token), ty, token.start, persistent, align)?;
+                let max = if persistent { STATIC_ALIGNMENT } else { 16 };
+                self.check_enum(undefined, ty)?;
+                let align = self.object_alignment(ast, max)?;
+                if !storage.thread {
+                    self.object(ast, Some(token), ty, token.start, persistent, align)?;
+                } else if persistent {
+                    self.thread_static(ast, token, ty, align)?;
+                } else {
+                    return Err(Error::at(
+                        token.start,
+                        "a thread-local object in a block must be static or extern",
+                    ));
+                }
             }
             if !self.eat(TokenKind::Comma)? {
                 break;
             }
         }
+        self.finish_declaration(ast, bottom, start)
+    }
+
+    // GNU C: the variable takes the type of its initializer. Its scope only
+    // starts after the initializer, which can name an outer variable.
+    fn auto_type(&mut self, ast: &mut Ast, storage: &Storage, quals: Quals) -> Result<(), Error> {
+        if storage.class.is_some() || storage.function_specifier().is_some() {
+            return Err(Error::at(
+                self.tok.start,
+                "__auto_type requires an automatic variable",
+            ));
+        }
+        let token = self.expect(TokenKind::Ident, "a variable name")?;
+        self.expect(TokenKind::Assign, "'='")?;
+        let pos = self.tok.start;
+        let value = self.assignment(ast)?;
+        let ty = self.types.decay(value.ty);
+        if value.bitfield.is_some()
+            || ty == Ty::VOID
+            || matches!(self.types[ty].kind, Kind::Atomic(..))
+            || self.types.variably_modified(ty)
+        {
+            return Err(Error::at(pos, "invalid initializer for __auto_type"));
+        }
+        let value = self.convert(ast, ty, value, pos)?;
+        let slot = self.new_slot(ty, pos)?;
+        self.local_store(ast, slot, self.types[ty].width(), value.id);
+        self.add_local(token, slot, ty.with(quals))
+    }
+
+    fn finish_declaration(
+        &mut self,
+        ast: &mut Ast,
+        bottom: usize,
+        start: u32,
+    ) -> Result<StmtId, Error> {
         self.expect(TokenKind::Semi, "';'")?;
         let stmt = match self.pending_stmts[bottom..] {
             [] => ast.add_stmt(Stmt::Empty),
@@ -1084,11 +1216,73 @@ impl<'a> Parser<'a, '_> {
         Ok(stmt)
     }
 
+    /// The type of each element of a string, or of a u or U constant.
+    pub(super) fn literal_element(&self, token: Token) -> Ty {
+        match self.lexer.bytes(token) {
+            [b'L', ..] => Ty::INT,
+            [b'U', ..] => Ty::UINT,
+            [b'u', b'\'' | b'"', ..] => Ty::USHORT,
+            _ => Ty::CHAR,
+        }
+    }
+
+    fn wide_string(&mut self, element: Ty, count: Option<u32>) -> Result<(DataRef, u32), Error> {
+        let pos = self.tok.start;
+        let size = self.types[element].size as usize;
+        self.data.align = self.data.align.max(size as u32);
+        let start = self.data.bytes.len().next_multiple_of(size);
+        self.data.bytes.resize(start, 0);
+        while self.tok.kind == TokenKind::StringLiteral {
+            let token = self.bump()?;
+            let bytes = self.lexer.bytes(token);
+            let next = self.literal_element(token);
+            let mut push = |unit: u32| {
+                self.data
+                    .bytes
+                    .extend_from_slice(&unit.to_le_bytes()[..size]);
+            };
+            if next == element {
+                decode_wide(bytes, token, push)?;
+            } else if bytes[0] == b'"' {
+                // A plain string takes the prefix of the first one.
+                let prefix: &[u8] = if size == 2 { b"u" } else { b"L" };
+                let start = token.start.wrapping_sub(1);
+                let token = Token { start, ..token };
+                decode_wide(&[prefix, bytes].concat(), token, &mut push)?;
+            } else {
+                return Err(mixed_strings(token.start));
+            }
+        }
+        let count = count.map_or(usize::MAX, |n| n as usize * size);
+        let len = self.data.bytes.len() - start;
+        if len > count {
+            return Err(Error::at(pos, "string is too long for its array"));
+        }
+        let size = if count == usize::MAX {
+            len + size
+        } else {
+            count
+        };
+        if start + size > i32::MAX as usize || size - len > 64 << 20 {
+            return Err(Error::at(pos, "static storage is too large"));
+        }
+        self.data.bytes.resize(start + size, 0);
+        Ok((DataRef::Bytes(start as u32), size as u32))
+    }
+
+    /// Stores adjacent string literals, and returns their size in bytes.
     pub(super) fn string(&mut self, count: Option<u32>) -> Result<(DataRef, u32), Error> {
         let pos = self.tok.start;
+        let element = self.literal_element(self.tok);
+        if element != Ty::CHAR {
+            return self.wide_string(element, count);
+        }
         let start = self.data.bytes.len();
         while self.tok.kind == TokenKind::StringLiteral {
             let token = self.bump()?;
+            if self.literal_element(token) != Ty::CHAR {
+                return Err(mixed_strings(token.start));
+            }
             decode_literal(self.lexer.bytes(token), token, |byte| {
                 self.data.bytes.push(byte)
             })?;
@@ -1110,6 +1304,13 @@ impl<'a> Parser<'a, '_> {
         self.data.bytes.resize(start + size, 0);
         Ok((DataRef::Bytes(start as u32), size as u32))
     }
+}
+
+fn mixed_strings(pos: u32) -> Error {
+    Error::at(
+        pos,
+        "a string prefix must match the first of the adjacent literals",
+    )
 }
 
 #[cfg(test)]

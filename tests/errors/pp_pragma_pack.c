@@ -1,5 +1,3 @@
-// expect-error: 2:1: error: #pragma pack is not supported
-#pragma pack(push, 1)
-struct H { char a; int b; short c; };
-#pragma pack(pop)
-int main(void) { return sizeof(struct H); }
+// expect-error: 2:1: error: only #pragma pack with an alignment of 1 is supported
+#pragma pack(push, 2)
+int main(void) { return 0; }

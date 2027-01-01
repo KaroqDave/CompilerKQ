@@ -128,6 +128,9 @@ pub enum Kind {
     Vla(Ty, Slot),
     Struct(usize),
     Function(usize),
+    // The type under _Atomic, and its width. A load converts to this type
+    // and everything else must treat the object specially.
+    Atomic(Ty, Width),
 }
 
 #[derive(Clone, Copy)]
@@ -150,7 +153,7 @@ impl Layout {
 
     pub fn width(self) -> Width {
         match self.kind {
-            Kind::Scalar(width) => width,
+            Kind::Scalar(width) | Kind::Atomic(_, width) => width,
             Kind::Function(_) | Kind::Pointer(_) => Width::Pointer,
             Kind::Array(..) | Kind::Vla(..) | Kind::Struct(_) => Width::Block(self.size),
         }
@@ -287,7 +290,7 @@ impl<'a> Types<'a> {
         for layout in self.layouts.drain(checkpoint.layouts..) {
             if matches!(
                 layout.kind,
-                Kind::Pointer(_) | Kind::Array(..) | Kind::Vla(..)
+                Kind::Pointer(_) | Kind::Array(..) | Kind::Vla(..) | Kind::Atomic(..)
             ) {
                 self.derived.remove(&layout.kind);
             }
@@ -373,7 +376,9 @@ impl<'a> Types<'a> {
                 return true;
             }
             (a, b) = match (self[a].kind, self[b].kind) {
-                (Kind::Pointer(x), Kind::Pointer(y)) => (x, y),
+                (Kind::Pointer(x), Kind::Pointer(y)) | (Kind::Atomic(x, _), Kind::Atomic(y, _)) => {
+                    (x, y)
+                }
                 (Kind::Array(x, n), Kind::Array(y, m)) if n == m || n.is_none() || m.is_none() => {
                     (x, y)
                 }
@@ -445,10 +450,12 @@ impl<'a> Types<'a> {
 
     /// Whether assignment to the whole object is an error (C11 6.3.2.1).
     pub fn read_only(&self, mut ty: Ty) -> bool {
-        while let Kind::Array(element, _) = self[ty].kind {
-            ty = element;
+        let mut quals = ty.quals();
+        while let Kind::Array(inner, _) | Kind::Atomic(inner, _) = self[ty].kind {
+            ty = inner;
+            quals |= ty.quals();
         }
-        ty.quals().contains(Quals::CONST)
+        quals.contains(Quals::CONST)
             || matches!(self[ty].kind, Kind::Struct(i) if self.records[i].read_only)
     }
 
@@ -472,6 +479,35 @@ impl<'a> Types<'a> {
 
     pub fn vla(&mut self, element: Ty, size: Slot) -> Ty {
         self.intern(Kind::Vla(element, size), 0, self[element].align)
+    }
+
+    pub fn atomic(&mut self, ty: Ty, pos: u32) -> Result<Ty, Error> {
+        let (quals, ty) = (ty.quals(), ty.unqualified());
+        let layout = self[ty];
+        let valid = match layout.kind {
+            Kind::Atomic(..) => return Ok(ty.with(quals)),
+            Kind::Scalar(_) | Kind::Pointer(_) => true,
+            Kind::Struct(_) => !self.flexible(ty),
+            _ => false,
+        };
+        if !valid || !matches!(layout.size, 1 | 2 | 4 | 8) {
+            return Err(Error::at(
+                pos,
+                "_Atomic requires a complete type of 1, 2, 4 or 8 bytes",
+            ));
+        }
+        let kind = Kind::Atomic(ty, layout.width());
+        let align = layout.align.max(layout.size);
+        Ok(self.intern(kind, layout.size, align).with(quals))
+    }
+
+    /// The type without _Atomic and qualifiers of its own. Only an initialization, which is not an
+    /// atomic access, may use this for a record.
+    pub fn plain(&self, ty: Ty) -> Ty {
+        match self[ty].kind {
+            Kind::Atomic(plain, _) => plain,
+            _ => ty.unqualified(),
+        }
     }
 
     pub fn array(&mut self, element: Ty, count: Option<u32>, pos: u32) -> Result<Ty, Error> {
@@ -521,8 +557,11 @@ impl<'a> Types<'a> {
         &self.signatures[index]
     }
 
+    /// The type of the value that reading an object yields. An atomic
+    /// record has none, as a block copy could observe half of an update.
     pub fn decay(&mut self, ty: Ty) -> Ty {
         match self[ty].kind {
+            Kind::Atomic(plain, width) if !matches!(width, Width::Block(_)) => plain,
             Kind::Array(element, _) | Kind::Vla(element, _) => self.pointer(element),
             Kind::Function(_) => self.pointer(ty),
             _ => ty,
@@ -645,6 +684,7 @@ impl<'a> Types<'a> {
         while let Kind::Array(element, _) = self[ty].kind {
             ty = element;
         }
+        ty = self.plain(ty);
         match self[ty].kind {
             Kind::Struct(i) => {
                 let mask = self.records[i].integer_bytes;
@@ -706,6 +746,9 @@ impl<'a> Types<'a> {
     pub fn abi(&self, ty: Ty, pos: u32) -> Result<Abi, Error> {
         use AbiClass::*;
         let layout = self[ty];
+        if matches!(layout.kind, Kind::Atomic(_, Width::Block(_))) {
+            return Err(Error::at(pos, "cannot pass an atomic record by value"));
+        }
         if layout.align > 16 {
             return Err(Error::at(
                 pos,
@@ -723,7 +766,7 @@ impl<'a> Types<'a> {
             self.records[i].classes
         } else if ty == Ty::LONG_DOUBLE {
             [X87; 2]
-        } else if ty.floating() {
+        } else if self.plain(ty).floating() {
             [Sse, Empty]
         } else {
             [Integer, Empty]

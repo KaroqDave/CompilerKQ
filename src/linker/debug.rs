@@ -3,8 +3,8 @@
 //! find them. Nothing here is mapped when the program runs.
 
 use super::input::{
-    Elf, SHF_ALLOC, SHF_COMPRESSED, SHF_EXECINSTR, SHF_WRITE, SHT_NOBITS, SHT_PROGBITS, SHT_RELA,
-    SHT_STRTAB, SHT_SYMTAB, half, long, name, word,
+    Elf, SHF_ALLOC, SHF_COMPRESSED, SHF_EXECINSTR, SHF_TLS, SHF_WRITE, SHT_NOBITS, SHT_PROGBITS,
+    SHT_RELA, SHT_STRTAB, SHT_SYMTAB, half, long, name, word,
 };
 use super::{Address, Definition, ObjectName, Target, dynamic::Tables};
 use crate::hash::HashMap;
@@ -49,6 +49,9 @@ pub(super) struct Layout {
     pub stubs: Range<usize>,
     pub data: u64,
     pub data_len: usize,
+    /// The image for thread-local storage, which is part of the data.
+    pub thread: Range<usize>,
+    pub thread_align: usize,
     pub bss: u64,
     pub bss_len: usize,
     pub tables: Option<Tables>,
@@ -120,8 +123,8 @@ impl<'a> Debug<'a> {
             for rela in elf.table(section, 24)?.chunks_exact(24) {
                 let wide = match word(rela, 8) {
                     0 => continue,
-                    1 => true,
-                    10 => false,
+                    1 | 17 => true,
+                    10 | 21 => false, // the last two are thread-local
                     other => return Err(format!("unsupported debug relocation {other}")),
                 };
                 let at = long(rela, 0);
@@ -216,7 +219,7 @@ impl<'a> Debug<'a> {
         // Debuggers step over the stubs when they have this name.
         code(".plt", start..end, 1);
         code(".init", end..layout.code, 1);
-        let mut data = |name, kind, range: Range<usize>, align| {
+        let mut data = |name, kind, flags, range: Range<usize>, align| {
             let address = layout.data + range.start as u64;
             // Without data the file ends before the page where it would be.
             let file = ((layout.data - elf::BASE_ADDR) as usize).min(out.len());
@@ -225,12 +228,25 @@ impl<'a> Debug<'a> {
         };
         let data_section = text_section + 3;
         // The tables for the loader are at the end of the data.
-        if let Some(tables) = &layout.tables {
-            data(".data", SHT_PROGBITS, 0..tables.strings.start, 16);
-            data(".dynstr", SHT_STRTAB, tables.strings.clone(), 1);
-            data(".dynamic", SHT_DYNAMIC, tables.dynamic.clone(), 8);
+        let data_end = layout
+            .tables
+            .as_ref()
+            .map_or(layout.data_len, |tables| tables.strings.start);
+        let Range {
+            start: image,
+            end: rest,
+        } = layout.thread;
+        if layout.thread.is_empty() {
+            data(".data", SHT_PROGBITS, flags, 0..data_end, 16);
         } else {
-            data(".data", SHT_PROGBITS, 0..layout.data_len, 16);
+            let align = layout.thread_align as u64;
+            data(".data", SHT_PROGBITS, flags, 0..image, 16);
+            data(".tdata", SHT_PROGBITS, flags | SHF_TLS, image..rest, align);
+            data(".data1", SHT_PROGBITS, flags, rest..data_end, 1);
+        }
+        if let Some(tables) = &layout.tables {
+            data(".dynstr", SHT_STRTAB, flags, tables.strings.clone(), 1);
+            data(".dynamic", SHT_DYNAMIC, flags, tables.dynamic.clone(), 8);
         }
         let bss_section = headers.len();
         headers.add(".bss", SHT_NOBITS, flags, layout.bss, bss, 16);
@@ -256,7 +272,9 @@ impl<'a> Debug<'a> {
         for entry in self.symbols {
             let section = match entry.address {
                 Address::Code(_) => text_section,
+                Address::Data(n) if n >= rest && rest != image => data_section + 2,
                 Address::Data(_) => data_section,
+                Address::Thread(_) => data_section + 1,
                 Address::Bss(_) => bss_section,
                 Address::Absolute(_) => 0xfff1,
             };

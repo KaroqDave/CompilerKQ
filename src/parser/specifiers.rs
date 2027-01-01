@@ -6,6 +6,8 @@ use super::*;
 pub(super) struct Storage {
     pub class: Option<TokenKind>,
     pub inline: bool,
+    pub auto_type: bool,
+    pub thread: bool,
     noreturn: bool,
 }
 
@@ -26,6 +28,9 @@ impl Storage {
             if let Some(name) = self.function_specifier() {
                 return Err(Error::at(pos, format!("'{name}' requires a function")));
             }
+        }
+        if self.thread && (function || self.class == Some(TokenKind::KwTypedef)) {
+            return Err(Error::at(pos, "'_Thread_local' requires an object"));
         }
         Ok(())
     }
@@ -155,6 +160,7 @@ impl<'a> Parser<'a, '_> {
                 | KwConst
                 | KwRestrict
                 | KwVolatile
+                | KwAtomic
                 | KwVaList
         ) || t.kind == Ident
             && !self.names.bindings.is_empty()
@@ -170,6 +176,9 @@ impl<'a> Parser<'a, '_> {
                     | TokenKind::KwExtern
                     | TokenKind::KwInline
                     | TokenKind::KwNoreturn
+                    | TokenKind::KwThread
+                    | TokenKind::KwAutoType
+                    | TokenKind::KwExtension
             )
     }
 
@@ -199,9 +208,12 @@ impl<'a> Parser<'a, '_> {
         let mut enumeration = false;
         let mut quals = Quals::NONE;
         let mut restrict = pos;
+        let mut undefined = None;
+        let mut atomic = None;
+        let mut aligned = None;
         loop {
             match self.tok.kind {
-                KwTypedef | KwExtern | KwStatic | KwInline | KwNoreturn => {
+                KwTypedef | KwExtern | KwStatic | KwInline | KwNoreturn | KwThread => {
                     let Some(storage) = storage.as_mut() else {
                         break;
                     };
@@ -209,6 +221,8 @@ impl<'a> Parser<'a, '_> {
                         storage.inline = true;
                     } else if self.tok.kind == KwNoreturn {
                         storage.noreturn = true;
+                    } else if self.tok.kind == KwThread {
+                        storage.thread = true;
                     } else if storage.class.replace(self.tok.kind).is_some() {
                         return Err(Error::at(self.tok.start, "multiple storage classes"));
                     }
@@ -218,6 +232,34 @@ impl<'a> Parser<'a, '_> {
                 KwRestrict => {
                     quals |= Quals::RESTRICT;
                     restrict = self.tok.start;
+                }
+                KwExtension => (),
+                KwAtomic => {
+                    let start = self.bump()?.start;
+                    // A parenthesis always belongs to _Atomic (C11 6.7.2.4).
+                    if self.tok.kind != LParen {
+                        atomic = Some(start);
+                        continue;
+                    }
+                    if base.is_some() {
+                        return Err(Error::at(pos, "invalid combination of type specifiers"));
+                    }
+                    self.enter()?;
+                    self.bump()?;
+                    let ty = self.type_name(ast)?;
+                    self.expect(RParen, "')'")?;
+                    self.depth -= 1;
+                    base = Some(self.types.atomic(ty, start)?);
+                    named = true;
+                    continue;
+                }
+                KwAutoType if base.is_none() && !self.scopes.is_empty() => {
+                    let Some(storage) = storage.as_mut() else {
+                        break;
+                    };
+                    storage.auto_type = true;
+                    base = Some(Ty::INT);
+                    named = true;
                 }
                 KwSigned | KwUnsigned if sign.is_none() => sign = Some(self.tok.kind == KwUnsigned),
                 KwShort if !short && longs == 0 => short = true,
@@ -267,7 +309,9 @@ impl<'a> Parser<'a, '_> {
                     enumeration = self.tok.kind == KwEnum;
                     self.enter()?;
                     base = Some(if enumeration {
-                        self.parse_enum(ast)?
+                        let ty = self.parse_enum(ast)?;
+                        undefined = self.undefined_enum;
+                        ty
                     } else {
                         self.record(ast)?
                     });
@@ -282,16 +326,39 @@ impl<'a> Parser<'a, '_> {
                     base = Some(ty);
                     named = true;
                 }
+                Ident
+                    if (base.is_some() || sign.is_some() || short || longs != 0)
+                        && self.text(self.tok) == "__attribute__" =>
+                {
+                    let start = self.tok.start;
+                    let (packed, align) = self.record_attribute(ast)?;
+                    if packed || aligned.is_some_and(|(old, _)| old != align) {
+                        return Err(unsupported_attribute(start));
+                    }
+                    aligned = Some((align, start));
+                    continue;
+                }
                 _ => break,
             }
             self.bump()?;
         }
         self.enum_specifier = enumeration;
-        let ty = if sign.is_none() && !short && longs == 0 {
+        self.undefined_enum = undefined;
+        let mut ty = if sign.is_none() && !short && longs == 0 {
             base.ok_or_else(|| self.unexpected("a type"))?
         } else {
             Self::sized_type(pos, base, named, (sign, short, longs))?
         };
+        // Kernel headers only spell out the alignment that the type has in
+        // any case. Another one would need its own type.
+        if let Some((align, pos)) = aligned {
+            if align != self.types[ty].align {
+                return Err(unsupported_attribute(pos));
+            }
+        }
+        if let Some(pos) = atomic {
+            ty = self.types.atomic(ty, pos)?;
+        }
         if quals == Quals::NONE {
             return Ok(ty);
         }
@@ -305,7 +372,8 @@ impl<'a> Parser<'a, '_> {
             while let Kind::Array(element, _) | Kind::Vla(element, _) = self.types[base].kind {
                 base = element;
             }
-            if !matches!(self.types[base].kind, Kind::Pointer(target)
+            let plain = self.types.plain(base);
+            if !matches!(self.types[plain].kind, Kind::Pointer(target)
                 if !matches!(self.types[target].kind, Kind::Function(_)))
             {
                 return Err(Error::at(
@@ -352,6 +420,7 @@ impl<'a> Parser<'a, '_> {
             None
         };
         let definition = self.eat(LBrace)?;
+        let mut forward = None;
         if let Some(t) = tag {
             let name = self.text(t);
             let start = if definition {
@@ -359,14 +428,23 @@ impl<'a> Parser<'a, '_> {
             } else {
                 0
             };
-            if let Some(&(_, ty)) = self.tags[start..].iter().rev().find(|e| e.0 == name) {
-                if definition || !ty.integer() {
+            let found = self.tags[start..].iter().rposition(|e| e.0 == name);
+            if let Some(index) = found.map(|i| start + i) {
+                let ty = self.tags[index].1;
+                forward = self.forward_enums.contains(&index).then_some(index);
+                if definition && forward.is_none() || !ty.integer() {
                     return Err(Error::at(t.start, "conflicting enum tag"));
                 }
-                return Ok(ty);
-            }
-            if !definition {
-                return Err(Error::at(t.start, "unknown enum tag"));
+                if !definition {
+                    self.undefined_enum = forward.map(|_| t.start);
+                    return Ok(ty);
+                }
+            } else if !definition {
+                // GNU C: the type of most enums. Check it at the definition.
+                self.forward_enums.push(self.tags.len());
+                self.tags.push((name, Ty::UINT));
+                self.undefined_enum = Some(t.start);
+                return Ok(Ty::UINT);
             }
         } else if !definition {
             return Err(self.unexpected("an enum name or '{'"));
@@ -413,9 +491,33 @@ impl<'a> Parser<'a, '_> {
             }
         }
         if let Some(t) = tag {
+            if let Some(index) = forward {
+                self.forward_enums.retain(|&i| i != index);
+                if ty != Ty::UINT {
+                    return Err(Error::at(
+                        t.start,
+                        "an enum used before its definition must have type unsigned int",
+                    ));
+                }
+            }
             self.tags.push((self.text(t), ty));
         }
+        self.undefined_enum = None;
         Ok(ty)
+    }
+
+    /// Only a pointer, a function or an extern object can use an enum that
+    /// is not defined yet. Any other use is probably a misspelled tag.
+    pub(super) fn check_enum(&self, undefined: Option<u32>, ty: Ty) -> Result<(), Error> {
+        let Some(pos) = undefined else { return Ok(()) };
+        let mut ty = self.types.plain(ty);
+        while let Kind::Array(element, _) = self.types[ty].kind {
+            ty = self.types.plain(element);
+        }
+        if ty == Ty::UINT {
+            return Err(Error::at(pos, "this enum is not defined yet"));
+        }
+        Ok(())
     }
 
     // Before the closing brace, each enumerator that fits in int has
@@ -509,6 +611,9 @@ impl<'a> Parser<'a, '_> {
         use TokenKind::*;
         let token = self.bump()?;
         let union = token.kind == KwUnion;
+        let pragma = self.tok.kind == KwOther
+            && self.lexer.bytes(self.tok) == crate::preprocess::PACKED
+            && self.bump().is_ok();
         let (packed, requested) = self.record_attribute(ast)?;
         let pos = token.start;
         let ty = if self.tok.kind == Ident {
@@ -563,13 +668,18 @@ impl<'a> Parser<'a, '_> {
                 self.static_assert(ast)?;
                 continue;
             }
-            let inline_record =
-                matches!(self.tok.kind, KwStruct | KwUnion) && self.peek_kind()? == LBrace;
+            // A marker for #pragma pack hides whether a tag follows.
+            let inline_record = matches!(self.tok.kind, KwStruct | KwUnion)
+                && matches!(self.peek_kind()?, LBrace | KwOther);
             let base = self.specifier(ast)?;
-            let anonymous = inline_record && self.tok.kind == Semi;
+            let undefined = self.undefined_enum;
+            let anonymous = inline_record
+                && self.tok.kind == Semi
+                && !self.tags.iter().any(|&(_, ty)| ty == base);
             loop {
                 let start = self.tok.start;
                 let (member, field_ty) = self.member_declarator(ast, base)?;
+                self.check_enum(undefined, field_ty)?;
                 if !union && self.types.flexible(field_ty) {
                     return Err(Error::at(
                         start,
@@ -709,7 +819,7 @@ impl<'a> Parser<'a, '_> {
         if end.div_ceil(8).next_multiple_of(u64::from(align)) > i32::MAX as u64 {
             return Err(Error::at(pos, "struct is too large"));
         }
-        if tail_packed || packed {
+        if tail_packed || packed || pragma {
             if let Some(start) = aligned_field {
                 return Err(Error::at(
                     start,
@@ -734,4 +844,8 @@ impl<'a> Parser<'a, '_> {
         );
         Ok(ty)
     }
+}
+
+fn unsupported_attribute(pos: u32) -> Error {
+    Error::at(pos, "this attribute is not supported after a type")
 }

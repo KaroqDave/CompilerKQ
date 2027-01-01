@@ -202,6 +202,30 @@ fn preprocessing_preserves_unsupported_attributes() {
 }
 
 #[test]
+fn expanded_text_keeps_packed_records() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("expanded_pack");
+    fs::create_dir_all(&dir).unwrap();
+    let source = "\
+#pragma pack(push, 1)
+struct a { char c; int n; }; union b { struct a a; long n; } b = {{1, 2}};
+#pragma pack(pop)
+struct c { char c; int n; } c = {3, 4};
+_Pragma(\"pack(1)\") struct d { char c; int n; } d = {5, 6};
+";
+    fs::write(dir.join("input.c"), source).unwrap();
+    for args in [
+        ["-E", "input.c", "-o", "expanded.c"],
+        ["-c", "input.c", "-o", "direct.o"],
+        ["-c", "expanded.c", "-o", "expanded.o"],
+    ] {
+        let result = driver(&dir, &args);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+    }
+    let direct = fs::read(dir.join("direct.o")).unwrap();
+    assert_eq!(direct, fs::read(dir.join("expanded.o")).unwrap());
+}
+
+#[test]
 fn expanded_text_and_direct_tokens_produce_the_same_object() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("token_boundaries");
     fs::create_dir_all(&dir).unwrap();
@@ -748,6 +772,55 @@ int main(void) {
     )
     .unwrap();
     check_objects(&dir, 42, b"");
+}
+
+#[test]
+fn atomic_members_interoperate_with_gcc() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("atomic_abi");
+    fs::create_dir_all(&dir).unwrap();
+    // Atomic floating members travel in SSE registers like plain ones.
+    fs::write(
+        dir.join("atomic.h"),
+        r#"struct floats { _Atomic float a; float b; };
+struct mixed { _Atomic double d; _Atomic int n; };
+struct array { _Atomic float items[2]; double d; };
+typedef _Atomic double real;
+double sum(struct floats f, struct array a, real d);
+struct mixed twice(struct mixed m);
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("library.c"),
+        r#"#include "atomic.h"
+double sum(struct floats f, struct array a, real d) {
+    return f.a + f.b * 2 + a.items[0] * 3 + a.items[1] * 4 + a.d * 5 + d;
+}
+struct mixed twice(struct mixed m) {
+    m.d = m.d * 2;
+    m.n++;
+    return m;
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("caller.c"),
+        r#"#include "atomic.h"
+int main(void) {
+    struct floats f = {1, 2};
+    struct array a = {{3, 4}, 5};
+    struct mixed m = {1.25, 9};
+    real d = -25;
+    m = twice(m);
+    if (m.d != 2.5 || m.n != 10) return 1;
+    return sum(f, a, d) + 7;
+}
+"#,
+    )
+    .unwrap();
+    // 1 + 4 + 9 + 16 + 25 - 25 + 7
+    check_objects(&dir, 37, b"");
 }
 
 #[test]
@@ -1742,6 +1815,142 @@ fn incremental_parsing_validates_declarations_and_replays_references() {
     check_incremental_error(&dir);
     fs::write(&file, changed).unwrap();
     check_incremental_object(&dir, 3);
+}
+
+#[test]
+fn command_line_macros_can_be_redefined_with_a_warning() {
+    let dir = incremental_dir("redefined-macro");
+    let header = "#define MODE\n#define SAME 1\n#define VALUE 5\n";
+    fs::write(dir.join("config.h"), header).unwrap();
+    let source =
+        "#include \"config.h\"\n#define VALUE 5\nint main(void) { return VALUE MODE + SAME; }\n";
+    fs::write(dir.join("input.c"), source).unwrap();
+    let args = ["-DMODE", "-DSAME", "-DVALUE=3", "input.c"];
+    let clean = driver(&dir, &args);
+    assert!(clean.status.success(), "{}", text(&clean.stderr));
+    assert_eq!(
+        text(&clean.stderr),
+        "config.h:1: warning: 'MODE' redefined\n\
+         config.h:3: warning: 'VALUE' redefined\n"
+    );
+    assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(6));
+    for _ in 0..2 {
+        let mut cached = args.to_vec();
+        cached.extend(["-c", "--incremental", "cache"]);
+        let cached = driver(&dir, &cached);
+        assert!(cached.status.success());
+        assert_eq!(text(&cached.stderr), text(&clean.stderr));
+    }
+    // A second change is still an error.
+    fs::write(dir.join("input.c"), "#define MODE 2\n#define MODE 3\n").unwrap();
+    let twice = driver(&dir, &["-DMODE", "-c", "input.c"]);
+    assert!(text(&twice.stderr).contains("error: redefinition of macro 'MODE'"));
+}
+
+// A cached build must agree with a clean one after each edit, whether the
+// edit changes an extension or only moves the functions that use it.
+#[test]
+fn incremental_builds_follow_edits_to_gnu_extensions() {
+    let dir = incremental_dir("incremental-extensions");
+    let input = dir.join("input.c");
+    let rest = "int unrelated(int n) { return n + 1; }\n";
+    for (before, after) in [
+        (
+            "int n; int f(void) { return n += 2; }",
+            "_Atomic int n; int f(void) { return n += 2; }",
+        ),
+        (
+            "struct s { int *p; }; int f(struct s *s) { return *s->p++; }",
+            "struct s { int *_Atomic p; }; int f(struct s *s) { return *s->p++; }",
+        ),
+        (
+            "void f(int *p) { __atomic_store_n(p, 1, 3); }",
+            "void f(int *p) { __atomic_store_n(p, 1, 5); }",
+        ),
+        (
+            "short n; int f(void) { return __sync_fetch_and_or(&n, 1); }",
+            "int n; int f(void) { return __sync_fetch_and_or(&n, 1); }",
+        ),
+        (
+            "int g(void); long f(void) { __auto_type x = g(); return ({ x; }); }",
+            "char g(void); long f(void) { __auto_type x = g(); return ({ x; }); }",
+        ),
+        (
+            "static int n; int f(void) { return ++n; }",
+            "static __thread int n; int f(void) { return ++n; }",
+        ),
+        (
+            "extern __thread int n; int f(void) { return n; } __thread int n = 1;",
+            "extern __thread int n; int f(void) { return n; } __thread int m, n = 2;",
+        ),
+        (
+            "int f(void) { static __thread int n; return ++n; }",
+            "int f(void) { static __thread int m, n; return ++n; }",
+        ),
+        (
+            "int f(void) { return L\"ab\"[1]; } int g(void) { return *\"z\"; }",
+            "int f(void) { return u\"ab\"[1]; } int g(void) { return *\"z\"; }",
+        ),
+        (
+            "int f(int n) { static void *t[] = {&&a, &&b}; goto *t[n]; a: return 1; b: return 2; }",
+            "int f(int n) { static void *t[] = {&&b, &&a}; goto *t[n]; a: return 1; b: return 2; }",
+        ),
+        (
+            "int f(int n) { static void *t[] = {&&a, &&b}; goto *t[n]; a: n++; b: return n; }",
+            "int f(int n) { static void *t[] = {&&a, &&b}; goto *t[n]; a: n += 300; b: return n; }",
+        ),
+        (
+            "int n; void f(void **p) { *p = &&a; goto *p[n]; a: n = 1; }",
+            "int n; void f(void **p) { *p = &&b; goto *p[n]; a: n = 1; b: n = 2; }",
+        ),
+        (
+            "int f(int n) { switch (n) { case 1 ... 5: return 1; } return 0; }",
+            "int f(int n) { switch (n) { case 1 ... 6: return 1; } return 0; }",
+        ),
+        (
+            "#pragma pack(1)\nstruct s { char a; int b; };\nint f(struct s *s) { return s->b; }",
+            "#pragma pack()\nstruct s { char a; int b; };\nint f(struct s *s) { return s->b; }",
+        ),
+        (
+            "enum e; int f(enum e *p); enum e { A, B }; int g(void) { return B; }",
+            "enum e; int f(enum e *p); enum e { A, C, B }; int g(void) { return B; }",
+        ),
+        (
+            "typedef int T; int f(long a, T *r) { return __builtin_add_overflow(a, 1, r); }",
+            "typedef unsigned T; int f(long a, T *r) { return __builtin_add_overflow(a, 1, r); }",
+        ),
+        (
+            "typedef int T; int f(void) { return __builtin_types_compatible_p(T, int); }",
+            "typedef long T; int f(void) { return __builtin_types_compatible_p(T, int); }",
+        ),
+    ] {
+        for source in [
+            format!("{before}\n{rest}"),
+            format!("{after}\n{rest}"),
+            format!("\nstatic int shift = 1;\n{after}\n{rest}"),
+            format!("{before}\n{rest}"),
+        ] {
+            fs::write(&input, &source).unwrap();
+            let clean = driver(&dir, &["-c", "input.c", "-o", "clean.o"]);
+            assert!(clean.status.success(), "{source}{}", text(&clean.stderr));
+            let args = [
+                "--incremental",
+                "cache",
+                "--verify-objects",
+                "-c",
+                "input.c",
+            ];
+            for _ in 0..2 {
+                let cached = driver(&dir, &args);
+                assert!(cached.status.success(), "{source}{}", text(&cached.stderr));
+                assert_eq!(
+                    fs::read(dir.join("input.o")).unwrap(),
+                    fs::read(dir.join("clean.o")).unwrap(),
+                    "{source}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -2817,25 +3026,139 @@ fn ordered_diagnostics_from_workers() {
 }
 
 #[test]
+fn thread_local_objects_interoperate_with_gcc() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("thread-objects");
+    fs::create_dir_all(&dir).unwrap();
+    // Both the order of the definitions and their alignments differ.
+    fs::write(
+        dir.join("left.c"),
+        "#include <pthread.h>
+         #include <stdio.h>
+         extern __thread int right[3]; extern __thread char *name; extern _Thread_local long zero;
+         __thread char left __attribute__((aligned(16))) = 3; static __thread int same = 10;
+         int bump(void); int shared = 4;
+         void *run(void *arg) {
+             left += *(int *)arg; zero += left; right[1] += same++;
+             printf(\"%d %ld %d %s\", left, zero, right[1], name);
+             printf(\" %d\\n\", bump());
+             return 0;
+         }
+         int main(void) {
+             int n = 2; pthread_t thread;
+             pthread_create(&thread, 0, run, &n); pthread_join(thread, 0);
+             run(&n); return right[1] + same + ((long)&left & 15);
+         }",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("right.c"),
+        "extern int shared; extern __thread char left; static __thread int same = 20;
+         __thread char pad = 1; __thread long zero; __thread int right[3] = {1, 2, 3};
+         __thread char *name = \"right\"; static __thread int *target = &shared;
+         int bump(void) { left++; return same++ + right[2] + *target + pad; }",
+    )
+    .unwrap();
+    let ours = |args: &[&str]| {
+        let out = driver(&dir, args);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    };
+    let gcc = |args: &[&str]| {
+        let out = run(Command::new("gcc").current_dir(&dir).args(args));
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    };
+    for name in ["left", "right"] {
+        let source = format!("{name}.c");
+        ours(&["-c", &source, "-o", &format!("{name}.kqcc.o")]);
+        gcc(&["-c", &source, "-o", &format!("{name}.gcc.o")]);
+    }
+    for left in ["left.kqcc.o", "left.gcc.o"] {
+        for right in ["right.kqcc.o", "right.gcc.o"] {
+            gcc(&["-no-pie", left, right, "-o", "linked-gcc"]);
+            ours(&[left, right, "-o", "linked-kqcc"]);
+            for program in ["linked-gcc", "linked-kqcc"] {
+                let out = run_program(&dir.join(program));
+                let want = "5 5 12 right 28\n5 5 12 right 28\n";
+                assert_eq!(text(&out.stdout), want, "{left} {right} {program}");
+                assert_eq!(out.status.code(), Some(23), "{left} {right} {program}");
+            }
+        }
+    }
+    // Debug sections, -r, strip and exported symbols all know the storage.
+    for name in ["left", "right"] {
+        let source = format!("{name}.c");
+        ours(&["-g", "-c", &source, "-o", &format!("{name}.g.o")]);
+        let object = format!("{name}.gcc-g.o");
+        gcc(&["-g", "-gz=none", "-c", &source, "-o", &object]);
+    }
+    ours(&["-r", "left.g.o", "right.g.o", "-o", "both.o"]);
+    for objects in [
+        &["left.g.o", "right.g.o"][..],
+        &["left.g.o", "right.gcc-g.o"],
+        &["left.gcc-g.o", "right.g.o"],
+        &["both.o"],
+        &["both.o", "-rdynamic"],
+        &["-g", "left.c", "right.c"],
+    ] {
+        ours(&[objects, &["-o", "debug"]].concat());
+        let dump = tool(&dir, "readelf", &["-W", "-S", "-l", "-s", "debug"]);
+        assert!(!dump.contains("Warning"), "{objects:?}: {dump}");
+        let symbol = |l: &str| l.contains(" TLS ") && l.ends_with(" zero");
+        assert!(dump.lines().any(symbol), "{objects:?}: {dump}");
+        for stripped in [false, true] {
+            if stripped {
+                tool(&dir, "strip", &["debug"]);
+            }
+            let out = run_program(&dir.join("debug"));
+            let want = "5 5 12 right 28\n5 5 12 right 28\n";
+            assert_eq!(text(&out.stdout), want, "{objects:?} {stripped}");
+        }
+    }
+    ours(&["both.o", "-o", "mapped", "-Wl,-Map=map"]);
+    let map = fs::read_to_string(dir.join("map")).unwrap();
+    assert!(map.contains(" zero both.o"), "{map}");
+    // A mistake in another file must not read the wrong storage.
+    fs::write(dir.join("wrong.c"), "int left; int *p = &left;").unwrap();
+    ours(&["-c", "wrong.c"]);
+    let out = driver(&dir, &["right.kqcc.o", "wrong.o", "left.kqcc.o"]);
+    assert_eq!(out.status.code(), Some(1));
+    fs::write(
+        dir.join("plain.c"),
+        "extern int right; int bump(void) { return right; } int main(void) { return bump(); }",
+    )
+    .unwrap();
+    ours(&["-c", "plain.c"]);
+    fs::write(dir.join("right-only.c"), "__thread int right;").unwrap();
+    ours(&["-c", "right-only.c"]);
+    let out = driver(&dir, &["plain.o", "right-only.o"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+}
+
+#[test]
 fn rejects_unsupported_object_sections() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("unsupported-sections");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(
-        dir.join("input.c"),
-        "_Thread_local int n; int main(void) { return n; }",
-    )
-    .unwrap();
-    let result = run(Command::new("gcc")
-        .current_dir(&dir)
-        .args(["-c", "input.c"]));
-    assert!(result.status.success(), "{}", text(&result.stderr));
-    let out = driver(&dir, &["input.o"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(
-        text(&out.stderr).contains("unsupported section"),
-        "{}",
-        text(&out.stderr)
-    );
+    for (source, flag, message) in [
+        (
+            "int n __attribute__((aligned(8192))); int main(void) { return n; }",
+            "-fno-common",
+            "unsupported section",
+        ),
+        // General dynamic access calls a function of the loader.
+        (
+            "extern _Thread_local int n; int main(void) { return n; }",
+            "-fPIC",
+            "unsupported x86-64 relocation",
+        ),
+    ] {
+        fs::write(dir.join("input.c"), source).unwrap();
+        let result = run(Command::new("gcc")
+            .current_dir(&dir)
+            .args(["-c", flag, "input.c"]));
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        let out = driver(&dir, &["input.o"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(text(&out.stderr).contains(message), "{}", text(&out.stderr));
+    }
 }
 
 #[test]

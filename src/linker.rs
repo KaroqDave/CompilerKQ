@@ -72,6 +72,8 @@ enum Address {
     Data(usize),
     Bss(usize),
     Absolute(usize),
+    /// In the image that initializes the storage of each thread.
+    Thread(usize),
 }
 
 impl Address {
@@ -80,6 +82,7 @@ impl Address {
             Self::Code(n) => Self::Code(n + delta),
             Self::Data(n) => Self::Data(n + delta),
             Self::Bss(n) => Self::Bss(n + delta),
+            Self::Thread(n) => Self::Thread(n + delta),
             Self::Absolute(_) => unreachable!("section base"),
         }
     }
@@ -90,6 +93,7 @@ impl Address {
             Self::Data(n) => data + n as u64,
             Self::Bss(n) => bss + n as u64,
             Self::Absolute(n) => n as u64,
+            Self::Thread(n) => n as u64, // debuggers and the loader add the rest
         }
     }
 }
@@ -133,6 +137,16 @@ enum Relocation {
     GotPcRel,
     Unsigned32,
     Signed32,
+    // Offsets from the thread pointer, directly or in a slot.
+    Thread32,
+    Thread64,
+    ThreadSlot,
+}
+
+impl Relocation {
+    fn thread(self) -> bool {
+        matches!(self, Self::Thread32 | Self::Thread64 | Self::ThreadSlot)
+    }
 }
 
 struct Fixup<'a> {
@@ -147,6 +161,8 @@ struct Linker<'a> {
     code: Vec<u8>,
     data: Vec<u8>,
     bss: usize,
+    thread: Vec<u8>,
+    thread_align: usize,
     definitions: HashMap<&'a str, Definition<'a>>,
     undefined: HashSet<&'a str>,
     multiple_definitions: bool,
@@ -237,6 +253,13 @@ impl<'a> Linker<'a> {
             self.debug.symbols(&self.definitions);
         }
         let stubs = self.code.len();
+        // The image is part of the data. Its end is where each thread has
+        // its pointer, as the alignment of the two is the same.
+        let thread = std::mem::take(&mut self.thread);
+        let thread_align = self.thread_align.max(1);
+        let image = self.slot(thread.len(), thread_align);
+        self.data[image..].copy_from_slice(&thread);
+        let thread_size = thread.len().next_multiple_of(thread_align);
         for fixup in std::mem::take(&mut self.fixups) {
             let mut address = match fixup.target {
                 Target::Local(a) => a,
@@ -256,12 +279,29 @@ impl<'a> Linker<'a> {
             // GOTPCREL, GOTPCRELX and REX_GOTPCRELX all permit an actual
             // pointer slot. No instruction relaxation is necessary.
             let mut kind = fixup.kind;
-            if kind == Relocation::GotPcRel {
+            if let Address::Thread(n) = address {
+                if !kind.thread() {
+                    return Err("unsupported reference to thread-local storage".into());
+                }
+                // Negative, because the storage is below the pointer.
+                address = Address::Absolute(n.wrapping_sub(thread_size));
+            } else if kind.thread() {
+                return Err("thread-local reference to another kind of object".into());
+            }
+            let at = match fixup.at {
+                Address::Thread(n) => Address::Data(image + n),
+                at => at,
+            };
+            if matches!(kind, Relocation::GotPcRel | Relocation::ThreadSlot) {
                 let slot = Address::Data(self.slot(8, 8));
                 self.fixups.push(Fixup {
                     at: slot,
                     target: Target::Local(address),
-                    kind: Relocation::Absolute64,
+                    kind: if kind == Relocation::ThreadSlot {
+                        Relocation::Thread64
+                    } else {
+                        Relocation::Absolute64
+                    },
                     addend: 0,
                 });
                 address = slot;
@@ -270,10 +310,15 @@ impl<'a> Linker<'a> {
             self.fixups.push(Fixup {
                 target: Target::Local(address),
                 kind,
+                at,
                 ..fixup
             });
         }
-        let start = if imports.is_empty() && !options.libraries.iter().any(Shared::required) {
+        // The loader allocates thread-local storage, so it has to run.
+        let start = if imports.is_empty()
+            && thread.is_empty()
+            && !options.libraries.iter().any(Shared::required)
+        {
             None
         } else {
             if !self.definitions.contains_key("__libc_start_main") {
@@ -294,7 +339,7 @@ impl<'a> Linker<'a> {
         let tables = imports.write(&mut self.data, &mut self.fixups, data, options, debug);
         let bss = (data + self.data.len() as u64).next_multiple_of(elf::PAGE_SIZE);
         let map = if map {
-            self.map(data, bss)
+            self.map(data, bss, data + image as u64)
         } else {
             String::new()
         };
@@ -322,11 +367,21 @@ impl<'a> Linker<'a> {
                     .copy_from_slice(&u32::try_from(value).map_err(|_| RANGE)?.to_le_bytes()),
                 Relocation::Signed32 => dst[..4]
                     .copy_from_slice(&i32::try_from(value).map_err(|_| RANGE)?.to_le_bytes()),
-                Relocation::GotPcRel => unreachable!("GOT slots already allocated"),
+                Relocation::Thread32 => dst[..4].copy_from_slice(
+                    &i32::try_from(value as u64 as i64)
+                        .map_err(|_| RANGE)?
+                        .to_le_bytes(),
+                ),
+                Relocation::Thread64 => dst[..8].copy_from_slice(&(value as u64).to_le_bytes()),
+                Relocation::GotPcRel | Relocation::ThreadSlot => {
+                    unreachable!("GOT slots already allocated")
+                }
             }
         }
         let dynamic = tables.as_ref().map(|t| t.dynamic.clone());
-        let mut bytes = elf::linked(&self.code, &self.data, self.bss, entry, dynamic);
+        let segment =
+            (!thread.is_empty()).then(|| [image, thread.len(), thread_align].map(|n| n as u64));
+        let mut bytes = elf::linked(&self.code, &self.data, self.bss, entry, dynamic, segment);
         if debug {
             bytes = self.debug.write(
                 bytes,
@@ -335,6 +390,8 @@ impl<'a> Linker<'a> {
                     stubs,
                     data,
                     data_len: self.data.len(),
+                    thread: image..image + thread.len(),
+                    thread_align,
                     bss,
                     bss_len: self.bss,
                     tables,
@@ -345,11 +402,16 @@ impl<'a> Linker<'a> {
         Ok(Linked { bytes, map })
     }
 
-    fn map(&self, data: u64, bss: u64) -> String {
+    // `thread` is the address of the image for thread-local storage.
+    fn map(&self, data: u64, bss: u64, thread: u64) -> String {
+        let address = |def: &Definition| match def.address {
+            Address::Thread(n) => thread + n as u64,
+            address => address.value(data, bss),
+        };
         let mut symbols = self
             .definitions
             .iter()
-            .map(|(name, def)| (def.address.value(data, bss), *name, def))
+            .map(|(name, def)| (address(def), *name, def))
             .collect::<Vec<_>>();
         symbols.sort_unstable_by_key(|&(address, name, _)| (address, name));
         symbols

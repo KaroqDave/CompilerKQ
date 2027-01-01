@@ -127,7 +127,12 @@ struct Output {
     aliases: Vec<crate::types::Ty>,
     locations: Vec<(u32, Loc)>,
     last_line: Option<u32>,
+    packed: bool,
 }
+
+/// Follows the keyword of each record while `#pragma pack(1)` is active. No
+/// source token has this spelling, and it can only affect a definition.
+pub const PACKED: &[u8] = b"#pragma pack";
 
 impl Output {
     fn position(&self) -> u32 {
@@ -180,6 +185,16 @@ impl Output {
                 start: self.position(),
                 len: spelling.len() as u32,
             });
+            if self.packed && matches!(kind, TokenKind::KwStruct | TokenKind::KwUnion) {
+                self.bytes.extend_from_slice(spelling);
+                self.tokens.push(lexer::Token {
+                    kind: TokenKind::KwOther,
+                    start: self.position(),
+                    len: PACKED.len() as u32,
+                });
+                self.bytes.extend_from_slice(PACKED);
+                return Ok(());
+            }
         }
         self.bytes.extend_from_slice(spelling);
         Ok(())
@@ -380,6 +395,7 @@ pub struct Preprocessor<'a> {
     rescan: macros::Rescan,
     macros: Macros,
     once: HashSet<PathBuf>,
+    packs: Vec<bool>,
     guards: HashMap<PathBuf, Spelling>,
     local_headers: HashMap<PathBuf, Rc<Text>>,
     found_headers: std::cell::RefCell<HashMap<String, (PathBuf, Origin)>>,
@@ -474,6 +490,7 @@ impl<'a> Preprocessor<'a> {
             rescan: macros::Rescan::default(),
             macros: Macros::default(),
             once: HashSet::default(),
+            packs: Vec::new(),
             guards: HashMap::default(),
             local_headers: HashMap::default(),
             found_headers: Default::default(),
@@ -532,6 +549,8 @@ impl<'a> Preprocessor<'a> {
             "__LP64__ 1",
             "_LP64 1",
             "__KQCC__ 1",
+            // The parser only sees attributes that have to change something.
+            "__attribute__(ignored)",
             // Match glibc before BusyBox installs its empty fallback.
             "__restrict restrict",
             // Let glibc declare the C prototype and the ELF name separately.
@@ -539,6 +558,10 @@ impl<'a> Preprocessor<'a> {
             "__REDIRECT(name, proto, alias) name proto __asm__ (#alias)",
             "__REDIRECT_NTH __REDIRECT",
             "__REDIRECT_NTHNL __REDIRECT",
+            // Undefined, all three would be zero and compare equal.
+            "__BYTE_ORDER__ 1234",
+            "__ORDER_LITTLE_ENDIAN__ 1234",
+            "__ORDER_BIG_ENDIAN__ 4321",
             "__SIZEOF_POINTER__ 8",
             "__SIZEOF_INT__ 4",
             "__SIZEOF_LONG__ 8",
@@ -587,9 +610,12 @@ impl<'a> Preprocessor<'a> {
             "__STDC_NO_ATOMICS__ 1",
             // Redis can use GNU integer builtins without C11 _Atomic.
             "__ATOMIC_RELAXED 0",
+            "__ATOMIC_CONSUME 1",
+            "__ATOMIC_ACQUIRE 2",
+            "__ATOMIC_RELEASE 3",
+            "__ATOMIC_ACQ_REL 4",
             "__ATOMIC_SEQ_CST 5",
             "__STDC_NO_COMPLEX__ 1",
-            "__STDC_NO_THREADS__ 1",
             "__SIZE_TYPE__ long unsigned int",
             "__PTRDIFF_TYPE__ long int",
             "__WCHAR_TYPE__ int",
@@ -598,8 +624,6 @@ impl<'a> Preprocessor<'a> {
         ] {
             self.macros.define(&tokenize(def, loc)?, loc, false)?;
         }
-        let first = self.macros.next_id();
-        self.macros.command_line = first..usize::MAX;
         for (define, arg) in &self.options.definitions {
             if *define {
                 let (name, value) = arg.split_once('=').unwrap_or((arg, "1"));
@@ -614,7 +638,52 @@ impl<'a> Preprocessor<'a> {
                 return Err(Failure::at(loc, "expected a macro name after -U"));
             }
         }
-        self.macros.command_line.end = self.macros.next_id();
+        self.macros.finish_predefined();
+        Ok(())
+    }
+
+    // gcc predefines these too, but they would slow down every other file.
+    fn atomic_types(&mut self, loc: Loc) -> Result<(), Failure> {
+        for def in [
+            "__CHAR16_TYPE__ short unsigned int",
+            "__CHAR32_TYPE__ unsigned int",
+            "__INT_LEAST8_TYPE__ signed char",
+            "__INT_LEAST16_TYPE__ short int",
+            "__INT_LEAST32_TYPE__ int",
+            "__INT_LEAST64_TYPE__ long int",
+            "__UINT_LEAST8_TYPE__ unsigned char",
+            "__UINT_LEAST16_TYPE__ short unsigned int",
+            "__UINT_LEAST32_TYPE__ unsigned int",
+            "__UINT_LEAST64_TYPE__ long unsigned int",
+            "__INT_FAST8_TYPE__ signed char",
+            "__INT_FAST16_TYPE__ long int",
+            "__INT_FAST32_TYPE__ long int",
+            "__INT_FAST64_TYPE__ long int",
+            "__UINT_FAST8_TYPE__ unsigned char",
+            "__UINT_FAST16_TYPE__ long unsigned int",
+            "__UINT_FAST32_TYPE__ long unsigned int",
+            "__UINT_FAST64_TYPE__ long unsigned int",
+            "__INTPTR_TYPE__ long int",
+            "__UINTPTR_TYPE__ long unsigned int",
+            "__INTMAX_TYPE__ long int",
+            "__UINTMAX_TYPE__ long unsigned int",
+            "__GCC_ATOMIC_BOOL_LOCK_FREE 2",
+            "__GCC_ATOMIC_CHAR_LOCK_FREE 2",
+            "__GCC_ATOMIC_CHAR16_T_LOCK_FREE 2",
+            "__GCC_ATOMIC_CHAR32_T_LOCK_FREE 2",
+            "__GCC_ATOMIC_WCHAR_T_LOCK_FREE 2",
+            "__GCC_ATOMIC_SHORT_LOCK_FREE 2",
+            "__GCC_ATOMIC_INT_LOCK_FREE 2",
+            "__GCC_ATOMIC_LONG_LOCK_FREE 2",
+            "__GCC_ATOMIC_LLONG_LOCK_FREE 2",
+            "__GCC_ATOMIC_POINTER_LOCK_FREE 2",
+            "__GCC_ATOMIC_TEST_AND_SET_TRUEVAL 1",
+        ] {
+            let tokens = tokenize(def, loc)?;
+            if !self.macros.defined(&tokens[0].text) {
+                self.macros.define(&tokens, loc, true)?;
+            }
+        }
         Ok(())
     }
 
@@ -638,7 +707,39 @@ impl<'a> Preprocessor<'a> {
         canonical
     }
 
-    fn pragma(&mut self, text: &str, loc: Loc) -> Result<(), Failure> {
+    /// Only byte alignment has a counterpart in the parser.
+    fn pack(&mut self, text: &str, loc: Loc, raw: bool) -> Result<(), Failure> {
+        let packed = &mut self.output.packed;
+        let args: String = text.split_whitespace().collect();
+        match args.as_str() {
+            "()" => *packed = false,
+            "(1)" => *packed = true,
+            "(push)" => self.packs.push(*packed),
+            "(push,1)" => self.packs.push(std::mem::replace(packed, true)),
+            "(pop)" => {
+                *packed = self
+                    .packs
+                    .pop()
+                    .ok_or_else(|| Failure::at(loc, "#pragma pack(pop) without a push"))?;
+            }
+            _ => {
+                return Err(Failure::at(
+                    loc,
+                    "only #pragma pack with an alignment of 1 is supported",
+                ));
+            }
+        }
+        if raw {
+            let out = &mut self.output;
+            if out.last_line.take().is_some() {
+                out.bytes.push(b'\n');
+            }
+            out.bytes.extend(format!("#pragma pack{args}\n").bytes());
+        }
+        Ok(())
+    }
+
+    fn pragma(&mut self, text: &str, loc: Loc, raw: bool) -> Result<(), Failure> {
         // Comments inside the string of an _Pragma survive line scanning.
         let mut text = text.trim_start();
         while let Some(comment) = text.strip_prefix("/*") {
@@ -653,7 +754,8 @@ impl<'a> Preprocessor<'a> {
                 let path = PathBuf::from(&self.files[loc.file as usize].name);
                 self.once.insert(self.once_path(&path));
             }
-            "pack" | "ms_struct" | "scalar_storage_order" => {
+            "pack" => self.pack(&text["pack".len()..], loc, raw)?,
+            "ms_struct" | "scalar_storage_order" => {
                 return Err(Failure::at(loc, format!("#pragma {name} is not supported")));
             }
             _ => {}
@@ -777,7 +879,7 @@ impl<'a> Preprocessor<'a> {
                 if open.kind != TokenKind::LParen || close.kind != TokenKind::RParen {
                     return Err(invalid());
                 }
-                self.pragma(value, token.loc)?;
+                self.pragma(value, token.loc, raw)?;
             } else if frame.system && !raw {
                 self.headers.feed(token, &mut self.output)?;
             } else {
@@ -800,7 +902,7 @@ impl<'a> Preprocessor<'a> {
                     input.stop_recording(source, &frame.aliases);
                 }
             }
-            let include = crate::stats::time_directive(|| self.directive(&mut frame))?;
+            let include = crate::stats::time_directive(|| self.directive(&mut frame, raw))?;
             if let Some(recorder) = &mut frame.input.recorder {
                 recorder.directive_done(&self.macros);
             }
@@ -809,7 +911,8 @@ impl<'a> Preprocessor<'a> {
             self.stack.push(frame);
             if let Some(mut child) = include {
                 // Lookup, guard, once and depth checks have already run.
-                if !raw && self.rescan.idle() {
+                // Recorded tokens lack the markers of an active pack.
+                if !raw && self.rescan.idle() && !self.output.packed {
                     let contents = &self.files[child.input.file as usize].contents;
                     child.input.recorder = contents.recorder();
                     let once = contents.replay(
@@ -857,7 +960,7 @@ impl<'a> Preprocessor<'a> {
         Ok(())
     }
 
-    fn directive(&mut self, frame: &mut Frame) -> Result<Option<Frame>, Failure> {
+    fn directive(&mut self, frame: &mut Frame, raw: bool) -> Result<Option<Frame>, Failure> {
         let path = &frame.path;
         let line = &frame.input.line;
         if line.len() == 1 {
@@ -932,7 +1035,8 @@ impl<'a> Preprocessor<'a> {
             }
             _ if !active => {}
             "define" => {
-                // Like gcc, let the source override a build's -D option, and
+                // Like gcc, let the source override a predefined macro
+                // or a build's -D option, and
                 // print no warning for a system header.
                 let replaced = self.macros.define(args, loc, frame.system)?;
                 if replaced && frame.origin == Origin::User {
@@ -966,6 +1070,9 @@ impl<'a> Preprocessor<'a> {
                 if !self.once.is_empty() && self.once.contains(&self.once_path(&target)) {
                     return Ok(None);
                 }
+                if origin != Origin::User && name == "stdatomic.h" {
+                    self.atomic_types(loc)?;
+                }
                 if self.stack.len() >= 128 {
                     return Err(Failure::at(loc, "include nesting exceeds 128 files"));
                 }
@@ -993,7 +1100,7 @@ impl<'a> Preprocessor<'a> {
                 i64::from(loc.line) + frame.delta,
                 spell(args)
             )),
-            "pragma" => self.pragma(&spell(args), loc)?,
+            "pragma" => self.pragma(&spell(args), loc, raw)?,
             "line" => {
                 let args = self.macros.expand(args.to_vec(), &builtins)?;
                 let number = args

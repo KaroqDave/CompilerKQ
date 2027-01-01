@@ -29,6 +29,18 @@ struct Initializer {
     flexible: bool,
     height: u16,
     end: u32,
+    range: Option<Range>,
+}
+
+/// A GNU C designator [first ... last]. Parse the initializer for the first
+/// element, then repeat its stores for the others.
+#[derive(Clone, Copy)]
+struct Range {
+    stores: usize,
+    path: usize,
+    first: Object,
+    count: u32,
+    pos: u32,
 }
 
 impl Initializer {
@@ -78,25 +90,27 @@ impl Parser<'_, '_> {
         align: u32,
     ) -> Result<(Expr, Ty, u16), Error> {
         let init = name.is_none() || self.eat(TokenKind::Assign)?;
-        if init && self.tok.kind == TokenKind::StringLiteral && self.char_array(ty) {
+        if init
+            && self.tok.kind == TokenKind::StringLiteral
+            && self.string_fits(ty, self.literal_element(self.tok))
+        {
             // A standalone string can be the static object itself.
             let Kind::Array(element, count) = self.types[ty].kind else {
                 unreachable!()
             };
             // Inferred bounds are unknown until the string has been read.
             if persistent {
-                let align = if count.is_none_or(|n| n >= 16) {
-                    16
-                } else {
-                    align as usize
-                };
-                self.data
-                    .bytes
-                    .resize(self.data.bytes.len().next_multiple_of(align), 0);
+                let layout = self.types[element];
+                let long = count.is_none_or(|n| n >= 16 / layout.size);
+                let align = align.max(if long { 16 } else { layout.align });
+                self.data.align = self.data.align.max(align);
+                let start = self.data.bytes.len().next_multiple_of(align as usize);
+                self.data.bytes.resize(start, 0);
             }
             let (data, size) = self.string(count)?;
             if count.is_none() {
-                ty = self.types.array(element, Some(size), pos)?;
+                let count = size / self.types[element].size;
+                ty = self.types.array(element, Some(count), pos)?;
             }
             let width = Width::Block(size);
             let object = if persistent {
@@ -136,8 +150,9 @@ impl Parser<'_, '_> {
             return Ok((object, ty, 0));
         }
 
+        // No other thread can see the object before it is initialized.
         let root = Object {
-            ty: ty.unqualified(),
+            ty: self.types.plain(ty),
             offset: 0,
             width: self.types[ty].width(),
         };
@@ -299,7 +314,7 @@ impl Parser<'_, '_> {
         }
     }
 
-    fn local_store(&mut self, ast: &mut Ast, dest: Slot, width: Width, value: ExprId) {
+    pub(super) fn local_store(&mut self, ast: &mut Ast, dest: Slot, width: Width, value: ExprId) {
         let target = ast.add_expr(Expr::Local(dest, width));
         let assign = ast.add_expr(Expr::Assign(target, value, width));
         self.pending_stmts.push(ast.add_stmt(Stmt::Expr(assign)));
@@ -370,12 +385,16 @@ impl Parser<'_, '_> {
         Ok(())
     }
 
-    fn char_array(&self, ty: Ty) -> bool {
-        matches!(
-            self.types[ty].kind,
-            Kind::Array(element, _)
-                if matches!(element.unqualified(), Ty::CHAR | Ty::SCHAR | Ty::UCHAR)
-        )
+    // Any character type accepts a plain string. Wide ones need the exact
+    // type of the elements.
+    fn string_fits(&self, ty: Ty, element: Ty) -> bool {
+        let Kind::Array(ty, _) = self.types[ty].kind else {
+            return false;
+        };
+        match ty.unqualified() {
+            Ty::CHAR | Ty::SCHAR | Ty::UCHAR => element == Ty::CHAR,
+            ty => element == ty,
+        }
     }
 
     fn braces(&mut self, ast: &mut Ast, list: &mut Initializer, root: Object) -> Result<(), Error> {
@@ -401,6 +420,7 @@ impl Parser<'_, '_> {
         while !self.eat(TokenKind::RBrace)? {
             let pos = self.tok.start;
             let designated = matches!(self.tok.kind, TokenKind::Dot | TokenKind::LBracket);
+            list.range = None;
             let target = if designated {
                 list.path.truncate(base);
                 self.designation(ast, list, root)?
@@ -420,11 +440,12 @@ impl Parser<'_, '_> {
                 }
                 next.ok_or_else(|| Error::at(pos, "excess element in initializer"))?
             };
+            let range = list.range.take();
             if self.tok.kind == TokenKind::LBrace {
                 self.braces(ast, list, target)?;
             } else {
-                let string_root =
-                    (first && !designated && self.char_array(root.ty)).then_some(root);
+                let array = matches!(self.types[root.ty].kind, Kind::Array(..));
+                let string_root = (first && !designated && array).then_some(root);
                 let store = self.initializer_value(ast, list, target, true, string_root)?;
                 let target = store.target;
                 let size = match target.width {
@@ -434,6 +455,9 @@ impl Parser<'_, '_> {
                 list.end = list.end.max(target.offset + size);
                 list.stores.push(store);
             }
+            if let Some(range) = range {
+                self.repeat(ast, list, range)?;
+            }
             first = false;
             if !self.eat(TokenKind::Comma)? || (aggregate && list.path.len() == base) {
                 self.expect(TokenKind::RBrace, "'}'")?;
@@ -442,6 +466,59 @@ impl Parser<'_, '_> {
         }
         list.path.truncate(base);
         self.depth -= 1;
+        Ok(())
+    }
+
+    fn repeat(
+        &self,
+        ast: &Ast,
+        list: &mut Initializer,
+        Range {
+            stores,
+            path,
+            first,
+            count,
+            pos,
+        }: Range,
+    ) -> Result<(), Error> {
+        let size = self.types[first.ty].size;
+        let added = list.stores.len() - stores;
+        // GNU C evaluates the value once, and an initializer that is not
+        // constant can have effects.
+        let constant = |s: &Store| s.value.is_none_or(|id| constants::constant(ast, id));
+        if !list.stores[stores..].iter().all(constant) {
+            return Err(Error::at(
+                pos,
+                "an array range requires a constant initializer",
+            ));
+        }
+        if added.saturating_mul(count as usize) > 1 << 20 {
+            return Err(Error::at(pos, "array range is too large"));
+        }
+        let unions: Vec<_> = list
+            .unions
+            .iter()
+            .filter(|((_, at), _)| (first.offset..first.offset + size).contains(at))
+            .map(|(&key, &member)| (key, member))
+            .collect();
+        for i in 1..count {
+            let shift = i * size;
+            for &((ty, at), member) in &unions {
+                list.unions.insert((ty, at + shift), member);
+            }
+            for store in stores..stores + added {
+                let Store { target, value, pos } = list.stores[store];
+                let offset = target.offset + shift;
+                let target = Object { offset, ..target };
+                list.stores.push(Store { target, value, pos });
+            }
+        }
+        // Further members without a designator belong to the last element.
+        for (parent, _) in &mut list.path[path..] {
+            parent.offset += (count - 1) * size;
+        }
+        // A later designator can store into any of the elements again.
+        list.end = list.end.max(first.offset + count * size);
         Ok(())
     }
 
@@ -457,8 +534,12 @@ impl Parser<'_, '_> {
         // A parenthesised string still initialises the entire array. Carry
         // this through parsing so we never have to rewind the token stream.
         let value = self.assignment(ast)?;
-        let literal = value.form == Form::STRING;
-        if let (true, Some(root)) = (literal, string_root) {
+        let literal = match self.types[value.ty].kind {
+            Kind::Array(element, _) if value.form == Form::STRING => Some(element),
+            _ => None,
+        };
+        let fits = |parser: &Self, ty| literal.is_some_and(|e| parser.string_fits(ty, e));
+        if let Some(root) = string_root.filter(|root| fits(self, root.ty)) {
             list.path.pop();
             target = root;
         }
@@ -466,21 +547,22 @@ impl Parser<'_, '_> {
         // can accept it. A struct expression or a string consumes a whole one.
         while braced
             && matches!(target.width, Width::Block(_))
-            && !(literal && self.char_array(target.ty))
+            && !fits(self, target.ty)
             && !(target.ty == value.ty && matches!(self.types[target.ty].kind, Kind::Struct(_)))
         {
             target = self
                 .child(list, target, 0, pos)?
                 .ok_or_else(|| Error::at(pos, "excess element in initializer"))?;
         }
-        let id = if let Kind::Array(_, count) = self.types[target.ty].kind {
-            if !literal || !self.char_array(target.ty) {
+        let id = if let Kind::Array(element, count) = self.types[target.ty].kind {
+            if !fits(self, target.ty) {
                 return Err(Error::at(
                     pos,
                     "array initializer must be a brace list or string literal",
                 ));
             }
-            let len = self.types[value.ty].size;
+            let unit = self.types[element].size;
+            let len = self.types[value.ty].size / unit;
             let size = if let Some(count) = count {
                 if len - 1 > count {
                     return Err(Error::at(pos, "string is too long for char array"));
@@ -491,7 +573,7 @@ impl Parser<'_, '_> {
                 list.bound = len;
                 len
             };
-            target.width = Width::Block(size);
+            target.width = Width::Block(size * unit);
             value.id
         } else {
             let value = self.convert(ast, target.ty, value, pos)?;
@@ -537,19 +619,17 @@ impl Parser<'_, '_> {
                 if !matches!(self.types[target.ty].kind, Kind::Array(..)) {
                     return Err(Error::at(pos, "index designator requires an array"));
                 }
-                let start = self.tok.start;
-                let expr = self.assignment(ast)?;
-                let index = constants::integer(ast, expr.id)
-                    .filter(|&n| expr.ty.integer() && n >= 0)
-                    .ok_or_else(|| {
-                        Error::at(
-                            start,
-                            "array designator must be a nonnegative integer constant",
-                        )
-                    })?;
-                let index = u32::try_from(index)
-                    .map_err(|_| Error::at(pos, "array designator is out of bounds"))?;
+                let index = self.designated_index(ast, pos)?;
+                let last = if self.eat(TokenKind::Ellipsis)? {
+                    Some(self.designated_index(ast, pos)?)
+                } else {
+                    None
+                };
                 self.expect(TokenKind::RBracket, "']'")?;
+                if let Some(last) = last {
+                    target = self.range(list, target, index, last, pos)?;
+                    continue;
+                }
                 index
             } else {
                 break;
@@ -560,6 +640,53 @@ impl Parser<'_, '_> {
         }
         self.expect(TokenKind::Assign, "'='")?;
         Ok(target)
+    }
+
+    fn designated_index(&mut self, ast: &mut Ast, pos: u32) -> Result<u32, Error> {
+        let start = self.tok.start;
+        let expr = self.assignment(ast)?;
+        let index = constants::integer(ast, expr.id)
+            .filter(|&n| expr.ty.integer() && n >= 0)
+            .ok_or_else(|| {
+                Error::at(
+                    start,
+                    "array designator must be a nonnegative integer constant",
+                )
+            })?;
+        u32::try_from(index).map_err(|_| Error::at(pos, "array designator is out of bounds"))
+    }
+
+    fn range(
+        &self,
+        list: &mut Initializer,
+        array: Object,
+        first: u32,
+        last: u32,
+        pos: u32,
+    ) -> Result<Object, Error> {
+        if last < first {
+            return Err(Error::at(pos, "empty array range"));
+        }
+        if list.range.is_some() {
+            return Err(Error::at(
+                pos,
+                "only one array range per designation is supported",
+            ));
+        }
+        let stores = list.stores.len();
+        let bounds = || Error::at(pos, "array designator is out of bounds");
+        self.child(list, array, last, pos)?.ok_or_else(bounds)?;
+        let (_, next) = list.path.pop().expect("selected element");
+        let object = self.child(list, array, first, pos)?.ok_or_else(bounds)?;
+        list.path.last_mut().expect("selected element").1 = next;
+        list.range = Some(Range {
+            stores,
+            path: list.path.len(),
+            first: object,
+            count: last - first + 1,
+            pos,
+        });
+        Ok(object)
     }
 
     fn child(
@@ -583,7 +710,7 @@ impl Parser<'_, '_> {
                     list.bound = list.bound.max(index + 1);
                 }
                 Object {
-                    ty: ty.unqualified(),
+                    ty: self.types.plain(ty),
                     offset: parent.offset + index * layout.size,
                     width: layout.width(),
                 }
@@ -610,7 +737,7 @@ impl Parser<'_, '_> {
                     list.clear(parent, pos);
                 }
                 Object {
-                    ty: field.ty.unqualified(),
+                    ty: self.types.plain(field.ty),
                     offset: parent.offset + field.offset,
                     width: field.width(&self.types),
                 }

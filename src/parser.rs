@@ -2,13 +2,16 @@
 //! function is parsed. Only type layouts, declarations and static data
 //! survive between functions.
 
+mod atomics;
 mod builtins;
 mod constants;
 mod declarations;
 mod expressions;
 mod initializers;
+mod intrinsics;
 mod numbers;
 mod specifiers;
+mod threads;
 mod vla;
 
 pub use declarations::{Definition, HeaderTypes};
@@ -20,7 +23,7 @@ use crate::ast::{
     ResultValue, Slot, Stmt, StmtId, StmtList, UnaryOp, Width,
 };
 use crate::diag::Error;
-use crate::lexer::{Lexer, Token, TokenKind, decode_literal};
+use crate::lexer::{Lexer, Token, TokenKind, decode_literal, decode_wide};
 use crate::types::{Field, Kind, Quals, Ty, Types};
 
 /// How deep expressions and statements may nest, counting each operator in a
@@ -59,6 +62,10 @@ pub struct Parser<'a, 'input> {
     in_stmt_expr: bool,
     deferred_calls: Vec<FuncId>,
     enum_specifier: bool,
+    // Entries of `tags` for enums that are not defined yet.
+    forward_enums: Vec<usize>,
+    // Where the last specifiers named such an enum.
+    undefined_enum: Option<u32>,
     variadic: bool,
     last_param: Option<&'a str>,
     internal: HashSet<&'a str>,
@@ -81,6 +88,8 @@ pub struct Parser<'a, 'input> {
     labels: HashMap<&'a str, NamedLabel>,
     // A forward goto can allocate a label ID before its definition.
     label_definitions: usize,
+    // Numbers references to labels across the whole translation unit.
+    label_references: u32,
     /// Current nesting, checked against `MAX_DEPTH`.
     depth: u32,
 
@@ -95,6 +104,7 @@ struct Switch {
     pos: u32,
     width: Width,
     cases: Option<u32>,
+    ranges: bool,
     default: Option<u32>,
 }
 
@@ -159,6 +169,10 @@ struct FuncInfo<'a> {
 struct ObjectSymbol<'a> {
     name: &'a str,
     tentative: Option<u32>,
+    /// Offset and size, once a thread-local object is defined.
+    thread: Option<(u32, u32)>,
+    /// A static object in a function, which has no entry in `globals`.
+    local: bool,
 }
 
 struct Local<'a> {
@@ -219,6 +233,8 @@ impl<'a, 'input> Parser<'a, 'input> {
             in_stmt_expr: false,
             deferred_calls: Vec::new(),
             enum_specifier: false,
+            forward_enums: Vec::new(),
+            undefined_enum: None,
             variadic: false,
             last_param: None,
             internal: HashSet::default(),
@@ -233,6 +249,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             case_values: Default::default(),
             labels: HashMap::default(),
             label_definitions: 0,
+            label_references: 0,
             depth: 0,
             declarators: Default::default(),
             pending_exprs: Vec::new(),
@@ -243,7 +260,7 @@ impl<'a, 'input> Parser<'a, 'input> {
     pub fn symbol_name(&self, target: DataRef) -> &str {
         match target {
             DataRef::Function(id) => self.funcs[id.0 as usize].name,
-            DataRef::Symbol(n) => self.symbols[n as usize].name,
+            DataRef::Symbol(n) | DataRef::Thread(n) => self.symbols[n as usize].name,
             _ => unreachable!(),
         }
     }
@@ -275,10 +292,14 @@ impl<'a, 'input> Parser<'a, 'input> {
         // Only the linker writes the sections that hold line information.
         let link = self.debug
             || self.hosted_main
-            || self
-                .symbols
-                .iter()
-                .any(|s| matches!(self.globals[s.name].1, DataRef::Symbol(_)))
+            || self.symbols.iter().any(|s| {
+                // Only the loader of a linked program sets up threads.
+                s.local
+                    || matches!(
+                        self.globals[s.name].1,
+                        DataRef::Symbol(_) | DataRef::Thread(_)
+                    )
+            })
             || self.funcs.iter().any(|f| f.called && !f.defined);
         if !link && !object {
             return Ok(TranslationUnit::Direct(
@@ -298,9 +319,17 @@ impl<'a, 'input> Parser<'a, 'input> {
         let mut globals = Vec::with_capacity(objects.len());
         // Earlier uses of an object still refer to its original symbol index
         // even if this translation unit supplied a definition later on.
-        for ObjectSymbol { name, .. } in self.symbols {
-            let (ty, data) = objects.remove(name).expect("declared object");
-            globals.push((name, data, self.types[ty].size));
+        for symbol in self.symbols {
+            let name = symbol.name;
+            if symbol.local {
+                self.data.internal.insert(names.len() + globals.len());
+            }
+            let declared = (!symbol.local).then(|| objects.remove(name).expect("declared object"));
+            globals.push(match (symbol.thread, declared) {
+                (Some((offset, size)), _) => (name, DataRef::ThreadBytes(offset), size),
+                (None, Some((ty, data))) => (name, data, self.types[ty].size),
+                (None, None) => unreachable!("storage of a static object"),
+            });
         }
         let start = globals.len();
         globals.extend(
@@ -344,12 +373,20 @@ impl<'a, 'input> Parser<'a, 'input> {
         });
     }
 
+    fn truncate_tags(&mut self, len: usize) {
+        self.tags.truncate(len);
+        // Later entries follow earlier ones, so stop at the first kept.
+        while self.forward_enums.last().is_some_and(|&i| i >= len) {
+            self.forward_enums.pop();
+        }
+    }
+
     /// Ends the innermost scope. Its variables' slots become free for the
     /// scopes that follow.
     fn pop_scope(&mut self) {
         let scope = self.scopes.pop().expect("a scope is open");
         self.locals.truncate(scope.locals_len);
-        self.tags.truncate(scope.tags_len);
+        self.truncate_tags(scope.tags_len);
         self.names.truncate(scope.names_len);
         self.frame_used = scope.frame_used;
         self.vlas.active = scope.vla;
@@ -443,6 +480,33 @@ impl<'a, 'input> Parser<'a, 'input> {
         self.resolve_vla_jumps(ast)
     }
 
+    /// GNU C `&&label`, including for a label further on.
+    fn label_address(&mut self, ast: &mut Ast) -> Result<Expr, Error> {
+        let pos = self.bump()?.start;
+        let name = self.expect(TokenKind::Ident, "a label name")?;
+        if self.scopes.is_empty() {
+            return Err(Error::at(pos, "a label address requires a function"));
+        }
+        let label = self.named_label(ast, name, false)?;
+        let known = ast.label_references.iter().find(|r| r.1 == label);
+        let number = known.map_or(self.label_references, |r| r.0);
+        if known.is_none() {
+            self.label_references += 1;
+            ast.label_references.push((number, label));
+        }
+        Ok(Expr::LabelAddress(label, number))
+    }
+
+    fn computed_goto(&mut self, ast: &mut Ast) -> Result<Stmt, Error> {
+        let start = self.bump()?.start;
+        let target = self.expr(ast)?;
+        self.expect(TokenKind::Semi, "';'")?;
+        let pointer = self.types.pointer(Ty::VOID);
+        let target = self.convert(ast, pointer, target, start)?;
+        self.vlas.computed.get_or_insert(start);
+        Ok(Stmt::GotoAddress(target.id))
+    }
+
     fn named_label(&mut self, ast: &mut Ast, tok: Token, define: bool) -> Result<u32, Error> {
         let name = self.text(tok);
         let label = self.labels.entry(name).or_insert_with(|| NamedLabel {
@@ -466,7 +530,8 @@ impl<'a, 'input> Parser<'a, 'input> {
         let pos = self.bump()?.start;
         self.expect(TokenKind::LParen, "'('")?;
         let start = self.tok.start;
-        let value = self.finish_paren_expr(ast)?;
+        let mut value = self.finish_paren_expr(ast)?;
+        value.ty = self.types.plain(value.ty);
         if !value.ty.integer() {
             return Err(Error::at(
                 start,
@@ -483,6 +548,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             pos,
             width,
             cases: None,
+            ranges: false,
             default: None,
         });
         let outer_break = self.vlas.break_to;
@@ -520,27 +586,43 @@ impl<'a, 'input> Parser<'a, 'input> {
             }
         } else {
             let start = self.tok.start;
-            let expr = self.assignment(ast)?;
-            let Some(value) = constants::integer(ast, expr.id).filter(|_| expr.ty.integer()) else {
-                return Err(Error::at(
-                    start,
-                    "expected an integer constant expression after 'case'",
-                ));
+            let value = self.case_value(ast)?;
+            let last = if self.eat(TokenKind::Ellipsis)? {
+                Some(self.case_value(ast)?)
+            } else {
+                None
             };
             let switch = self.switch.as_mut().expect("inside a switch");
             // The converted case value must match the register representation
             // of the promoted controlling expression, including for negatives.
-            let value = constants::narrow(value, switch.width).expect("integer switch type");
-            let value = if switch.width.scalar().wide() {
-                value as u64
-            } else {
-                value as u32 as u64
+            let narrow = |n| constants::narrow(n, switch.width).expect("integer switch type");
+            let value = narrow(value);
+            let span = last.map_or(0, |last| narrow(last) - value);
+            let Ok(span) = u64::try_from(span) else {
+                return Err(Error::at(start, "empty case range"));
             };
-            if !self.case_values.insert((switch.pos, value)) {
+            let wide = switch.width.scalar().wide();
+            let bits = |n| if wide { n as u64 } else { n as u32 as u64 };
+            let value = bits(value);
+            let mut duplicate = !self.case_values.insert((switch.pos, value));
+            switch.ranges |= span != 0;
+            if switch.ranges {
+                // Two ranges overlap if one contains the start of the other.
+                let distance = |from: u64, to: u64| bits(i128::from(to.wrapping_sub(from)));
+                let mut next = switch.cases;
+                while let Some(case) = next.map(|i| &ast.cases[i as usize]) {
+                    duplicate |= distance(case.value, value) <= case.span
+                        || distance(value, case.value) <= span;
+                    next = case.next;
+                }
+            }
+            if duplicate {
                 return Err(Error::at(start, "duplicate case value"));
             }
             ast.cases.push(crate::ast::Case {
                 value,
+                span,
+                wide,
                 label,
                 next: switch.cases,
             });
@@ -548,6 +630,19 @@ impl<'a, 'input> Parser<'a, 'input> {
         }
         self.expect(TokenKind::Colon, "':'")?;
         Ok(Stmt::Label(label, self.stmt(ast)?))
+    }
+
+    fn case_value(&mut self, ast: &mut Ast) -> Result<i128, Error> {
+        let start = self.tok.start;
+        let expr = self.assignment(ast)?;
+        constants::integer(ast, expr.id)
+            .filter(|_| expr.ty.integer())
+            .ok_or_else(|| {
+                Error::at(
+                    start,
+                    "expected an integer constant expression after 'case'",
+                )
+            })
     }
 
     /// Leave the closing brace current so the cache can capture exactly
@@ -567,6 +662,10 @@ impl<'a, 'input> Parser<'a, 'input> {
                 TokenKind::KwRegister | TokenKind::KwAuto => {
                     self.bump()?;
                     self.declaration(ast)?
+                }
+                TokenKind::KwExtension => {
+                    self.bump()?;
+                    continue;
                 }
                 // A label can have the same spelling as a typedef name.
                 _ if self.starts_type()
@@ -619,15 +718,13 @@ impl<'a, 'input> Parser<'a, 'input> {
         // A jump across an expression could bypass restoration of
         // temporaries pushed by the enclosing operation.
         if self.in_stmt_expr
-            && (matches!(
-                tok.kind,
-                TokenKind::KwGoto
-                    | TokenKind::KwCase
-                    | TokenKind::KwDefault
-                    | TokenKind::KwBreak
-                    | TokenKind::KwContinue
-                    | TokenKind::KwReturn
-            ) || tok.kind == TokenKind::Ident && self.peek_kind()? == TokenKind::Colon)
+            && (matches!(tok.kind, TokenKind::KwGoto | TokenKind::KwReturn)
+                || matches!(tok.kind, TokenKind::KwCase | TokenKind::KwDefault)
+                    && self.switch.is_none()
+                || matches!(tok.kind, TokenKind::KwBreak | TokenKind::KwContinue)
+                    && self.loop_depth == 0
+                    && self.switch.is_none()
+                || tok.kind == TokenKind::Ident && self.peek_kind()? == TokenKind::Colon)
         {
             return Err(Error::at(
                 tok.start,
@@ -721,6 +818,9 @@ impl<'a, 'input> Parser<'a, 'input> {
             TokenKind::KwCase | TokenKind::KwDefault => self.case_stmt(ast)?,
             TokenKind::KwGoto => {
                 self.bump()?;
+                if self.tok.kind == TokenKind::Star {
+                    return self.computed_goto(ast).map(|stmt| ast.add_stmt(stmt));
+                }
                 let name = self.expect(TokenKind::Ident, "a label name")?;
                 self.expect(TokenKind::Semi, "';'")?;
                 let id = self.named_label(ast, name, false)?;
@@ -733,12 +833,10 @@ impl<'a, 'input> Parser<'a, 'input> {
                 Stmt::Label(label, self.stmt(ast)?)
             }
             TokenKind::Ident
-                if self.text(tok) == "asm" && self.peek_kind()? == TokenKind::KwVolatile =>
+                if matches!(self.text(tok), "asm" | "__asm__" | "__asm")
+                    && matches!(self.peek_kind()?, TokenKind::KwVolatile | TokenKind::LParen) =>
             {
-                self.memory_barrier()?;
-                // Loads and stores are emitted in statement order. An empty
-                // compiler barrier needs no machine instruction.
-                Stmt::Empty
+                self.assembly(ast)?
             }
             TokenKind::KwBreak | TokenKind::KwContinue => {
                 if self.loop_depth == 0 {
@@ -758,7 +856,7 @@ impl<'a, 'input> Parser<'a, 'input> {
                 };
                 self.exit_vla_scope(ast, jump, target, true)
             }
-            _ if self.starts_type() => {
+            _ if tok.kind != TokenKind::KwExtension && self.starts_type() => {
                 return Err(Error::at(
                     tok.start,
                     "expected a statement, found a declaration",
@@ -791,20 +889,36 @@ impl<'a, 'input> Parser<'a, 'input> {
         Ok(id)
     }
 
-    fn memory_barrier(&mut self) -> Result<(), Error> {
+    // Loads and stores are emitted in statement order. An empty compiler
+    // barrier needs no machine instruction, whatever it clobbers.
+    fn assembly(&mut self, ast: &mut Ast) -> Result<Stmt, Error> {
+        use TokenKind::*;
         let pos = self.bump()?.start;
+        self.eat(KwVolatile)?;
+        self.expect(LParen, "'('")?;
+        let stmt = match self.text(self.tok) {
+            "\"\"" => Stmt::Empty,
+            "\"pause\"" => Stmt::Expr(ast.add_expr(Expr::Pause)),
+            _ => return Err(unsupported_assembly(pos)),
+        };
         self.bump()?;
-        for expected in ["(", "\"\"", ":", ":", ":", "\"memory\"", ")"] {
-            if self.text(self.tok) != expected {
-                return Err(Error::at(
-                    pos,
-                    "only an empty asm memory barrier is supported",
-                ));
-            }
-            self.bump()?;
+        let mut colons = 0;
+        while self.eat(Colon)? {
+            colons += 1;
         }
-        self.expect(TokenKind::Semi, "';'")?;
-        Ok(())
+        // No operands may appear before the list of clobbers.
+        while colons == 3 && matches!(self.text(self.tok), "\"memory\"" | "\"cc\"") {
+            self.bump()?;
+            if !self.eat(Comma)? {
+                break;
+            }
+        }
+        if colons > 3 || self.tok.kind != RParen {
+            return Err(unsupported_assembly(pos));
+        }
+        self.bump()?;
+        self.expect(Semi, "';'")?;
+        Ok(stmt)
     }
 
     /// Parses a `for` statement, starting at the `for`.
@@ -1043,4 +1157,11 @@ pub(crate) fn integer_literal(text: &str) -> Result<(u64, &str), String> {
     })?;
 
     Ok((value, suffix))
+}
+
+fn unsupported_assembly(pos: u32) -> Error {
+    Error::at(
+        pos,
+        "only an empty asm memory barrier and \"pause\" are supported",
+    )
 }

@@ -75,14 +75,14 @@ impl Asm {
         self.store(mem, storage, Reg::R8);
     }
 
-    fn shl_imm(&mut self, reg: Reg, count: u8, wide: bool) {
+    pub(super) fn shl_imm(&mut self, reg: Reg, count: u8, wide: bool) {
         if count != 0 {
             self.rex(wide, reg, Reg::Rax, false);
             self.code.extend([0xC1, 0xE0 | reg.low(), count]);
         }
     }
 
-    fn shr_imm(&mut self, reg: Reg, count: u8, wide: bool, signed: bool) {
+    pub(super) fn shr_imm(&mut self, reg: Reg, count: u8, wide: bool, signed: bool) {
         if count != 0 {
             self.rex(wide, reg, Reg::Rax, false);
             let op = if signed { 0xF8 } else { 0xE8 };

@@ -14,8 +14,9 @@ pub(super) struct Macros {
     definitions: HashMap<Spelling, (usize, Arc<Definition>)>,
     initials: [u64; 32],
     next_id: usize,
-    // The IDs of definitions from -D, which the source may replace.
-    pub(super) command_line: std::ops::Range<usize>,
+    // Definitions made before the first line have smaller IDs than this.
+    // None until then.
+    predefined: Option<usize>,
     empty: Hidden,
     undefined_builtins: HashSet<String>,
 }
@@ -99,11 +100,12 @@ impl Macros {
         self.next_id += 1;
     }
 
-    pub(super) fn next_id(&self) -> usize {
-        self.next_id
+    pub(super) fn finish_predefined(&mut self) {
+        self.predefined = Some(self.next_id);
     }
 
-    /// Returns true if the definition replaced a different one from -D.
+    /// Returns whether the definition replaced a different predefined
+    /// macro, or one from the command line. That deserves a warning.
     pub(super) fn define(
         &mut self,
         tokens: &[Token],
@@ -183,7 +185,16 @@ impl Macros {
                 old.insert((self.next_id, definition));
                 self.next_id += 1;
             }
-            Entry::Occupied(mut old) => {
+            Entry::Occupied(mut old)
+                if self.predefined.is_none_or(|end| old.get().0 < end)
+                    && old.get().1 != definition =>
+            {
+                old.insert((self.next_id, definition));
+                self.next_id += 1;
+                // Projects install a fallback where GNU C has no macro.
+                return Ok(name.text.as_bytes() != b"__attribute__");
+            }
+            Entry::Occupied(old) => {
                 // BusyBox and glibc spell the unused parameter x and xyz.
                 // Keep C11's strict parameter-name check for other macros.
                 let previous = &old.get().1;
@@ -192,12 +203,7 @@ impl Macros {
                         && previous.attribute_fallback()
                         && definition.attribute_fallback())
                 {
-                    if !self.command_line.contains(&old.get().0) {
-                        return Err(redefinition());
-                    }
-                    old.insert((self.next_id, definition));
-                    self.next_id += 1;
-                    return Ok(true);
+                    return Err(redefinition());
                 }
             }
             Entry::Vacant(slot) => {
@@ -851,12 +857,32 @@ fn ignorable_attributes(tokens: &[Token]) -> bool {
     // belong to the arguments of a single attribute.
     let mut need_name = true;
     let mut nesting = 0;
-    for token in list {
+    for (i, token) in list.iter().enumerate() {
         match token.kind {
             TokenKind::LParen if !need_name => nesting += 1,
             TokenKind::RParen if nesting > 0 => nesting -= 1,
             _ if nesting > 0 => {}
             TokenKind::Comma => need_name = true,
+            // Every symbol already has the default visibility.
+            TokenKind::Ident
+                if need_name
+                    && matches!(token.text.as_ref(), "visibility" | "__visibility__")
+                    && list
+                        .get(i + 2)
+                        .is_some_and(|t| t.text.as_ref() == "\"default\"") =>
+            {
+                need_name = false;
+            }
+            // Thread-local objects always use the initial-exec model.
+            TokenKind::Ident
+                if need_name
+                    && matches!(token.text.as_ref(), "tls_model" | "__tls_model__")
+                    && list
+                        .get(i + 2)
+                        .is_some_and(|t| t.text.as_ref() == "\"initial-exec\"") =>
+            {
+                need_name = false;
+            }
             TokenKind::Ident if need_name && attribute_hint(&token.text) => need_name = false,
             _ => return false,
         }
@@ -886,6 +912,25 @@ fn attribute_hint(name: &str) -> bool {
             | "nothrow"
             | "pure"
             | "const"
+            | "hot"
+            | "cold"
+            | "leaf"
+            | "noclone"
+            | "flatten"
+            | "artificial"
+            | "returns_nonnull"
+            | "assume_aligned"
+            | "alloc_align"
+            | "fallthrough"
+            | "nonstring"
+            | "access"
+            // kqcc performs no type-based alias analysis.
+            | "may_alias"
+            | "no_sanitize"
+            | "no_sanitize_address"
+            | "no_sanitize_memory"
+            | "no_sanitize_thread"
+            | "no_sanitize_undefined"
     )
 }
 

@@ -67,9 +67,24 @@ class Generator:
         scale = rng.choice([".5f", "1.25", "0x1.8p+0"])
         flag = rng.choice(["1u << 31", "(-2147483647 - 1)", f"1ULL << {wide}"])
         align = rng.choice([1, 2, 4, 8, 16, "sizeof(void *)", "__alignof__(long)"])
-        counter_type = rng.choice(["unsigned", "unsigned long", "Word"])
-        operation = rng.choice(["fetch_add", "add_fetch", "sub_fetch"])
-        order = rng.choice(["__ATOMIC_RELAXED", "__ATOMIC_SEQ_CST"])
+        counter_type = rng.choice(["unsigned", "unsigned long", "Word", "signed char",
+                                   "unsigned short", "short", "_Bool"])
+        operations = ["add", "sub", "and", "or", "xor", "nand"]
+        operation = rng.choice(["fetch_{}", "{}_fetch"]).format(rng.choice(operations))
+        if counter_type == "_Bool":
+            operation = "exchange_n"
+        order = rng.choice(["__ATOMIC_RELAXED", "__ATOMIC_RELEASE", "__ATOMIC_SEQ_CST"])
+        load_order = rng.choice(["__ATOMIC_RELAXED", "__ATOMIC_ACQUIRE", "__ATOMIC_SEQ_CST"])
+        shared_type = rng.choice(["_Atomic int", "_Atomic Word", "_Atomic(unsigned char)", "_Atomic short"])
+        shared_op = rng.choice(["+=", "-=", "&=", "|=", "^=", "="])
+        overflow = rng.choice(["add", "sub", "mul"])
+        narrow = rng.choice(["signed char", "unsigned short", "int", "unsigned", "long", "Word"])
+        squeezed = rng.choice(["short", "int", "Word", "double"])
+        thread = rng.choice(["__thread", "_Thread_local"])
+        wide_type, wide_text = rng.choice([
+            ("int", 'L"é—" "b"'), ("unsigned", 'U"\\x12345\\n🌍"'),
+            ("unsigned short", 'u"🌍é\\xffff" "a"'), ("static int", 'L"\\u9999\\0x"')])
+        sync = rng.choice(["add", "sub", "and", "or", "xor", "nand"])
         outer, inner = (rng.choice(["", "const ", "volatile ", "const volatile "]) for _ in range(2))
         return f"""
 #include <stdarg.h>
@@ -84,6 +99,9 @@ static struct Pending pending[2];
 typedef {inner}int Fixed[3];
 struct Labels {{ const int key; {inner}int seen; const char *const text; }};
 static const struct Labels labels[2] = {{{{ 3, 4, "ab" }}, {{ .text = "cd", .key = {bits} }}}};
+#pragma pack(push, 1)
+struct Squeezed {{ unsigned char tag; {squeezed} value; struct {{ char c; Word w; }} inner; }};
+#pragma pack(pop)
 struct PackedEntry {{ unsigned char tag; Word value __attribute__((packed)); }};
 struct Parts {{ unsigned low : {bits}; signed long high : 7; Word part : {wide}; }};
 enum Mode {{ OFF, ON }};
@@ -93,6 +111,18 @@ static enum Mode mode = {rng.choice(["OFF", "ON"])};
 #define TAIL(a, ...) (int[]){{a, ##__VA_ARGS__}}
 static struct Mask {{ int n; int values[]; }} mask = {{ 2, {{ 1, 2 }} }};
 static void checked(int ok) {{ if (!ok) return exit(1); }}
+__attribute__(({rng.choice(['hot', 'cold, const', 'visibility("default")', 'noclone'])}))
+{thread} Word thread_word = {shift};
+static int routed(Word word) {{
+    static void *const steps[] = {{&&up, &&down, &&done}};
+    unsigned char route = word >> {shift};
+    void *step = steps[route % 3];
+    int n = 0;
+    goto *step;
+up: n += 5; route = route / 3; goto *(route ? steps[route % 3] : &&done);
+down: n ^= 9; route = route / 3; step = route & 1 ? &&done : steps[route % 3]; goto *step;
+done: return n;
+}}
 static Word inline scramble(Word x) {{ return (x << {shift}) ^ (x >> {64 - shift}); }}
 static int fold(int n, ...) {{
     va_list ap;
@@ -142,12 +172,31 @@ done:
     n += 128 * ((flags & 1) != 0);
     n += ({{ unsigned char byte = word >> {shift}; byte & 31; }});
     char text[] = u8"é—🌍" "水";
+    static {thread} int tally = {shift}, marks[3] = {{1, 2}};
+    extern {thread} Word thread_word;
+    thread_word ^= word + tally;
+    marks[n & 1] += tally++;
+    n += marks[1] + (int)(thread_word >> 3 & 1023);
+    n += routed(word);
+    static const int filled[12] = {{[{index} ... 9] = {bits}, [2 ... 4] = -3, 1}};
+    int cleared[9] = {{[0 ... 8] = {shift}, [{index % 8} ... 8] = 2}};
+    for (int i = 0; i < 9; i++) n += filled[i + 3] * i + cleared[i];
+    switch ((signed char)word) {{
+    case -128 ... -{shift + 1}: n += 3; break;
+    case 1 ... {index + 1}: n += 4; // fall through
+    case {index + 2} ... 127: n += 1;
+    }}
+    {wide_type} units[{rng.choice(["", "9"])}] = {wide_text};
+    for (unsigned i = 0; i < sizeof(units) / sizeof(units[0]); i++) n += units[i] & 1023;
+    n += sizeof(units) + ({wide_text})[1] + 'a{rng.choice("bcd")}';
     n += sizeof(text) + (unsigned char)text[{shift % 12}];
     int cols = 1 + (word & 7), rows = 1 + ((word >> {shift}) & 7);
     int matrix[rows][cols];
     int (*row)[cols] = (int (*)[cols])matrix + rows - 1;
     (*row)[cols - 1] = n & 255;
     n += sizeof(matrix) + matrix[rows - 1][cols - 1];
+    struct Squeezed squeezed = {{1, word & 1023, {{2, word}}}};
+    n += sizeof(squeezed) + (int)squeezed.value + (squeezed.inner.w == word);
     struct PackedEntry entries[2] = {{{{1, word}}, {{2, scramble(word)}}}};
     unsigned long mask = ({{ unsigned long bit = {shift}; 1UL << bit; }});
     n += __builtin_clzl((entries[{index % 2}].value >> {shift}) | mask);
@@ -165,7 +214,18 @@ done:
     {counter_type} counter;
     __atomic_store_n(&counter, word, {order});
     Word result = __atomic_{operation}(&counter, {rng.randrange(-1000, 1001)}, {order});
-    n += (result + 3 * __atomic_load_n(&counter, {order})) & 255;
+    n += (result + 3 * __atomic_load_n(&counter, {load_order})) & 255;
+    {shared_type} shared = word >> 40;
+    __auto_type seen = shared {shared_op} {rng.randrange(1000)};
+    n += (shared++ == seen) + ({{ long total = 0; while (total < 9) total += 4; total; }});
+    n += (--shared & 15) + (shared ? 1 : 2);
+    {narrow} small;
+    n += __builtin_{overflow}_overflow((int)word, word >> {shift}, &small) + (small & 7);
+    n += __builtin_popcountll(word) + __builtin_ctzl(word | mask) + __builtin_ffs(n) + __builtin_clz(n | 1);
+    n += __builtin_choose_expr(__builtin_types_compatible_p(Word, unsigned long long), 1, exit);
+    short half = word;
+    n += __sync_fetch_and_{sync}(&half, {rng.randrange(-1000, 1001)}) & 15;
+    n += __sync_bool_compare_and_swap(&half, half, n) + (half == (short)(n - 1));
     return ((int)b.low + b.high + v[{index}] + n) & 1023;
 }}
 """

@@ -93,6 +93,19 @@ pub enum DataRef {
     /// Index of an extern or tentative definition whose storage is undecided.
     Symbol(u32),
     Function(FuncId),
+    /// Symbol index of an object with one copy per thread.
+    Thread(u32),
+    /// A label whose address is taken. Its function resolves the reference.
+    Label(u32),
+    /// Where such an object is defined, in the initial image of each copy.
+    ThreadBytes(u32),
+}
+
+#[derive(Default)]
+pub struct Thread {
+    pub bytes: Vec<u8>,
+    pub align: u32,
+    pub pointers: Vec<(u32, DataRef, i64)>,
 }
 
 #[derive(Default)]
@@ -102,6 +115,7 @@ pub struct Data {
     pub align: u32,
     /// Pointer initializers: byte offset, target object and byte addend.
     pub pointers: Vec<(u32, DataRef, i64)>,
+    pub thread: Thread,
     /// Internal-linkage names in the combined function/object symbol order.
     pub internal: crate::hash::HashSet<usize>,
 }
@@ -243,6 +257,10 @@ pub enum Expr {
     Function(FuncId),
     Local(Slot, Width),
     Global(DataRef, Width),
+    /// The address of this thread's copy of an object, by symbol index.
+    Thread(u32),
+    /// GNU C `&&label`: the label and the number of the reference.
+    LabelAddress(u32, u32),
     Deref(ExprId, Width),
     Address(ExprId),
     Alloca(ExprId),
@@ -271,6 +289,30 @@ pub enum Expr {
     AtomicLoad(ExprId, Width),
     CompareExchange(ExprId, ExprId, ExprId, Width),
     AtomicUpdate(AtomicOp, ExprId, ExprId, Width),
+    /// Stores `new` if the object equals `old`. The result is the previous
+    /// value, or whether they were equal.
+    CompareSwap {
+        address: ExprId,
+        old: ExprId,
+        new: ExprId,
+        width: Width,
+        success: bool,
+    },
+    Fence,
+    /// Stores an exact result converted to an integer of the given width
+    /// and yields whether that changed its value.
+    Overflow {
+        op: Arithmetic,
+        left: ExprId,
+        right: ExprId,
+        /// Whether each operand was sign-extended to 64 bits.
+        signed: (bool, bool),
+        result: ExprId,
+        width: Width,
+    },
+    Trap,
+    Pause,
+    FrameAddress,
     VaStart(ExprId),
     VaArg(ExprId, ResultValue),
     VaCopy(ExprId, ExprId),
@@ -282,10 +324,36 @@ pub enum Expr {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AtomicOp {
-    Store { seq_cst: bool },
+    Store {
+        seq_cst: bool,
+    },
     FetchAdd,
     AddFetch,
+    FetchSub,
     SubFetch,
+    Exchange,
+    /// Yields the stored value, like any assignment.
+    Assign,
+    /// Yields the new value if `updated` is set and the old one otherwise.
+    Bits {
+        op: BitOp,
+        updated: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BitOp {
+    And,
+    Or,
+    Xor,
+    Nand,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Arithmetic {
+    Add,
+    Sub,
+    Mul,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -299,6 +367,10 @@ pub enum UnaryOp {
     ByteSwap,
     /// `!a`
     LogicalNot,
+    CtzLong,
+    /// One plus the index of the lowest set bit, or zero if there is none.
+    FfsLong,
+    PopCount,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -365,6 +437,7 @@ pub enum Stmt {
     },
     Label(u32, StmtId),
     Goto(u32),
+    GotoAddress(ExprId),
     Break,
     Continue,
 }
@@ -374,6 +447,9 @@ pub enum Stmt {
 #[derive(Hash)]
 pub struct Case {
     pub value: u64,
+    /// How many more values follow in a GNU C range, and their width.
+    pub span: u64,
+    pub wide: bool,
     pub label: u32,
     pub next: Option<u32>,
 }
@@ -389,6 +465,8 @@ pub struct Ast {
     pub has_alloca: bool,
     /// Left empty without -g.
     pub positions: Positions,
+    /// Labels whose address is taken, by the number of the reference.
+    pub label_references: Vec<(u32, u32)>,
 }
 
 /// Where the statements of a function are in the source, for line tables.
@@ -453,14 +531,17 @@ impl Ast {
             stmt_lists,
             cases,
             label_count,
-            has_alloca: _, // Alloca nodes already participate in the key.
-            positions: _,  // The function cache is not used with -g.
+            has_alloca: _,       // Alloca nodes already participate in the key.
+            label_references: _, // So do the expressions they come from.
+            positions: _,        // The function cache is not used with -g.
         } = self;
         exprs.len().hash(key);
         for &expr in exprs {
             match expr {
                 Expr::Function(_) => Expr::Function(FuncId(0)),
                 Expr::Global(_, width) => Expr::Global(DataRef::Bytes(0), width),
+                Expr::Thread(_) => Expr::Thread(0),
+                Expr::LabelAddress(label, _) => Expr::LabelAddress(label, 0),
                 other => other,
             }
             .hash(key);
@@ -472,6 +553,7 @@ impl Ast {
         match *self.exprs.get(index as usize)? {
             Expr::Function(id) => Some(DataRef::Function(id)),
             Expr::Global(data, _) => Some(data),
+            Expr::Thread(symbol) => Some(DataRef::Thread(symbol)),
             _ => None,
         }
     }
@@ -484,6 +566,7 @@ impl Ast {
         self.stmt_lists.clear();
         self.cases.clear();
         self.label_count = 0;
+        self.label_references.clear();
         self.has_alloca = false;
         self.positions.clear();
     }

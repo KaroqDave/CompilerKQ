@@ -120,7 +120,9 @@ impl Input<'_> {
                     _ => arg,
                 }
             }
-            text if text.starts_with('\'') || text.starts_with("L'") => character(first)?,
+            text if ["'", "L'", "u'", "U'"].iter().any(|p| text.starts_with(p)) => {
+                character(first)?
+            }
             text if text.as_bytes()[0].is_ascii_digit() => {
                 let (bits, suffix) =
                     parser::integer_literal(text).map_err(|msg| Failure::at(first.loc, msg))?;
@@ -194,6 +196,10 @@ fn character(tok: &Token) -> Result<Int, Failure> {
         loc.column = loc.column.saturating_add(error.pos.unwrap_or(0));
         Failure::at(loc, error.msg.clone())
     })? as u64;
+    if tok.text.starts_with(['u', 'U']) {
+        value.bits &= u64::from(u32::MAX);
+        value.unsigned = true;
+    }
     Ok(value)
 }
 
