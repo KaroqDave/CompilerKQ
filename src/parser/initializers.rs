@@ -526,7 +526,10 @@ impl Parser<'_, '_> {
                 let mut path = Vec::new();
                 self.types
                     .find_field(target.ty, name, &mut |i| path.push(i))
-                    .ok_or_else(|| Error::at(token.start, format!("no member named '{name}'")))?;
+                    .ok_or_else(|| {
+                        Error::at(token.start, format!("no member named '{name}'"))
+                            .ask(Question::Member(name.into(), target.ty))
+                    })?;
                 for index in path.into_iter().rev() {
                     target = self.child(list, target, index, pos)?.unwrap();
                 }

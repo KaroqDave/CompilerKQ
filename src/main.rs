@@ -69,6 +69,7 @@ options:
   -Wall, -Wextra, -W<name>, -Wno-<name>  choose the warnings
   -Werror, -Werror=<name>  treat warnings as errors
   -w             report no warnings
+  -fdiagnostics-color=<when>  auto, always or never
   --stats        report compilation times and counters on stderr
   -h, --help     show this help
   -V, --version  show the version";
@@ -127,14 +128,14 @@ fn main() -> ExitCode {
         Ok(Some(opts)) => opts,
         Ok(None) => return ExitCode::SUCCESS,
         Err(msg) => {
-            eprintln!("kqcc: error: {msg}\nTry 'kqcc --help'.");
+            diag::print(&format!("kqcc: error: {msg}\nTry 'kqcc --help'."));
             return ExitCode::from(2);
         }
     };
 
     let start = opts.stats.then(std::time::Instant::now);
     if let Err(message) = stats::collect(opts.stats, || build(&opts)) {
-        eprintln!("{}", message.trim_end());
+        diag::print(message.trim_end());
         return ExitCode::FAILURE;
     }
     if let Some(start) = start {
@@ -289,8 +290,9 @@ fn compile(
     // One tree, reused: each function is parsed, turned into code and
     // forgotten before the next one is read.
     let mut ast = ast::Ast::default();
-    while let Some(definition) =
-        Metric::Parse.time(|| parser.next_function(&mut ast, cache.as_deref_mut()))?
+    while let Some(definition) = Metric::Parse
+        .time(|| parser.next_function(&mut ast, cache.as_deref_mut()))
+        .map_err(|e| parser.explain(e))?
     {
         match definition {
             parser::Definition::Parsed(func) => {
@@ -446,7 +448,7 @@ fn compile_all(opts: &Options, cache_enabled: bool) -> Result<Vec<Compiled>, Str
         let mut warnings = Vec::new();
         let result = process(&opts.inputs[0], opts, cache_enabled, &mut warnings);
         for message in warnings {
-            eprintln!("{message}");
+            diag::print(&message);
         }
         return result.map(|product| vec![product]);
     }
@@ -488,7 +490,7 @@ fn compile_all(opts: &Options, cache_enabled: bool) -> Result<Vec<Compiled>, Str
             .into_iter()
             .map(|(_, warnings, result)| {
                 for message in warnings {
-                    eprintln!("{message}");
+                    diag::print(&message);
                 }
                 result
             })
@@ -523,7 +525,10 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
             println!("kqcc {}", env!("CARGO_PKG_VERSION"));
             return Ok(None);
         }
-        if matches!(arg.as_str(), "-O0" | "-std=c11") || pp.warnings.option(&arg)? {
+        if matches!(arg.as_str(), "-O0" | "-std=c11")
+            || pp.warnings.option(&arg)?
+            || diag::option(&arg)?
+        {
             continue;
         } else if arg == "-pthread" {
             pthread = true;

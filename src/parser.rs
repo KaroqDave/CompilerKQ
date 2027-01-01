@@ -5,6 +5,7 @@
 mod builtins;
 mod constants;
 mod declarations;
+mod explain;
 mod expressions;
 mod flow;
 mod format;
@@ -22,7 +23,7 @@ use crate::ast::{
     Argument, Ast, BinaryOp, BitField, Data, DataRef, Expr, ExprId, FuncId, Function, Registers,
     ResultValue, Slot, Stmt, StmtId, StmtList, UnaryOp, Width,
 };
-use crate::diag::Error;
+use crate::diag::{Error, Question};
 use crate::lexer::{Lexer, Token, TokenKind, decode_literal};
 use crate::types::{Field, Kind, Ty, Types};
 
@@ -389,10 +390,9 @@ impl<'a, 'input> Parser<'a, 'input> {
         if self.locals[scope_start..].iter().any(|l| l.name == name)
             || self.local_type_or_enum(name)
         {
-            return Err(Error::at(
-                name_tok.start,
-                format!("redefinition of '{name}'"),
-            ));
+            return Err(
+                Error::at(name_tok.start, format!("redefinition of '{name}'")).previous(name),
+            );
         }
         self.locals.push(Local {
             name,
@@ -457,7 +457,9 @@ impl<'a, 'input> Parser<'a, 'input> {
         label.used |= !define || hinted;
         if define {
             if label.defined {
-                return Err(Error::at(tok.start, format!("duplicate label '{name}'")));
+                return Err(
+                    Error::at(tok.start, format!("duplicate label '{name}'")).previous(name)
+                );
             }
             label.defined = true;
             label.vla = self.vlas.active;
@@ -950,17 +952,19 @@ impl<'a, 'input> Parser<'a, 'input> {
     }
 
     /// The error for finding the current token where `what` should be.
+    #[cold]
     fn unexpected(&self, what: &str) -> Error {
         self.unexpected_at(self.tok, what)
     }
 
+    #[cold]
     fn unexpected_at(&self, tok: Token, what: &str) -> Error {
         let msg = match tok.kind {
             TokenKind::Eof => format!("expected {what}, found end of file"),
             TokenKind::KwOther => format!("'{}' is not supported yet", self.text(tok)),
             _ => format!("expected {what}, found '{}'", self.text(tok)),
         };
-        Error::at(tok.start, msg)
+        Error::at(tok.start, msg).ask(Question::Expected(what.into()))
     }
 
     fn text(&self, tok: Token) -> &'a str {

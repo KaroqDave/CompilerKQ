@@ -66,7 +66,14 @@ impl Parser<'_, '_> {
         {
             return self.cast(ast, ty, value);
         }
-        Err(Error::at(pos, "incompatible types in conversion"))
+        Err(self.incompatible(value.ty, ty, pos))
+    }
+
+    #[cold]
+    fn incompatible(&self, from: Ty, to: Ty, pos: u32) -> Error {
+        let (from, to) = (self.describe(from), self.describe(to));
+        let msg = format!("incompatible types in conversion from '{from}' to '{to}'");
+        Error::at(pos, msg).until(self.tok.start)
     }
 
     // A cast between types with the same representation changes the type
@@ -1119,10 +1126,7 @@ impl Parser<'_, '_> {
                 } else if is_call {
                     return Err(undeclared_call(tok.start, name));
                 } else {
-                    return Err(Error::at(
-                        tok.start,
-                        format!("use of undeclared variable '{name}'"),
-                    ));
+                    return Err(self.undeclared(tok.start, name));
                 };
                 if is_call {
                     self.call(ast, value, tok)
@@ -1132,6 +1136,17 @@ impl Parser<'_, '_> {
             }
             _ => Err(self.unexpected("an expression")),
         }
+    }
+
+    #[cold]
+    fn undeclared(&self, pos: u32, name: &str) -> Error {
+        // Two names in a row can only start a declaration.
+        if self.tok.kind == TokenKind::Ident {
+            let msg = format!("unknown type name '{name}'");
+            return Error::at(pos, msg).ask(Question::Type(name.into()));
+        }
+        let msg = format!("use of undeclared variable '{name}'");
+        Error::at(pos, msg).ask(Question::Variable(name.into()))
     }
 
     fn call(
@@ -1153,7 +1168,8 @@ impl Parser<'_, '_> {
             return Err(Error::at(
                 token.start,
                 format!("'{name}' is a variable, not a function"),
-            ));
+            )
+            .previous(name));
         }
         self.bump()?;
         let base = self.pending_exprs.len();
@@ -1213,19 +1229,7 @@ impl Parser<'_, '_> {
         }
         let given = self.pending_exprs.len() - base;
         if given < required || (!variadic && given > required) {
-            return Err(Error::at(
-                token.start,
-                format!(
-                    "'{}' takes {}, but {} given",
-                    name,
-                    plural(required, "argument"),
-                    if given == 1 {
-                        "1 was".to_string()
-                    } else {
-                        format!("{given} were")
-                    }
-                ),
-            ));
+            return Err(argument_count(token.start, name, required, given));
         }
         if let Some(check) = format {
             self.finish_format(&check);
@@ -1239,6 +1243,18 @@ impl Parser<'_, '_> {
             height,
         )
     }
+}
+
+#[cold]
+fn argument_count(pos: u32, name: &str, required: usize, given: usize) -> Error {
+    let given = if given == 1 {
+        "1 was".to_string()
+    } else {
+        format!("{given} were")
+    };
+    let required = plural(required, "argument");
+    let msg = format!("'{name}' takes {required}, but {given} given");
+    Error::at(pos, msg).previous(name)
 }
 
 impl ParsedExpr {
@@ -1302,6 +1318,7 @@ impl ParsedExpr {
 
 // Suggest the relevant header without guessing which declarations a
 // particular libc exposes. Never infer a prototype from a function name.
+#[cold]
 fn undeclared_call(pos: u32, name: &str) -> Error {
     let hint = match name {
         "read" | "write" | "close" | "lseek" => ". Check that <unistd.h> is included",
@@ -1313,5 +1330,10 @@ fn undeclared_call(pos: u32, name: &str) -> Error {
         }
         _ => "",
     };
-    Error::at(pos, format!("call to undeclared function '{name}'{hint}"))
+    let error = Error::at(pos, format!("call to undeclared function '{name}'{hint}"));
+    if hint.is_empty() {
+        error.ask(Question::Function(name.into()))
+    } else {
+        error
+    }
 }

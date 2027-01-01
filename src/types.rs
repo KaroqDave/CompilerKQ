@@ -5,7 +5,7 @@ use crate::hash::{HashMap, HashSet};
 use std::ops::Index;
 
 use crate::ast::{Abi, AbiClass, BitField, Slot, Width};
-use crate::diag::Error;
+use crate::diag::{Error, Question};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Ty(u32);
@@ -634,8 +634,10 @@ impl<'a> Types<'a> {
             return Err(Error::at(pos, "member access requires a struct"));
         }
         self[ty].complete_size(pos)?;
-        self.find_field(ty, name, &mut |_| {})
-            .ok_or_else(|| Error::at(pos, format!("no member named '{name}'")))
+        self.find_field(ty, name, &mut |_| {}).ok_or_else(|| {
+            Error::at(pos, format!("no member named '{name}'"))
+                .ask(Question::Member(name.into(), ty))
+        })
     }
 }
 

@@ -82,6 +82,9 @@ A line of `tests/warnings/suspect.c` lists the warnings it deserves, and
 `valid.c` must stay silent. gcc has to agree with both. When a warning is
 in doubt, do not report it.
 
+[`tests/diagnostics.rs`](tests/diagnostics.rs) checks the complete output of
+an error: the marked range, notes, suggestions and colours.
+
 ### Testing incremental changes
 
 Use the [traced edit](README.md#tracing-an-edit) for a quick check.

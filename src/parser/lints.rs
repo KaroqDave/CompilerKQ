@@ -153,7 +153,7 @@ fn comparison(kind: TokenKind) -> bool {
 
 impl<'a> Parser<'a, '_> {
     pub(super) fn warn(&mut self, flag: Flag, pos: u32, msg: &str) {
-        self.lexer.warn(flag, pos, msg);
+        self.lexer.warn(flag, pos, None, msg);
     }
 
     fn lints(&mut self) -> &mut Lints<'a> {

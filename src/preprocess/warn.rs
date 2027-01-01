@@ -113,7 +113,14 @@ impl Preprocessor<'_> {
         self.locate(pos).is_some_and(|loc| loc.file == 0)
     }
 
-    pub(super) fn warn(&mut self, flag: Flag, pos: u32, msg: &str) {
+    pub(super) fn warn(
+        &mut self,
+        flag: Flag,
+        pos: u32,
+        until: Option<u32>,
+        msg: &str,
+        chunks: &[(u32, &[u8])],
+    ) {
         if !self.settings.enabled(flag) {
             return;
         }
@@ -130,7 +137,7 @@ impl Preprocessor<'_> {
         let (error, suffix) = self.settings.label(flag);
         self.failed |= error;
         let kind = if error { "error" } else { "warning" };
-        let text = self.diagnostic(loc, kind, &format!("{msg}{suffix}"));
-        self.warnings.push(text.trim_end().to_owned());
+        let text = self.report(pos, until, kind, &format!("{msg}{suffix}"), chunks);
+        self.warnings.extend(text.map(|t| t.trim_end().to_owned()));
     }
 }

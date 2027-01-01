@@ -3,6 +3,7 @@
 use super::*;
 use crate::preprocess::Format;
 use crate::warnings::Flag;
+use std::ops::Range;
 
 pub(super) struct Check {
     format: Format,
@@ -211,9 +212,15 @@ impl Checker<'_, '_, '_, '_> {
             .unwrap_or(self.pos)
     }
 
-    fn warn(&mut self, flag: Flag, at: Option<usize>, msg: &str) {
-        let pos = at.map_or(self.pos, |at| self.position(at));
-        self.parser.warn(flag, pos, msg);
+    fn warn(&mut self, flag: Flag, directive: Option<Range<usize>>, msg: &str) {
+        let (pos, until) = match directive {
+            Some(at) => {
+                let pos = self.position(at.start);
+                (pos, (pos != self.pos).then_some(pos + at.len() as u32))
+            }
+            None => (self.pos, None),
+        };
+        self.parser.lexer.warn(flag, pos, until, msg);
     }
 
     fn run(&mut self) {
@@ -254,7 +261,11 @@ impl Checker<'_, '_, '_, '_> {
             return Some(i + 1);
         }
         if i == text.len() {
-            self.warn(Flag::Format, Some(start), "spurious trailing '%' in format");
+            self.warn(
+                Flag::Format,
+                Some(start..i),
+                "spurious trailing '%' in format",
+            );
             return None;
         }
         let digits = |mut i: usize| {
@@ -281,7 +292,7 @@ impl Checker<'_, '_, '_, '_> {
             }
             if at(i) == Some(b'*') {
                 i += 1;
-                self.star(start, "width")?;
+                self.star(start..i, "width")?;
             } else {
                 i = digits(i);
             }
@@ -289,7 +300,7 @@ impl Checker<'_, '_, '_, '_> {
                 i += 1;
                 if at(i) == Some(b'*') {
                     i += 1;
-                    self.star(start, "precision")?;
+                    self.star(start..i, "precision")?;
                 } else {
                     i = digits(i + usize::from(at(i) == Some(b'-')));
                 }
@@ -300,7 +311,7 @@ impl Checker<'_, '_, '_, '_> {
         i += len;
         let Some(conversion) = at(i) else {
             let msg = "conversion lacks type at end of format";
-            self.warn(Flag::Format, Some(start), msg);
+            self.warn(Flag::Format, Some(start..i), msg);
             return None;
         };
         i += 1;
@@ -311,7 +322,7 @@ impl Checker<'_, '_, '_, '_> {
             let text = char::from(conversion);
             if wanted(scanf, conversion, Length::Plain).is_none() && conversion.is_ascii_graphic() {
                 let msg = format!("unknown conversion type character '{text}' in format");
-                self.warn(Flag::Format, Some(start), &msg);
+                self.warn(Flag::Format, Some(start..i), &msg);
             }
             return None;
         };
@@ -329,7 +340,7 @@ impl Checker<'_, '_, '_, '_> {
         let kind = self.describe(&wanted);
         let Some(&arg) = self.check.args.get(self.next) else {
             let msg = format!("format '{name}' expects a matching '{kind}' argument");
-            self.warn(Flag::Format, Some(start), &msg);
+            self.warn(Flag::Format, Some(start..i), &msg);
             return None;
         };
         self.next += 1;
@@ -339,12 +350,12 @@ impl Checker<'_, '_, '_, '_> {
                 self.check.format.first as usize + self.next - 1,
                 self.parser.describe(ty)
             );
-            self.warn(Flag::Format, Some(start), &msg);
+            self.warn(Flag::Format, Some(start..i), &msg);
         }
         Some(i)
     }
 
-    fn star(&mut self, start: usize, what: &str) -> Option<()> {
+    fn star(&mut self, at: Range<usize>, what: &str) -> Option<()> {
         if self.check.format.first == 0 {
             return Some(());
         }
@@ -355,7 +366,7 @@ impl Checker<'_, '_, '_, '_> {
         };
         let Some(&arg) = self.check.args.get(self.next) else {
             let msg = format!("{what} expects a matching 'int' argument");
-            self.warn(Flag::Format, Some(start), &msg);
+            self.warn(Flag::Format, Some(at), &msg);
             return None;
         };
         self.next += 1;
@@ -365,7 +376,7 @@ impl Checker<'_, '_, '_, '_> {
                 self.check.format.first as usize + self.next - 1,
                 self.parser.describe(ty)
             );
-            self.warn(Flag::Format, Some(start), &msg);
+            self.warn(Flag::Format, Some(at), &msg);
         }
         Some(())
     }

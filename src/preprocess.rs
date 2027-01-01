@@ -4,6 +4,7 @@
 mod condition;
 mod headers;
 mod macros;
+mod report;
 mod stream;
 mod tape;
 mod tokens;
@@ -160,7 +161,8 @@ impl Output {
 }
 
 impl Preprocessor<'_> {
-    fn diagnostic(&self, loc: Loc, kind: &str, msg: &str) -> String {
+    /// Marks `len` bytes, or the token at the position.
+    fn diagnostic(&self, loc: Loc, len: Option<usize>, kind: &str, msg: &str) -> String {
         let src = &self.files[loc.file as usize];
         let (file, line) = src
             .remaps
@@ -170,20 +172,21 @@ impl Preprocessor<'_> {
             .map_or((src.name.as_str(), loc.line), |(start, number, name)| {
                 (name.as_str(), number + (loc.line - start))
             });
-        let text = src
-            .contents
-            .text()
-            .split('\n')
-            .nth((loc.line - 1) as usize)
-            .unwrap_or("");
         Error::at_line(
             file,
             line as usize,
-            text.as_bytes(),
+            self.line(loc).as_bytes(),
             loc.column as usize - 1,
+            len,
             kind,
             msg,
         )
+    }
+
+    fn line(&self, loc: Loc) -> &str {
+        let text = self.files[loc.file as usize].contents.text();
+        let line = text.split('\n').nth((loc.line - 1) as usize);
+        line.unwrap_or("")
     }
 
     fn locate(&self, pos: u32) -> Option<Loc> {
@@ -192,16 +195,6 @@ impl Preprocessor<'_> {
         let (start, mut loc) = origins[i.checked_sub(1)?];
         loc.column = loc.column.saturating_add(pos - start);
         Some(loc)
-    }
-
-    fn render(&self, error: &Error) -> String {
-        if let Some(loc) = error.pos.and_then(|pos| self.locate(pos)) {
-            return self.diagnostic(loc, "error", &error.msg);
-        }
-        error.render(
-            &self.files[0].name,
-            self.files[0].contents.text().as_bytes(),
-        )
     }
 }
 
@@ -461,8 +454,7 @@ impl<'a> Preprocessor<'a> {
     }
 
     pub fn text(mut self) -> Result<Vec<u8>, String> {
-        self.fill(true)
-            .map_err(|e| self.diagnostic(e.loc, "error", &e.msg))?;
+        self.fill(true).map_err(|e| self.failure(e.loc, &e.msg))?;
         self.check_failed()?;
         Ok(self.output.bytes)
     }

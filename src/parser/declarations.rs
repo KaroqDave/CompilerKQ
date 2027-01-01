@@ -242,7 +242,8 @@ impl<'a> Parser<'a, '_> {
                             return Err(Error::at(
                                 token.start,
                                 format!("redefinition of '{name}'"),
-                            ));
+                            )
+                            .previous(name));
                         }
                         self.object(ast, Some(token), ty, token.start, true, align)?;
                     } else {
@@ -296,7 +297,7 @@ impl<'a> Parser<'a, '_> {
     fn file_name(&mut self, token: Token, internal: bool) -> Result<(), Error> {
         let name = self.text(token);
         if self.visible_name(name).is_some() {
-            return Err(Error::at(token.start, format!("redefinition of '{name}'")));
+            return Err(Error::at(token.start, format!("redefinition of '{name}'")).previous(name));
         }
         self.block_only.remove(name);
         if internal
@@ -306,7 +307,8 @@ impl<'a> Parser<'a, '_> {
             return Err(Error::at(
                 token.start,
                 format!("static declaration of '{name}' follows a non-static declaration"),
-            ));
+            )
+            .previous(name));
         }
         Ok(())
     }
@@ -314,19 +316,17 @@ impl<'a> Parser<'a, '_> {
     fn object_type(&mut self, token: Token, ty: Ty) -> Result<Ty, Error> {
         let name = self.text(token);
         if self.func_ids.contains_key(name) {
-            return Err(Error::at(
-                token.start,
-                format!("'{name}' is already a function"),
-            ));
+            return Err(
+                Error::at(token.start, format!("'{name}' is already a function")).previous(name),
+            );
         }
         if ty == Ty::VOID {
             return Err(Error::at(token.start, "an object cannot have type 'void'"));
         }
         if let Some(&(old, _)) = self.globals.get(name) {
-            return self
-                .types
-                .composite(old, ty)
-                .ok_or_else(|| Error::at(token.start, format!("conflicting types for '{name}'")));
+            return self.types.composite(old, ty).ok_or_else(|| {
+                Error::at(token.start, format!("conflicting types for '{name}'")).previous(name)
+            });
         }
         Ok(ty)
     }
@@ -382,10 +382,9 @@ impl<'a> Parser<'a, '_> {
         let name = self.text(token);
         let sig = self.types.signature(ty);
         if self.globals.contains_key(name) {
-            return Err(Error::at(
-                token.start,
-                format!("conflicting types for '{name}'"),
-            ));
+            return Err(
+                Error::at(token.start, format!("conflicting types for '{name}'")).previous(name),
+            );
         }
         if name == "main" {
             if sig.result != Ty::INT {
@@ -414,10 +413,11 @@ impl<'a> Parser<'a, '_> {
                             plural(sig.params.len(), "parameter"),
                             plural(previous.params.len(), "parameter")
                         ),
-                    ));
+                    )
+                    .previous(name));
                 }
                 self.funcs[id.0 as usize].ty = self.types.composite(old, ty).ok_or_else(|| {
-                    Error::at(token.start, format!("conflicting types for '{name}'"))
+                    Error::at(token.start, format!("conflicting types for '{name}'")).previous(name)
                 })?;
             }
             return Ok(id);
@@ -452,7 +452,7 @@ impl<'a> Parser<'a, '_> {
         let info = &mut self.funcs[id.0 as usize];
         if info.defined {
             self.bump()?;
-            return Err(Error::at(token.start, format!("redefinition of '{name}'")));
+            return Err(Error::at(token.start, format!("redefinition of '{name}'")).previous(name));
         }
         info.defined = true;
         let sig = self.types.signature(info.ty);
