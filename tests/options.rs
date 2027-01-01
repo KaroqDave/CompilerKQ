@@ -936,7 +936,6 @@ fn response_files_and_queries() {
         &["-dumpmachine"][..],
         &["-O2", "-dumpmachine"],
         &["--print-multiarch"],
-        &["-print-file-name=include"],
         &["-print-file-name=unheard-of"],
         &["-print-prog-name=ld"],
     ] {
@@ -948,6 +947,9 @@ fn response_files_and_queries() {
         ask(&["--version"]),
         concat!("kqcc ", env!("CARGO_PKG_VERSION"))
     );
+    // kqcc takes the newest installed version, which need not be gcc's own.
+    let include = ask(&["-print-file-name=include"]);
+    assert!(Path::new(&include).join("stddef.h").is_file(), "{include}");
     assert!(Path::new(&ask(&["-print-file-name=libc.so.6"])).is_file());
     assert!(ask(&["-print-search-dirs"]).contains("\nlibraries: =/"));
     let verbose = kqcc(&dir, &["-v"]);
