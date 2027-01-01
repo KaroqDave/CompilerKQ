@@ -54,6 +54,35 @@ fn ranges_cover_the_expression() {
 }
 
 #[test]
+fn tokens_after_a_macro_keep_their_column() {
+    check(
+        "after-macro",
+        "#define M 1\nint f(int *y) { return M*y; }\n",
+        "a.c:2:25: error: invalid operands for binary operator\n\
+         \x20   2 | int f(int *y) { return M*y; }\n\
+         \x20     |                         ^\n",
+    );
+}
+
+#[test]
+fn nested_function_types_stay_short() {
+    // Written out, each typedef would double the length.
+    let mut source = String::from("typedef void f0(int);\n");
+    for i in 1..60 {
+        source += &format!("typedef void f{i}(f{0}, f{0});\n", i - 1);
+    }
+    source += "int f(f59 *p) { return p; }\n";
+    check(
+        "nested-types",
+        &source,
+        "a.c:61:24: error: incompatible types in conversion from \
+         'void (*)(void (*)(...), void (*)(...))' to 'int'\n\
+         \x20  61 | int f(f59 *p) { return p; }\n\
+         \x20     |                        ^\n",
+    );
+}
+
+#[test]
 fn misspelt_names_get_a_suggestion() {
     check(
         "variable",

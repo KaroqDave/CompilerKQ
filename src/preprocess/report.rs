@@ -26,16 +26,20 @@ impl Preprocessor<'_> {
     fn place(&self, pos: u32, chunks: &Chunks) -> Option<Place> {
         let origins = &self.output.locations;
         let i = origins.partition_point(|&(start, _)| start <= pos);
-        let (start, mut loc) = origins[i.checked_sub(1)?];
+        let (start, loc) = origins[i.checked_sub(1)?];
         let written = |loc: Loc| {
             let line = self.line(loc).as_bytes();
             line.get(loc.column as usize - 1..).unwrap_or_default()
         };
         // All tokens that a macro produces are located where it was called.
-        let text = text_at(chunks, start);
-        let source = written(loc);
-        let len = token_len(source);
-        if !source.starts_with(&text[..token_len(text)]) {
+        // A token that is in the source can share the entry of one that is
+        // not, as `+` does in `M+1`.
+        let text = text_at(chunks, pos);
+        let mut exact = loc;
+        exact.column = loc.column.saturating_add(pos - start);
+        if !written(exact).starts_with(&text[..token_len(text)]) {
+            let source = written(loc);
+            let len = token_len(source);
             let word = source[..len]
                 .iter()
                 .all(|b| b.is_ascii_alphanumeric() || *b == b'_');
@@ -46,11 +50,9 @@ impl Preprocessor<'_> {
                 name: (word && len > 0).then_some(name),
             });
         }
-        loc.column = loc.column.saturating_add(pos - start);
-        let len = token_len(written(loc));
         Some(Place {
-            loc,
-            len,
+            loc: exact,
+            len: token_len(written(exact)),
             name: None,
         })
     }
