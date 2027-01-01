@@ -20,7 +20,7 @@ pub use relocatable::combine;
 #[derive(Default)]
 pub struct Options {
     pub libraries: Vec<Shared>,
-    pub groups: Vec<Range<usize>>,
+    pub groups: Vec<Group>,
     /// Archives whose members are all linked, needed or not.
     pub whole_archives: Vec<Range<usize>>,
     /// Symbols that archives must provide even without a reference.
@@ -45,6 +45,13 @@ impl Options {
             || !self.undefined.is_empty()
             || self.libraries.iter().any(Shared::required)
     }
+}
+
+/// Archives to search repeatedly, as a range of the input files.
+pub struct Group {
+    pub inputs: Range<usize>,
+    /// The number of shared libraries before the end of the group.
+    pub libraries: usize,
 }
 
 /// A shared library and the number of input files before it.
@@ -210,10 +217,12 @@ pub fn link<'a>(
         }
         // Ordinary objects enter once, at their original position. A
         // later member may introduce a reference to an earlier archive.
-        if let Some(group) = groups.next_if(|range| range.end == index + 1) {
+        if let Some(group) = groups.next_if(|group| group.inputs.end == index + 1) {
+            // Libraries after the last archive can need its members too.
+            imports.first(group.libraries)?;
             loop {
                 let before = linker.definitions.len();
-                for index in group.clone() {
+                for index in group.inputs.clone() {
                     let (path, bytes) = inputs[index];
                     if is_archive(path, bytes) && !whole(index) {
                         linker.archive(path, bytes, false, &imports)?;

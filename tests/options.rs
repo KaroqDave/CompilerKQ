@@ -986,6 +986,23 @@ fn archives_provide_what_shared_libraries_need() {
     let map = || fs::read_to_string(dir.join("symbols")).unwrap();
     assert!(map().contains(" provided libprovided.a(provided.o)\n"));
     assert!(!map().contains(" extra "));
+    // A group is searched again for what its last library needs.
+    let start = ["main.c", "-Wl,-rpath,$ORIGIN", "-Wl,--start-group"];
+    let group = [
+        &start[..],
+        &["libprovided.a", "libuser.so", "-Wl,--end-group"],
+    ]
+    .concat();
+    kqcc(&dir, &group);
+    program(&dir, "a.out");
+    // That does not include a library after the group.
+    let after = [
+        &start[..],
+        &["libprovided.a", "-Wl,--end-group", "libuser.so"],
+    ]
+    .concat();
+    kqcc(&dir, &[&after[..], &["-Wl,-Map,symbols"]].concat());
+    assert!(!map().contains(" provided "));
     for args in [
         &[
             "-Wl,--whole-archive",

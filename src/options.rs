@@ -663,10 +663,10 @@ impl Parser {
             return Err("'-nostdlib' is only supported with '-r'".into());
         }
         let mut inputs = Vec::new();
-        // Where the files of each item start in the final list.
+        // Where the files of each item start in the final lists.
         let mut starts = Vec::with_capacity(self.items.len() + 1);
         for item in &self.items {
-            starts.push(inputs.len());
+            starts.push((inputs.len(), self.link.libraries.len()));
             let found = if item.library {
                 search::library(&item.name, &self.directories, item.archive_only)?
             } else if shared_library(&item.name) {
@@ -693,16 +693,23 @@ impl Parser {
                 }
             }
         }
-        starts.push(inputs.len());
+        starts.push((inputs.len(), self.link.libraries.len()));
         let place = |ranges: &[Range<usize>]| {
             ranges
                 .iter()
-                .map(|range| starts[range.start]..starts[range.end])
-                .filter(|range| !range.is_empty())
-                .collect()
+                .map(|range| {
+                    (
+                        starts[range.start].0..starts[range.end].0,
+                        starts[range.end].1,
+                    )
+                })
+                .filter(|(range, _)| !range.is_empty())
+                .collect::<Vec<_>>()
         };
-        self.link.groups = place(&self.groups);
-        self.link.whole_archives = place(&self.whole_archives);
+        let group = |(inputs, libraries)| linker::Group { inputs, libraries };
+        self.link.groups = place(&self.groups).into_iter().map(group).collect();
+        let whole = place(&self.whole_archives).into_iter();
+        self.link.whole_archives = whole.map(|(range, _)| range).collect();
         if relocatable {
             if !self.link.libraries.is_empty() || inputs.iter().any(|path| path.ends_with(".a")) {
                 return Err("'-r' only combines object files".into());

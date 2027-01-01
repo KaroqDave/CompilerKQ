@@ -14,6 +14,7 @@ use std::path::Path;
 pub(super) struct Imports<'a> {
     // Libraries from the command line that have not been read yet.
     pending: &'a [Shared],
+    read: usize,
     complete: bool,
     // Whether to load each library even if the program does not use it.
     kept: Vec<bool>,
@@ -87,11 +88,18 @@ impl<'a> Imports<'a> {
 
     /// Read the libraries that come before an input file.
     pub(super) fn before(&mut self, index: usize) -> Result<(), String> {
-        while let Some((library, rest)) = self.pending.split_first() {
-            if library.position > index {
+        let count = self.pending.partition_point(|l| l.position <= index);
+        self.first(self.read + count)
+    }
+
+    /// Read libraries until so many of the command line have been read.
+    pub(super) fn first(&mut self, count: usize) -> Result<(), String> {
+        while self.read < count {
+            let Some((library, rest)) = self.pending.split_first() else {
                 break;
-            }
+            };
             self.pending = rest;
+            self.read += 1;
             self.library(
                 &library.path,
                 library.soname,
