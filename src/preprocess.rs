@@ -1171,7 +1171,7 @@ fn line_filename(name: &Token) -> Result<String, Failure> {
         |error| {
             let mut loc = name.loc;
             loc.column = loc.column.saturating_add(error.pos.unwrap_or(0));
-            Failure::at(loc, error.msg)
+            Failure::at(loc, error.msg.clone())
         },
     )?;
     if bytes.contains(&0) {

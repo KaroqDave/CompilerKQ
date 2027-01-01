@@ -411,13 +411,13 @@ impl<'a, 'input> Lexer<'a, 'input> {
 
     fn number(&mut self) -> TokenKind {
         self.pos += 1;
-        while let Some(&c) = self.src.get(self.pos) {
-            if !(c.is_ascii_alphanumeric()
-                || matches!(c, b'_' | b'.')
-                || matches!(c, b'+' | b'-')
-                    && matches!(self.src[self.pos - 1], b'e' | b'E' | b'p' | b'P'))
-            {
-                break;
+        loop {
+            self.skip_word();
+            match self.src.get(self.pos) {
+                Some(b'.') => {}
+                Some(b'+' | b'-')
+                    if matches!(self.src[self.pos - 1], b'e' | b'E' | b'p' | b'P') => {}
+                _ => break,
             }
             self.pos += 1;
         }
@@ -426,12 +426,7 @@ impl<'a, 'input> Lexer<'a, 'input> {
 
     /// Advances over letters, digits and underscores.
     fn skip_word(&mut self) {
-        while let Some(&c) = self.src.get(self.pos) {
-            if !(c.is_ascii_alphanumeric() || c == b'_') {
-                break;
-            }
-            self.pos += 1;
-        }
+        self.pos += scan::word_len(&self.src[self.pos..]);
     }
 
     fn skip_comment(&mut self, line: bool) -> Result<(), Error> {
@@ -448,6 +443,8 @@ impl<'a, 'input> Lexer<'a, 'input> {
 
     /// Skips whitespace and comments.
     fn skip_trivia(&mut self) -> Result<(), Error> {
+        // Usually at most one space separates two tokens.
+        self.pos += usize::from(self.src.get(self.pos) == Some(&b' '));
         loop {
             match self.src.get(self.pos) {
                 Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C) => self.pos += 1,

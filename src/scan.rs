@@ -16,6 +16,37 @@ fn mask<const N: usize>(chunk: &[u8; 16], needles: &[u8; N]) -> u32 {
     }
 }
 
+/// Length of the letters, digits and underscores at the start.
+#[inline]
+pub fn word_len(mut bytes: &[u8]) -> usize {
+    let mut pos = 0;
+    // Most names fit in one chunk, so this rarely mispredicts their length.
+    while let Some(chunk) = bytes.first_chunk::<16>() {
+        // SAFETY: SSE2 is part of x86-64 and the array has 16 bytes.
+        let word = unsafe {
+            let v = _mm_loadu_si128(chunk.as_ptr().cast());
+            let within = |v, first: u8, count: u8| {
+                let offset = _mm_sub_epi8(v, _mm_set1_epi8(first as i8));
+                _mm_cmpeq_epi8(_mm_min_epu8(offset, _mm_set1_epi8(count as i8 - 1)), offset)
+            };
+            let letter = within(_mm_or_si128(v, _mm_set1_epi8(0x20)), b'a', 26);
+            let digit = within(v, b'0', 10);
+            let underscore = _mm_cmpeq_epi8(v, _mm_set1_epi8(b'_' as i8));
+            _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(letter, digit), underscore)) as u32
+        };
+        let len = (!word).trailing_zeros() as usize;
+        pos += len;
+        if len < 16 {
+            return pos;
+        }
+        bytes = &bytes[16..];
+    }
+    pos + bytes
+        .iter()
+        .position(|&b| !(b.is_ascii_alphanumeric() || b == b'_'))
+        .unwrap_or(bytes.len())
+}
+
 /// Length before CR or LF and whether a comment or trigraph could start there.
 pub fn physical_line(mut bytes: &[u8]) -> (usize, bool) {
     let mut pos = 0;
@@ -93,6 +124,18 @@ pub fn needs_preprocessing(mut src: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_end_at_every_other_byte() {
+        for byte in 0..=u8::MAX {
+            for at in 0..40 {
+                let mut text = [b'a'; 40];
+                text[at] = byte;
+                let word = byte.is_ascii_alphanumeric() || byte == b'_';
+                assert_eq!(word_len(&text), if word { 40 } else { at }, "{byte} {at}");
+            }
+        }
+    }
 
     #[test]
     fn line_ends_and_slashes_in_either_order() {

@@ -9,18 +9,16 @@ impl Parser<'_, '_> {
         ast: &mut Ast,
         expr: Expr,
         ty: Ty,
-        height: u32,
+        height: u16,
     ) -> Result<ParsedExpr, Error> {
-        Self::check_depth(self.depth + height, self.tok.start)?;
+        Self::check_depth(self.depth + u32::from(height), self.tok.start)?;
         let place = matches!(expr, Expr::Local(..) | Expr::Global(..) | Expr::Deref(..));
         Ok(ParsedExpr {
             id: ast.add_expr(expr),
-            height,
             ty,
-            place,
+            height,
+            form: if place { Form::Place } else { Form::Value },
             bitfield: None,
-            null_cast: false,
-            string_literal: false,
         })
     }
 
@@ -83,10 +81,8 @@ impl Parser<'_, '_> {
         if from == to || ty == Ty::VOID {
             return Ok(ParsedExpr {
                 ty,
-                place: false,
+                form: Form::Value,
                 bitfield: None,
-                null_cast: false,
-                string_literal: false,
                 ..value
             });
         }
@@ -154,7 +150,8 @@ impl Parser<'_, '_> {
         let mut left = self.conditional(ast)?;
         if let Some(op) = assign_op(self.tok.kind) {
             let pos = self.tok.start;
-            if !left.place || matches!(self.types[left.ty].kind, Kind::Array(..) | Kind::Vla(..)) {
+            if !left.place() || matches!(self.types[left.ty].kind, Kind::Array(..) | Kind::Vla(..))
+            {
                 return Err(Error::at(
                     pos,
                     "the left side of an assignment must be a variable",
@@ -622,8 +619,9 @@ impl Parser<'_, '_> {
                 return self.node(ast, Expr::Sequence(list, result.id), ty, result.height + 1);
             }
             // C11 6.3.2.3 also permits an integer constant zero cast to void *.
-            result.null_cast =
-                self.types[ty].kind == Kind::Pointer(Ty::VOID) && src.integer() && arg.is_null(ast);
+            if self.types[ty].kind == Kind::Pointer(Ty::VOID) && src.integer() && arg.is_null(ast) {
+                result.form = Form::NullCast;
+            }
             return Ok(result);
         }
         if !matches!(
@@ -711,7 +709,7 @@ impl Parser<'_, '_> {
                 if matches!(self.types[operand.ty].kind, Kind::Function(_)) {
                     return Ok(ParsedExpr { ty, ..operand });
                 }
-                if !operand.place || operand.bitfield.is_some() {
+                if !operand.place() || operand.bitfield.is_some() {
                     return Err(Error::at(
                         tok.start,
                         "cannot take the address of this expression",
@@ -761,7 +759,7 @@ impl Parser<'_, '_> {
         if matches!(self.types[element].kind, Kind::Function(_)) {
             return Ok(ParsedExpr {
                 ty: element,
-                place: false,
+                form: Form::Value,
                 ..pointer
             });
         }
@@ -825,14 +823,14 @@ impl Parser<'_, '_> {
                         ));
                         height += 1;
                     }
-                    let place = value.place;
+                    let place = value.place();
                     value = self.node(
                         ast,
                         Expr::Deref(address, field.width(&self.types)),
                         field.ty,
                         height + 1,
                     )?;
-                    value.place = place;
+                    value.form = if place { Form::Place } else { Form::Value };
                     value.bitfield = field.bits;
                 }
                 _ => return Ok(value),
@@ -847,7 +845,7 @@ impl Parser<'_, '_> {
         op: Token,
         postfix: bool,
     ) -> Result<ParsedExpr, Error> {
-        if !operand.place
+        if !operand.place()
             || !(operand.ty.arithmetic() || matches!(self.types[operand.ty].kind, Kind::Pointer(_)))
         {
             return Err(Error::at(
@@ -933,12 +931,14 @@ impl Parser<'_, '_> {
                 let (data, len) = self.string(None)?;
                 let ty = self.types.array(Ty::CHAR, Some(len), tok.start)?;
                 let mut value = self.node(ast, Expr::Global(data, Width::Block(len)), ty, 0)?;
-                value.string_literal = true;
+                value.form = Form::String;
                 Ok(value)
             }
             TokenKind::KwGeneric => {
                 let mut value = self.generic(ast)?;
-                value.string_literal = false;
+                if value.form == Form::String {
+                    value.form = Form::Place;
+                }
                 Ok(value)
             }
             TokenKind::Ident => {
@@ -1194,8 +1194,13 @@ impl Parser<'_, '_> {
 }
 
 impl ParsedExpr {
+    fn place(self) -> bool {
+        matches!(self.form, Form::Place | Form::String)
+    }
+
     fn is_null(self, ast: &Ast) -> bool {
-        self.null_cast || self.ty.integer() && constants::integer(ast, self.id) == Some(0)
+        self.form == Form::NullCast
+            || self.ty.integer() && constants::integer(ast, self.id) == Some(0)
     }
 
     fn sizeof_type(self, ast: &Ast, pos: u32) -> Result<Ty, Error> {

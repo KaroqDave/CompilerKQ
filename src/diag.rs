@@ -9,26 +9,46 @@ pub struct Loc {
 }
 
 /// A compile error, optionally tied to a byte offset in the source file.
+/// The parser returns a result for every token, so an error takes only one
+/// pointer there.
 #[derive(Debug)]
-pub struct Error {
+pub struct Error(Box<Details>);
+
+#[derive(Debug)]
+pub struct Details {
     pub pos: Option<u32>,
     pub msg: String,
 }
 
+impl std::ops::Deref for Error {
+    type Target = Details;
+
+    fn deref(&self) -> &Details {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Error {
+    fn deref_mut(&mut self) -> &mut Details {
+        &mut self.0
+    }
+}
+
 impl Error {
+    #[cold]
     pub fn at(pos: u32, msg: impl Into<String>) -> Self {
-        Error {
+        Error(Box::new(Details {
             pos: Some(pos),
             msg: msg.into(),
-        }
+        }))
     }
 
     /// An error about the program as a whole, such as a missing `main`.
     pub fn global(msg: impl Into<String>) -> Self {
-        Error {
+        Error(Box::new(Details {
             pos: None,
             msg: msg.into(),
-        }
+        }))
     }
 
     /// Formats the error as `file:line:col: error: msg`, followed by the

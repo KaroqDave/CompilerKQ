@@ -192,7 +192,7 @@ fn character(tok: &Token) -> Result<Int, Failure> {
     value.bits = lexer::character(tok.text.as_bytes(), literal).map_err(|error| {
         let mut loc = tok.loc;
         loc.column = loc.column.saturating_add(error.pos.unwrap_or(0));
-        Failure::at(loc, error.msg)
+        Failure::at(loc, error.msg.clone())
     })? as u64;
     Ok(value)
 }

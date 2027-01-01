@@ -26,7 +26,7 @@ struct Initializer {
     stores: Vec<Store>,
     bound: u32,
     flexible: bool,
-    height: u32,
+    height: u16,
     end: u32,
 }
 
@@ -63,7 +63,7 @@ impl Parser<'_, '_> {
         self.pending_stmts.truncate(bottom);
         let local = ast.add_expr(object);
         let mut literal = self.node(ast, Expr::Sequence(list, local), ty, height + 2)?;
-        literal.place = true;
+        literal.form = Form::Place;
         Ok(literal)
     }
 
@@ -75,7 +75,7 @@ impl Parser<'_, '_> {
         pos: u32,
         persistent: bool,
         align: u32,
-    ) -> Result<(Expr, Ty, u32), Error> {
+    ) -> Result<(Expr, Ty, u16), Error> {
         let init = name.is_none() || self.eat(TokenKind::Assign)?;
         if init && self.tok.kind == TokenKind::StringLiteral && self.char_array(ty) {
             // A standalone string can be the static object itself.
@@ -455,7 +455,7 @@ impl Parser<'_, '_> {
         // A parenthesised string still initialises the entire array. Carry
         // this through parsing so we never have to rewind the token stream.
         let value = self.assignment(ast)?;
-        let literal = value.string_literal;
+        let literal = value.form == Form::String;
         if let (true, Some(root)) = (literal, string_root) {
             list.path.pop();
             target = root;

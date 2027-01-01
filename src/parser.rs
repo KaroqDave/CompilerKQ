@@ -108,12 +108,25 @@ struct NamedLabel {
 #[derive(Clone, Copy)]
 struct ParsedExpr {
     id: ExprId,
-    height: u32,
     ty: Ty,
-    place: bool,
+    height: u16,
+    form: Form,
     bitfield: Option<BitField>,
-    null_cast: bool,
-    string_literal: bool,
+}
+
+// Every operand returns through several levels of the expression parser.
+// At this size the results stay in registers.
+const _: () = assert!(size_of::<Result<ParsedExpr, Error>>() == 16);
+const _: () = assert!(MAX_DEPTH < u16::MAX as u32 / 2);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Value,
+    Place,
+    /// A string literal is also a place.
+    String,
+    /// An integer constant zero cast to `void *`.
+    NullCast,
 }
 
 struct FuncInfo<'a> {

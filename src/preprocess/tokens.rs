@@ -3,7 +3,7 @@
 
 use super::{Failure, Group, Loc, Token};
 use crate::lexer::{self, TokenKind};
-use crate::scan;
+use crate::scan::{self, word_len};
 use std::sync::Arc;
 
 // Arc<str> already needs two words plus the enum tag. Use the same
@@ -84,24 +84,6 @@ impl std::fmt::Display for Spelling {
     }
 }
 
-// Header identifiers are often long. Classify each byte once, including
-// the digits and underscores that can follow the first letter.
-fn word_len(bytes: &[u8]) -> usize {
-    const WORD: [bool; 256] = {
-        let mut table = [false; 256];
-        let mut i = 0;
-        while i < table.len() {
-            table[i] = (i as u8).is_ascii_alphanumeric() || i == b'_' as usize;
-            i += 1;
-        }
-        table
-    };
-    bytes
-        .iter()
-        .position(|&b| !WORD[b as usize])
-        .unwrap_or(bytes.len())
-}
-
 pub(super) fn first_word(text: &str) -> &str {
     &text[..word_len(text.as_bytes())]
 }
@@ -165,12 +147,13 @@ fn tokenize_into(line: &str, loc: Loc, out: &mut Vec<Token>) -> Result<(), Failu
         } else if c.is_ascii_digit() || (c == b'.' && b.get(i + 1).is_some_and(u8::is_ascii_digit))
         {
             i += 1;
-            while i < b.len()
-                && (b[i].is_ascii_alphanumeric()
-                    || matches!(b[i], b'_' | b'.')
-                    || (matches!(b[i], b'+' | b'-')
-                        && matches!(b[i - 1], b'e' | b'E' | b'p' | b'P')))
-            {
+            loop {
+                i += word_len(&b[i..]);
+                match b.get(i) {
+                    Some(b'.') => {}
+                    Some(b'+' | b'-') if matches!(b[i - 1], b'e' | b'E' | b'p' | b'P') => {}
+                    _ => break,
+                }
                 i += 1;
             }
             TokenKind::Number

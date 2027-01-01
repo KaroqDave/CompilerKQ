@@ -8,7 +8,7 @@ use crate::ast::{Abi, AbiClass, BitField, Slot, Width};
 use crate::diag::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Ty(usize);
+pub struct Ty(u32);
 
 impl Ty {
     // Integer types in increasing rank. After promotion signed/unsigned
@@ -174,7 +174,7 @@ impl Index<Ty> for Types<'_> {
     type Output = Layout;
 
     fn index(&self, ty: Ty) -> &Layout {
-        &self.layouts[ty.0]
+        &self.layouts[ty.0 as usize]
     }
 }
 
@@ -242,11 +242,12 @@ impl<'a> Types<'a> {
         }
         self.records.truncate(checkpoint.records);
         if self.signatures.len() > checkpoint.signatures {
-            self.function_types.retain(|ty| ty.0 < checkpoint.layouts);
+            self.function_types
+                .retain(|ty| (ty.0 as usize) < checkpoint.layouts);
             self.signatures.truncate(checkpoint.signatures);
         }
         for &ty in incomplete {
-            let layout = &mut self.layouts[ty.0];
+            let layout = &mut self.layouts[ty.0 as usize];
             let Kind::Struct(index) = layout.kind else {
                 unreachable!()
             };
@@ -263,7 +264,7 @@ impl<'a> Types<'a> {
 
     fn intern(&mut self, kind: Kind, size: u32, align: u32) -> Ty {
         *self.derived.entry(kind).or_insert_with(|| {
-            let id = Ty(self.layouts.len());
+            let id = Ty(self.layouts.len() as u32);
             self.layouts.push(Layout { kind, size, align });
             id
         })
@@ -347,7 +348,7 @@ impl<'a> Types<'a> {
             Ok(i) => return self.function_types[i],
             Err(i) => i,
         };
-        let ty = Ty(self.layouts.len());
+        let ty = Ty(self.layouts.len() as u32);
         self.layouts.push(Layout {
             kind: Kind::Function(self.signatures.len()),
             size: 0,
@@ -378,7 +379,7 @@ impl<'a> Types<'a> {
     }
 
     pub fn new_struct(&mut self, union: bool) -> Ty {
-        let id = Ty(self.layouts.len());
+        let id = Ty(self.layouts.len() as u32);
         self.layouts.push(Layout {
             kind: Kind::Struct(self.records.len()),
             size: 0,
@@ -448,8 +449,8 @@ impl<'a> Types<'a> {
         };
         self.records[index].integer_bytes = integer_bytes;
         self.records[index].fields = fields;
-        self.layouts[ty.0].size = size;
-        self.layouts[ty.0].align = align;
+        self.layouts[ty.0 as usize].size = size;
+        self.layouts[ty.0 as usize].align = align;
     }
 
     // SysV passes a record in memory if a scalar member is unaligned.
