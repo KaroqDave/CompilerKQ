@@ -35,6 +35,9 @@ pub(super) struct Lints<'a> {
     last_operator: Option<(u32, TokenKind, u32)>,
     pub last_assignment: Option<u32>,
     last_fold: Option<u32>,
+    /// What folding left of an expression that had side effects, and whether
+    /// that was one arm of a conditional.
+    dropped: Option<(ExprId, bool)>,
     left_operators: Vec<Option<(TokenKind, u32)>>,
     /// The last statement was an `if` with an `else`, not inside braces.
     pub nested_else: bool,
@@ -113,6 +116,7 @@ impl<'a> Lints<'a> {
         // Each function has its own expressions.
         self.last_use = None;
         self.last_target = None;
+        self.dropped = None;
         for local in &mut self.locals {
             local.body = true;
         }
@@ -503,8 +507,34 @@ impl<'a> Parser<'a, '_> {
     pub(super) fn lint_comma(&mut self, ast: &Ast, left: ParsedExpr, pos: u32) {
         self.lint_unused(ast, left);
         if left.ty != Ty::VOID && self.pointless(ast, left.id) && !left.form.place() {
-            let msg = "left-hand operand of comma expression has no effect";
+            // gcc looks at the whole operand, before folding.
+            let (id, nested) = match ast.expr(left.id) {
+                Expr::Comma(_, right) => (right, true),
+                _ => (left.id, false),
+            };
+            let msg = match self.lints().dropped.filter(|last| last.0 == id) {
+                Some((_, arm)) if arm || nested => return,
+                Some(_) => "value computed is not used",
+                None => "left-hand operand of comma expression has no effect",
+            };
             self.warn(Flag::UnusedValue, pos, msg);
+        }
+    }
+
+    /// Folding dropped the operands and left `result`.
+    #[cold]
+    pub(super) fn lint_dropped(
+        &mut self,
+        ast: &Ast,
+        operands: [ExprId; 2],
+        result: ExprId,
+        arm: bool,
+    ) {
+        let lints = self.lints();
+        // An operand can be what is left of such an expression itself.
+        let last = lints.dropped.filter(|(id, _)| operands.contains(id));
+        if last.is_some() || operands.iter().any(|&id| !effect_free(ast, id)) {
+            lints.dropped = Some((result, arm || last.is_some_and(|last| last.1)));
         }
     }
 

@@ -149,6 +149,15 @@ void other_functions(void) {
     syslog("%d", 1, "a");
 }
 
+// gcc looks for side effects before folding.
+int dropped(int n) {
+    (1 ? 0 : later()), n++;
+    0 ? later() : 1, n++;
+    1 ? 0 : (0 && later()), n++;
+    (1 ? 0 : later()) ? 1 : 2, n++;
+    for (; n; 1 ? 0 : later(), n--) ;
+    return (n++, 1 ? 0 : later()), n;
+}
 // A pointer can have the attribute as well.
 extern void (*quit)(const char *) __attribute__((noreturn));
 struct operations { void (*fail)(int) __attribute__((noreturn)); };

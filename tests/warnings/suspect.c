@@ -166,6 +166,12 @@ void library(void) {
     printf("%B %d", 1); // format '%d' expects a matching 'int' argument [-Wformat=]
 }
 
+int folded(int n) {
+    (1 ? 0 : n), n++; // left-hand operand of comma expression has no effect [-Wunused-value]
+    (0 && folded(1)), n++; // value computed is not used [-Wunused-value]
+    1 ? 0 : folded(1), n++; n == 1, n++; // left-hand operand of comma expression has no effect [-Wunused-value]
+    return n;
+}
 int past_range(void) {
     switch (sizeof(long)) {
     case 1 ... 7: return 1;

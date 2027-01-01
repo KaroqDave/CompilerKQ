@@ -377,7 +377,14 @@ impl Parser<'_, '_> {
                 1 + cond.height.max(then.height).max(other.height),
             )?,
         };
-        self.field_result(ast, result, field)
+        let result = self.field_result(ast, result, field)?;
+        if self.lints.is_some() {
+            if let Some(n) = constants::integer(ast, cond.id) {
+                let unused = if n == 0 { then.id } else { other.id };
+                self.lint_dropped(ast, [cond.id, unused], result.id, true);
+            }
+        }
+        Ok(result)
     }
 
     fn binary(&mut self, ast: &mut Ast, min_prec: u8) -> Result<ParsedExpr, Error> {
@@ -431,6 +438,9 @@ impl Parser<'_, '_> {
                                 Ty::INT,
                                 0,
                             )?;
+                            if self.lints.is_some() {
+                                self.lint_dropped(ast, [a.id, b.id], left.id, false);
+                            }
                             continue;
                         }
                     }
