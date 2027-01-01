@@ -8,6 +8,48 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Enforce [type qualifiers](HISTORY.md#step-94-type-qualifiers). Writing
+  to a const object, or assigning a record with a const member, is now
+  an error. Redeclarations, `_Generic` and conditional expressions take
+  const, volatile and restrict into account, and restrict requires a
+  pointer to an object type.
+
+- Add `tools/qualifiers.py`, which compares how kqcc, gcc and clang
+  treat generated uses of qualifiers.
+
+- Add `-g` (also `-g1` to `-g3`, `-ggdb` and `-gdwarf-5`), which writes
+  [DWARF 5 line information](HISTORY.md#step-93-line-information-with--g).
+  Breakpoints, stepping and backtraces work in gdb. Types and variables
+  are not described yet.
+
+- The built-in linker keeps the debugging information of its inputs,
+  including objects from gcc, and then adds section headers and a symbol
+  table to the executable. `strip` removes the debugging information
+  again. Compressed debug sections are dropped with a warning.
+
+- Accept [common gcc options](HISTORY.md#step-90-gcc-command-lines):
+  `-O1` to `-O3`, `-Os`, `-Og`, `-pipe`, `-w`, gcc's warning names,
+  `-x c`, `-` for standard input, `@file`, and the `-print-*` and `-dump*`
+  queries. Options that need different code, such as `-fPIC`, `-shared`,
+  `-static` and `-mno-red-zone`, are errors.
+
+- Add the language modes `c99`, `c17`, `gnu99`, `gnu11` and `gnu17`. The
+  default stays `c11`.
+
+- Add `-include`, `-isystem`, `-iquote`, `-idirafter`, `-nostdinc`,
+  `-M`, `-MM` and `-MD`.
+
+- Add `-l` and `-L` for any library, `-r`, `-rdynamic`, and common `-Wl`
+  options such as `-rpath`, `--as-needed`, `--whole-archive` and `-Map`.
+
+- Fix programs that define a function their libraries also use, such as
+  `malloc`. The libraries now call the program's version.
+
+- A source can now redefine a macro from `-D`. kqcc prints a warning
+  instead of an error, and nothing if a system header does it.
+
+- `-l` is now ignored with `-c` and `-E`, as in gcc.
+
 - Report cache size and reuse with `--cache-report`, remove unused
   entries with `--cache-clean` and keep a directory below a
   [size limit](HISTORY.md#step-82-cache-size) with `--cache-limit`.

@@ -41,19 +41,11 @@ flags and source changes each one still needs.
 
 ### Everyday development
 
-- [ ] **90. Expand GCC command-line compatibility.** Prioritise options
-      blocking upstream builds. Document and test their effects and
-      reject unsupported combinations.
 - [ ] **91. Add warnings and initial `-Wall` support.** Document the
       warnings enabled by the group. Test both valid and suspect code
       and check warning output on cache hits.
 - [ ] **92. Improve diagnostics.** Add source ranges, optional colour
       and clearer explanations. Keep plain output usable in build logs.
-- [ ] **93. Add basic DWARF line information with `-g`.** Verify source
-      breakpoints and line stepping in GDB across multiple source files.
-- [ ] **94. Improve C11 compatibility.** Enforce type qualifiers, starting
-      with writes through `const`-qualified lvalues. Test accepted and
-      rejected cases against gcc and clang.
 - [ ] **95. Extend GNU C support.** Reduce real build failures to small
       test cases and implement the extensions that unblock those builds.
 - [ ] **96. Test upstream Makefiles.** Try curl, nginx, Git, Redis,

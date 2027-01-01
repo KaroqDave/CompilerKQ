@@ -435,6 +435,17 @@ peak memory and cache size, including the cost on a clean build.
       allocation counts and compiler binary size. Separate fixed costs
       from work that grows with the input.
       [Results](#step-84-startup-and-allocation).
+- [x] **90. Expand GCC command-line compatibility.** Prioritise options
+      blocking upstream builds. Document and test their effects and
+      reject unsupported combinations.
+      [Results](#step-90-gcc-command-lines).
+- [x] **93. Add basic DWARF line information with `-g`.** Verify source
+      breakpoints and line stepping in GDB across multiple source files.
+      [Results](#step-93-line-information-with--g).
+- [x] **94. Improve C11 compatibility.** Enforce type qualifiers, starting
+      with writes through `const`-qualified lvalues. Test accepted and
+      rejected cases against gcc and clang.
+      [Results](#step-94-type-qualifiers).
 
 ## Measurements and results
 
@@ -2790,6 +2801,141 @@ come from chunks that the kernel maps in one call, with free lists for
 each thread. Clean builds of Git, Redis and BusyBox took 5–10% less time.
 Serving blocks above 64 KiB the same way used more memory and saved
 nothing.
+
+#### Step 90 GCC command lines
+
+kqcc now accepts the command lines that Git, Redis, BusyBox and curl
+pass to gcc. Options that need different code, such as `-fPIC`,
+`-shared` and `-static`, are errors that give a reason. Options that
+only ask for optimisation or describe what kqcc already does are
+accepted and leave the object unchanged. The language modes, include
+directories and dependency rules are compared with gcc in
+`tests/options.rs`.
+
+The linker finds libraries with `-l` and `-L`, reads the small linker
+scripts that some libraries install, and combines objects with `-r`. It
+also exports the program symbols that shared libraries define or use.
+Before this change, a program with its own `malloc` did not replace the
+one that libc calls internally.
+
+These builds ran before step 93, through a wrapper that removed `-g`.
+Git 2.49.0 built with `make` when OpenSSL, curl, expat, gettext and
+Tcl/Tk were turned off. Seven of its test scripts passed. BusyBox 1.37.0
+built and ran without its SHA assembly and `tc`. curl 8.11.1 built as a
+static library and tool with `-D__TINYC__`, and redis-server 7.2.7 built
+with the libc allocator. `redis-cli` and `redis-benchmark` did not link
+because kqcc emits unused static inline functions. nginx 1.26.2 stops at
+inline assembly, and CPython 3.13.1 at atomics and position-independent
+code.
+
+All 1,114 objects from the three project trees stayed byte-identical. A
+comparison of 32,000 random changes to flags, sources and headers found
+no difference between clean and incremental builds. About 7,300 of these
+built successfully, and the others compared the errors.
+
+In interleaved runs against the compiler before this step, the fastest
+times were 0.575 ms and 0.581 ms for a one-line program, 1.651 ms and
+1.644 ms for a hello-world build, 583 ms and 595 ms for 40 Git files,
+and 528 ms and 519 ms for 40 BusyBox files (new first). Linking took
+52.0 ms and 50.1 ms for Git, and 18.4 ms and 16.3 ms for BusyBox. The
+median link times were closer, at 56.1 ms and 56.0 ms for Git and 21.1
+ms and 20.8 ms for BusyBox. Other work was running on the machine, so
+these differences are within the noise.
+
+#### Step 93 line information with -g
+
+With -g kqcc writes DWARF 5 line tables and an entry for each function.
+Breakpoints by file and line or by function, next, step, finish and
+backtraces work in gdb across source files, headers and #line sections.
+The tests run the same gdb session on five programs: objects linked by
+gcc, objects linked by kqcc, a direct build, a kqcc object next to one
+from gcc, and a single file that includes both sources. In one test
+program a backtrace at each of 162 instructions, including the first and
+last of each function, reached main. In a SQLite build a breakpoint in
+sqlite3VdbeExec showed all 16 frames up to main. Stepping through a
+program with switch, goto, macros and nested loops visited the same
+lines as with gcc -O0, except for calls on later lines of a multi-line
+statement and the closing brace of main.
+
+The built-in linker now relocates and joins the debug sections of its
+inputs, including those from gcc. If there are any, it adds section
+headers and symbols to the executable. An .interp section is needed too:
+without it, strip reported success but left a program that could not
+start.
+
+Output without -g did not change. All 1,114 objects of Git (406), Redis
+(137) and BusyBox (571) are byte-identical to those from the build
+before this step, and so are 572 executables made from the 286 programs
+in tests/run. With -g the machine code of those objects is the same,
+readelf reports no problem in them, and the 286 programs behave as they
+do without it. The objects grow from 21.5 to 26.6 MB for Git, 5.3 to 6.1
+MB for Redis and 6.5 to 8.2 MB for BusyBox.
+
+In interleaved runs on a shared machine, the generated 3,000-function
+file took a median of 91.5 ms before this step, 91.4 ms after it and
+97.2 ms with -g. SQLite took 83.6, 83.5 and 86.5 ms. Generated sources
+can have a #line directive for each statement. With 40,000 of them, a
+linear search for each row took 210 ms in total; a binary search takes
+24 ms, against 21 ms without -g.
+
+Keeping the debug sections of gcc objects has a price. Linking 20 such
+objects with 60,000 functions took a median of 42.5 ms instead of 24.9
+ms, and the executable grew from 4.1 to 11.7 MB. Without debug
+information that link took 21.2 ms, 20.9 ms before, and gave the same
+file.
+
+Whole-object reuse works with -g. Cached functions are not used, since
+an edit can move their lines without changing their code. In single
+timings, an edit that appended a function to SQLite took 101 to 104 ms
+with -g and 89 to 93 ms without, and an unchanged rebuild took 18 and 16
+ms. In 1,800 random steps that edited lines, #line directives and
+headers and changed options, incremental and clean builds gave the same
+bytes and diagnostics. Linking 3,000 mutated copies of a gcc object with
+debug information caused no crash.
+
+#### Step 94 type qualifiers
+
+kqcc used to parse const, volatile and restrict and drop them. They are
+now part of the type. The interned type index keeps them in its top
+three bits, and a parsed expression keeps those of the object it names
+in spare bits, so a parser result is still 16 bytes. Qualifiers of an
+array belong to its elements.
+
+Assignment, compound assignment and increments of a const object are
+errors, as is assigning a record that has a const member at any depth.
+Redeclarations, `_Generic`, typeof and conditional operands compare or
+combine qualifiers mostly as gcc does. Two cases follow clang instead:
+writing to a const bit-field is an error, and qualifiers on a function
+type made through a typedef are dropped. Pointer conversions that
+discard qualifiers are still accepted, since gcc only warns about them.
+
+The new script `tools/qualifiers.py` generates small files and compares
+whether gcc 13 with `-std=c11`, clang 18 and kqcc accept them. In 40,000
+cases, kqcc agreed with both compilers in all 39,769 on which they agree
+with each other: 21,604 accepted and 18,165 rejected. gcc and clang
+disagreed on the other 231. A build with debug assertions gave no
+differences in another 12,000 cases.
+
+The objects of 406 Git, 137 Redis, 571 BusyBox and 34 Lua files and of
+the SQLite engine and shell are byte for byte the same as before. A
+check of 200 system headers, naming 25,701 functions one at a time,
+found none that became unavailable.
+
+The first version took 1.4% more instructions than the previous commit
+on the generated 3,000-function file, mainly because the construction of
+expression nodes was no longer inlined. After a second commit, that file
+takes 0.55% fewer instructions than before the step and SQLite 0.67%
+more. In 60 interleaved runs on one CPU, the median ratio of CPU time to
+the commit before the step was 1.003 for the generated file, 1.008 for
+SQLite and 0.999 for 60 Git files. A copy of the old binary gave ratios
+from 0.990 to 1.004 in the same runs.
+
+Adding a qualifier to a declaration, member, typedef or macro makes the
+function cache parse the affected bodies again. Tests compare the errors
+and objects of 13 such edits with clean builds, from raw and streamed
+tokens and with shifted lines. A fuzzer with random qualifier edits
+found no difference from clean builds in about 55,000 incremental
+builds, which skipped 111,000 function bodies.
 
 #### Step 17 benchmarks
 
