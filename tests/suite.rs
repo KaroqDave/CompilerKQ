@@ -3367,6 +3367,19 @@ fn rejects_unsupported_object_sections() {
             "-fPIC",
             "unsupported x86-64 relocation",
         ),
+        // A call would reach the function that selects the implementation.
+        (
+            "static int f(void) { return 0; } static int (*pick(void))(void) { return f; }
+             static int g(void) __attribute__((ifunc(\"pick\"))); int main(void) { return g(); }",
+            "-fno-pic",
+            "unsupported indirect function 'g'",
+        ),
+        (
+            "static int f(void) { return 0; } static int (*pick(void))(void) { return f; }
+             int g(void) __attribute__((ifunc(\"pick\"))); int main(void) { return g(); }",
+            "-fno-pic",
+            "unsupported indirect function 'g'",
+        ),
     ] {
         fs::write(dir.join("input.c"), source).unwrap();
         let result = run(Command::new("gcc")

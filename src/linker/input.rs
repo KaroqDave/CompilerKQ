@@ -10,6 +10,7 @@ pub(super) const SHT_RELA: u32 = 4;
 pub(super) const SHT_NOBITS: u32 = 8;
 const SHT_REL: u32 = 9;
 const STT_TLS: u8 = 6;
+const STT_GNU_IFUNC: u8 = 10;
 pub(super) const SHF_WRITE: u64 = 1;
 pub(super) const SHF_ALLOC: u64 = 2;
 const SHF_GROUP: u64 = 0x200;
@@ -206,6 +207,11 @@ impl<'a> Linker<'a> {
             let binding = sym[4] >> 4;
             let kind = sym[4] & 15;
             let symbol = name(strings, word(sym, 0))?;
+            // The address is that of a function that picks the implementation
+            // when the program starts. Nothing would call it.
+            if kind == STT_GNU_IFUNC {
+                return Err(format!("unsupported indirect function '{symbol}'"));
+            }
             let address = match index {
                 0 => None,
                 0xfff1 => Some(Address::Absolute(value)),
