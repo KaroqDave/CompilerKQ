@@ -5,9 +5,8 @@
 //! Only accept forms whose effects are known. Anything else reports failure
 //! and leaves the caller to parse, including an edit that could move data.
 
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 
-use crate::hash::Fast;
 use crate::lexer::{Lexer, TokenKind};
 
 const MAX_EDITS: usize = 32;
@@ -88,17 +87,17 @@ pub struct Edits<'a> {
     count: usize,
     // Names whose meaning differs between the two translation units,
     // and a filter over them.
-    names: HashSet<Vec<u8>, Fast>,
+    names: HashSet<Vec<u8>>,
     filter: u64,
     // Names whose earlier uses still need a look.
     queue: Vec<Vec<u8>>,
     history: Vec<Past<'a>>,
     // A few lookups scan the history. More of them build an index.
     lookups: usize,
-    index: HashMap<&'a [u8], Vec<u32>, Fast>,
+    index: HashMap<&'a [u8], Vec<u32>>,
     indexed: usize,
     // Tags known to be visible at file scope.
-    tags: HashSet<Vec<u8>, Fast>,
+    tags: HashSet<Vec<u8>>,
 }
 
 fn filter_bit(name: &[u8]) -> u64 {

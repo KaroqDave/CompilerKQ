@@ -5,7 +5,7 @@
 //! this code scans it, and two cleanups may run at once. Touch only names
 //! that kqcc writes, and never follow a symbolic link.
 use crate::InputFiles;
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -45,7 +45,7 @@ struct Scan {
 fn scan(dir: &Path) -> io::Result<Scan> {
     let now = SystemTime::now();
     let mut scan = Scan::default();
-    let mut groups = HashMap::<String, Group>::new();
+    let mut groups = HashMap::<String, Group>::default();
     for item in fs::read_dir(dir)? {
         let item = item?;
         let name = item.file_name();
@@ -172,7 +172,7 @@ pub fn clean(dir: &Path, limit: Option<u64>) -> io::Result<()> {
         }
     }
     if let Some(limit) = limit {
-        shrink(scan, limit, &InputFiles::new())?;
+        shrink(scan, limit, &InputFiles::default())?;
     }
     fold_counts(dir)
 }
@@ -253,7 +253,7 @@ fn fold_counts(dir: &Path) -> io::Result<()> {
     if fs::symlink_metadata(&path).is_ok_and(|info| info.is_file() && info.len() > MAX_COUNTS) {
         let (restored, compiled) = counts(&fs::read(&path)?);
         let line = format!("{restored} {compiled}\n");
-        crate::write_output(&InputFiles::new(), &path, line.as_bytes(), None)?;
+        crate::write_output(&InputFiles::default(), &path, line.as_bytes(), None)?;
     }
     Ok(())
 }

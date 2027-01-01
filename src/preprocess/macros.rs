@@ -1,6 +1,7 @@
 //! Macro definitions, argument substitution and rescanning (C11 6.10.3).
 
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use crate::hash::{HashMap, HashSet};
+use std::collections::hash_map::Entry;
 use std::rc::Rc;
 use std::sync::Arc;
 

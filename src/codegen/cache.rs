@@ -2,7 +2,7 @@
 //! Local jumps are already patched in cached code. Calls and absolute
 //! addresses still need the current translation unit's symbols.
 
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::hash::Hasher;
 use std::io::Read;
 use std::os::unix::fs::FileExt;
@@ -302,7 +302,7 @@ fn decode<'a>(bytes: &'a [u8], header: &[u8], base: &'a [u8]) -> Option<Snapshot
         SAME => (payload, base),
         len => payload.split_at(payload.len().checked_sub(len as usize)?),
     };
-    let mut entries = HashMap::new();
+    let mut entries = HashMap::default();
     while !bytes.is_empty() {
         let name = read_slice(&mut bytes)?;
         let key = read_slice(&mut bytes)?;

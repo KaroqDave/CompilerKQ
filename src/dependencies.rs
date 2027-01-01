@@ -1,5 +1,5 @@
 //! GNU Make dependencies for one -c compilation.
-use std::collections::HashSet;
+use crate::hash::HashSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
@@ -56,7 +56,7 @@ impl Dependencies {
         }
         text.push_str(": ");
         quote(&mut text, source)?;
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut phony = String::new();
         for path in headers {
             if path == Path::new(source) || !seen.insert(path) {

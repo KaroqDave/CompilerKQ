@@ -1,7 +1,7 @@
 //! Object and function types for one translation unit. Interning keeps
 //! compatibility checks constant-time even for recursive declarations.
 
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 use std::ops::Index;
 
 use crate::ast::{Abi, AbiClass, BitField, Slot, Width};
@@ -183,7 +183,7 @@ impl<'a> Types<'a> {
         use Width::*;
         let mut types = Self {
             layouts: Vec::with_capacity(32),
-            derived: HashMap::new(),
+            derived: HashMap::default(),
             records: Vec::new(),
             signatures: Vec::new(),
             function_types: Vec::new(),

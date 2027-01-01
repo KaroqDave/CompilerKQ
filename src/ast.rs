@@ -103,7 +103,7 @@ pub struct Data {
     /// Pointer initializers: byte offset, target object and byte addend.
     pub pointers: Vec<(u32, DataRef, i64)>,
     /// Internal-linkage names in the combined function/object symbol order.
-    pub internal: std::collections::HashSet<usize>,
+    pub internal: crate::hash::HashSet<usize>,
 }
 
 /// SysV classifies each eightbyte of a small record independently.

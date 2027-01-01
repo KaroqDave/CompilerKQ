@@ -13,7 +13,7 @@ mod vla;
 
 pub use declarations::{Definition, HeaderTypes};
 
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 
 use crate::ast::{
     Argument, Ast, BinaryOp, BitField, Data, DataRef, Expr, ExprId, FuncId, Function, Registers,
@@ -75,7 +75,7 @@ pub struct Parser<'a, 'input> {
     vlas: vla::Vlas<'a>,
     switch: Option<Switch>,
     /// Each switch is identified by the source position of its keyword.
-    case_values: std::collections::HashSet<(u32, u64)>,
+    case_values: crate::hash::HashSet<(u32, u64)>,
     labels: HashMap<&'a str, NamedLabel>,
     // A forward goto can allocate a label ID before its definition.
     label_definitions: usize,
@@ -165,11 +165,11 @@ impl<'a, 'input> Parser<'a, 'input> {
             lexer,
             tok,
             funcs: Vec::new(),
-            func_ids: HashMap::new(),
+            func_ids: HashMap::default(),
             redirects: Vec::new(),
-            globals: HashMap::new(),
-            alignments: HashMap::new(),
-            block_only: HashSet::new(),
+            globals: HashMap::default(),
+            alignments: HashMap::default(),
+            block_only: HashSet::default(),
             symbols: Vec::new(),
             inline_bodies: Vec::new(),
             tags: Vec::new(),
@@ -186,7 +186,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             enum_specifier: false,
             variadic: false,
             last_param: None,
-            internal: HashSet::new(),
+            internal: HashSet::default(),
             names: specifiers::Names::default(),
             locals: Vec::new(),
             scopes: Vec::new(),
@@ -196,7 +196,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             vlas: vla::Vlas::default(),
             switch: None,
             case_values: Default::default(),
-            labels: HashMap::new(),
+            labels: HashMap::default(),
             label_definitions: 0,
             depth: 0,
             declarators: Default::default(),

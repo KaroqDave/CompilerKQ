@@ -1,7 +1,7 @@
 //! Look up symbols in a shared library. libc takes megabytes, but its
 //! symbol tables are small, so read only those.
 use super::input::{SHT_STRTAB, check_header, half, long, name, slice, word};
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
@@ -101,7 +101,7 @@ impl Library {
             strings: elf.strings(table)?,
             versions: optional(SHT_GNU_VERSYM)?,
             hash: optional(SHT_GNU_HASH)?,
-            indices: HashMap::new(),
+            indices: HashMap::default(),
         };
         if let Some(section) = elf.find(SHT_GNU_VERDEF) {
             library.define_versions(&elf.contents(section)?, &elf.strings(section)?, versions)?;

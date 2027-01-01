@@ -2,9 +2,10 @@
 //! dependency, never evidence that reusing code is safe.
 use crate::cache::checksum;
 use crate::diag::Loc;
+use crate::hash::HashMap;
 use crate::lexer::{Lexer, Token, TokenKind};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;

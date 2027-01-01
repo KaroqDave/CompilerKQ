@@ -20,7 +20,7 @@ mod scan;
 mod stats;
 mod types;
 
-use std::collections::HashSet;
+use crate::hash::HashSet;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -654,7 +654,7 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
         }
     }
     if mode == Mode::Object && output.is_none() {
-        let mut paths = HashSet::new();
+        let mut paths = HashSet::default();
         for input in &inputs {
             let path = object_path(input)?;
             if !paths.insert(path.clone()) {

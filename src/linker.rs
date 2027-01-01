@@ -6,8 +6,8 @@ mod dynamic;
 mod input;
 mod library;
 
+use crate::hash::{HashMap, HashSet};
 use crate::{codegen, elf};
-use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 #[derive(Clone, Copy)]

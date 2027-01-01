@@ -510,7 +510,7 @@ impl<'a> Parser<'a, '_> {
             return Err(Error::at(pos, "redefinition of struct"));
         }
         self.defining.push(ty);
-        let mut names = HashSet::new();
+        let mut names = HashSet::default();
         let mut fields: Vec<Field<'a>> = Vec::new();
         let mut bit_field = None;
         let mut aligned_field = None;

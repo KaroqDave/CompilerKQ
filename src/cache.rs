@@ -61,7 +61,7 @@ pub fn write(inputs: &InputFiles, kind: &str, path: &Path, bytes: &[u8]) -> Resu
 
 #[test]
 fn checksums_depend_on_every_byte_and_the_length() {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::hash::HashSet::default();
     let mut bytes = vec![0; 67];
     for len in 0..bytes.len() {
         assert!(seen.insert(checksum(&bytes[..len])), "{len}");

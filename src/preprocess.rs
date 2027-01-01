@@ -14,10 +14,10 @@ pub use stream::Stream;
 pub use tape::Cache;
 
 use crate::diag::{Error, Loc};
+use crate::hash::{HashMap, HashSet};
 use crate::lexer::{self, TokenKind};
 use crate::stats::Metric;
 use macros::Macros;
-use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -415,9 +415,9 @@ impl<'a> Preprocessor<'a> {
             stack: Vec::new(),
             rescan: macros::Rescan::default(),
             macros: Macros::default(),
-            once: HashSet::new(),
-            guards: HashMap::new(),
-            local_headers: HashMap::new(),
+            once: HashSet::default(),
+            guards: HashMap::default(),
+            local_headers: HashMap::default(),
             found_headers: Default::default(),
             headers: headers::Declarations::default(),
             date,

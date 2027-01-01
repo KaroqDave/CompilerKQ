@@ -4,12 +4,12 @@
 //! line that needs more than that, such as an include, a macro expansion or
 //! a warning, and the replay resumes there.
 use super::{Contents, Mark};
+use crate::hash::HashSet;
 use crate::lexer::TokenKind;
 use crate::preprocess::macros::{Definition, Macros};
 use crate::preprocess::{FileInput, Group, Guard, Output, Spelling, Token};
 use crate::stats::Metric;
 use crate::types::Ty;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 enum Change {

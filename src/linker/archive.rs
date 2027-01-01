@@ -2,7 +2,7 @@
 //! to the 60-byte headers, not to the start of the ELF data.
 
 use super::{Linker, ObjectName, input};
-use std::collections::HashMap;
+use crate::hash::HashMap;
 
 struct Member<'a> {
     offset: usize,
@@ -19,7 +19,7 @@ fn decimal(field: &str) -> Option<usize> {
 
 fn long_names(mut table: &[u8]) -> Result<HashMap<usize, &str>, String> {
     let len = table.len();
-    let mut names = HashMap::new();
+    let mut names = HashMap::default();
     while !table.is_empty() && table != b"\n" {
         let offset = len - table.len();
         let end = table

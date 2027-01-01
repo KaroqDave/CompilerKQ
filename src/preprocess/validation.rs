@@ -5,10 +5,9 @@
 use super::Options;
 use super::tape::Text;
 use crate::cache::{checksum, header};
-use crate::hash::Fast;
+use crate::hash::{HashMap, HashSet};
 use crate::stats::Metric;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::hash::{DefaultHasher, Hasher};
@@ -100,11 +99,11 @@ struct File {
 #[derive(Default)]
 struct Facts {
     // Every include search looks here, so avoid hashing path components.
-    seen: HashMap<Box<[u8]>, Option<usize>, Fast>,
+    seen: HashMap<Box<[u8]>, Option<usize>>,
     files: Vec<File>,
     // Everything else, encoded in the order the preprocessor observed it.
     other: Vec<u8>,
-    dependencies: HashSet<Box<[u8]>, Fast>,
+    dependencies: HashSet<Box<[u8]>>,
     compiler: bool,
 }
 
@@ -190,7 +189,7 @@ impl Validation {
             prefix,
             facts: RefCell::default(),
             reads: RefCell::default(),
-            known: HashMap::new(),
+            known: HashMap::default(),
             candidate: None,
             clock: Cell::new(false),
         };
@@ -387,7 +386,7 @@ impl Validation {
         }
         let stamps = input.chunks_exact(Stamp::SIZE);
         let content = end - input.len();
-        let mut headers = crate::InputFiles::new();
+        let mut headers = crate::InputFiles::default();
         let mut updates = Vec::new();
         for (i, (&(path, digest), stamp)) in files.iter().zip(stamps).enumerate() {
             let stamp = Stamp(stamp.try_into().ok()?);

@@ -3,8 +3,8 @@
 
 use super::library::{Export, Library, Location, Version};
 use super::{Address, Definition, Fixup, Linker, ObjectName, Relocation, Target};
+use crate::hash::HashMap;
 use crate::{codegen, object};
-use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
 
