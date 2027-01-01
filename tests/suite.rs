@@ -4905,4 +4905,16 @@ extern int late(void);
     let want = "3 4 5 6 8 9 8 7 12 15 17 18 1 2 -";
     assert_eq!(rows("rows.c", "rows.o").join(" "), want);
     assert_eq!(rows("same.c", "same.o").join(" "), want);
+
+    let source = "\
+int f(int n) {
+    void *next = &&end;
+    n++;
+    goto *next;
+end:
+    return n;
+}
+";
+    fs::write(dir.join("computed.c"), source).unwrap();
+    assert_eq!(rows("computed.c", "computed.o").join(" "), "1 2 3 4 6 7 -");
 }

@@ -893,12 +893,13 @@ impl<'a, 'input> Parser<'a, 'input> {
             TokenKind::KwGoto => {
                 self.bump()?;
                 if self.tok.kind == TokenKind::Star {
-                    return self.computed_goto(ast).map(|stmt| ast.add_stmt(stmt));
+                    self.computed_goto(ast)?
+                } else {
+                    let name = self.expect(TokenKind::Ident, "a label name")?;
+                    self.expect(TokenKind::Semi, "';'")?;
+                    let id = self.named_label(ast, name, false)?;
+                    self.vla_goto(ast, name, id)
                 }
-                let name = self.expect(TokenKind::Ident, "a label name")?;
-                self.expect(TokenKind::Semi, "';'")?;
-                let id = self.named_label(ast, name, false)?;
-                self.vla_goto(ast, name, id)
             }
             TokenKind::Ident if self.peek_kind()? == TokenKind::Colon => {
                 self.bump()?;
