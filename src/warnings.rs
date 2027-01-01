@@ -97,6 +97,23 @@ fn known(name: &str) -> bool {
         || (!name.contains(' ') && ACCEPTED.contains(&format!(" {name} ")))
 }
 
+/// The groups that a warning belongs to, innermost first.
+fn groups(flag: Flag) -> &'static [&'static str] {
+    match flag {
+        Cpp => &[],
+        EmptyBody => &["extra"],
+        CharSubscripts | Main | Parentheses | ReturnType | Format => &["all"],
+        DanglingElse => &["parentheses", "all"],
+        FormatContainsNul | FormatExtraArgs | FormatZeroLength => &["format", "all"],
+        UnusedConstVariable => &["unused-variable", "unused", "all"],
+        UnusedButSetVariable | UnusedFunction | UnusedLabel | UnusedValue | UnusedVariable => {
+            &["unused", "all"]
+        }
+        // These need -Wextra and one of the others.
+        UnusedButSetParameter | UnusedParameter => &["unused", "all", "extra"],
+    }
+}
+
 /// The options in command line order.
 #[derive(Default)]
 pub struct Options {
@@ -159,54 +176,33 @@ impl Options {
         Ok(true)
     }
 
-    // A specific option wins over its group, in whichever order they come.
-    fn lookup(list: &[(String, bool)], flag: Flag, all: bool, extra: bool) -> bool {
-        let name = NAMES[flag as usize].1.trim_end_matches('=');
-        if let Some(on) = last(list, name) {
-            return on;
-        }
-        let group = |name| last(list, name).unwrap_or(all);
-        match flag {
-            Cpp => true,
-            EmptyBody => extra,
-            CharSubscripts | Main | Parentheses | ReturnType | Format => all,
-            DanglingElse => group("parentheses"),
-            FormatContainsNul | FormatExtraArgs | FormatZeroLength => group("format"),
-            UnusedConstVariable => last(list, "unused-variable").unwrap_or_else(|| group("unused")),
-            UnusedButSetVariable | UnusedFunction | UnusedLabel | UnusedValue | UnusedVariable => {
-                group("unused")
-            }
-            UnusedButSetParameter | UnusedParameter => extra && group("unused"),
-        }
-    }
-
     pub fn settings(&self) -> Settings {
         let mut settings = Settings::default();
         if self.silent {
             return settings;
         }
-        let on = |list, name| last(list, name).unwrap_or(false);
-        let (all, extra) = (on(&self.enabled, "all"), on(&self.enabled, "extra"));
         for (flag, name) in NAMES {
-            let bit = 1 << flag as u32;
-            if Self::lookup(&self.enabled, flag, all, extra) {
-                settings.enabled |= bit;
-            }
-            let family = if name.starts_with("unused") {
-                "unused"
-            } else if name.starts_with("format") {
-                "format"
-            } else {
-                "all"
+            let name = name.trim_end_matches('=');
+            // A specific option wins over its group, in whichever order
+            // they come.
+            let find = |list| {
+                let mut names = std::iter::once(&name).chain(groups(flag));
+                names.find_map(|name| last(list, name))
             };
-            if last(&self.errors, name.trim_end_matches('='))
-                .or_else(|| last(&self.errors, family))
-                .unwrap_or(self.fatal)
-            {
-                settings.errors |= bit;
+            let mut enabled = find(&self.enabled).unwrap_or(flag == Cpp);
+            let on = |name| last(&self.enabled, name);
+            if matches!(flag, UnusedParameter | UnusedButSetParameter) && on(name).is_none() {
+                let unused = on("unused").or(on("all"));
+                enabled = on("extra") == Some(true) && unused == Some(true);
+            }
+            let bit = 1 << flag as u32;
+            if enabled {
+                settings.enabled |= bit;
+                if find(&self.errors).unwrap_or(self.fatal) {
+                    settings.errors |= bit;
+                }
             }
         }
-        settings.errors &= settings.enabled;
         settings
     }
 }
@@ -298,6 +294,10 @@ mod tests {
         assert!(!error("-Wall -Werror -Wno-error=return-type", ReturnType));
         assert!(!error("-Wall -Werror -Wno-error", ReturnType));
         assert!(error("-Werror=unused", UnusedLabel));
+        assert!(error("-Werror=parentheses", DanglingElse));
+        assert!(error("-Werror=extra", EmptyBody));
+        assert!(error("-Werror=all", UnusedLabel));
+        assert!(!error("-Werror=all", Cpp));
         assert!(error("-Werror", Cpp));
     }
 
