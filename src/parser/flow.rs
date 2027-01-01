@@ -4,7 +4,8 @@ use super::*;
 
 struct Flow<'f> {
     ast: &'f Ast,
-    noreturn: &'f dyn Fn(FuncId) -> bool,
+    // Whether a call of the function never returns, or one of a pointer.
+    noreturn: &'f dyn Fn(Option<FuncId>) -> bool,
     // Labels that a reachable jump or switch leads to.
     targets: Vec<bool>,
     changed: bool,
@@ -12,7 +13,11 @@ struct Flow<'f> {
     continues: bool,
 }
 
-pub(super) fn reaches_end(ast: &Ast, body: StmtList, noreturn: &dyn Fn(FuncId) -> bool) -> bool {
+pub(super) fn reaches_end(
+    ast: &Ast,
+    body: StmtList,
+    noreturn: &dyn Fn(Option<FuncId>) -> bool,
+) -> bool {
     let mut flow = Flow {
         ast,
         noreturn,
@@ -182,7 +187,11 @@ impl Flow<'_> {
         let ast = self.ast;
         match ast.expr(id) {
             Expr::Call(callee, args, ..) => {
-                !matches!(ast.expr(callee), Expr::Function(id) if (self.noreturn)(id))
+                let function = match ast.expr(callee) {
+                    Expr::Function(id) => Some(id),
+                    _ => None,
+                };
+                !(self.noreturn)(function)
                     && self.expr(callee)
                     && ast.expr_list(args).iter().all(|arg| self.expr(arg.id))
             }

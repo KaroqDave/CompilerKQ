@@ -149,6 +149,16 @@ void other_functions(void) {
     syslog("%d", 1, "a");
 }
 
+// A pointer can have the attribute as well.
+extern void (*quit)(const char *) __attribute__((noreturn));
+struct operations { void (*fail)(int) __attribute__((noreturn)); };
+typedef void (*quitter)(int) __attribute__((noreturn));
+int by_pointer(int n) { if (n) return 1; quit("bad"); }
+int by_member(struct operations *o, int n) { if (n) return 1; o->fail(2); }
+int by_type(quitter q, int n) { if (n) return 1; q(2); }
+int by_parameter(void (*q)(int) __attribute__((noreturn)), int n) { if (n) return 1; q(2); }
+int by_local(int n) { void gone(int) __attribute__((noreturn)); if (n) return 1; gone(2); }
+
 int in_range(void) { switch (sizeof(long)) { case 1 ... 8: return 1; case 9 ... 16: ; } }
 int negative(void) { switch (-3) { case -5 ... 2: return 1; } }
 int wide(void) { switch (0x1ffffffffL) { case 1 ... 0x2ffffffffL: return 1; default: ; } }

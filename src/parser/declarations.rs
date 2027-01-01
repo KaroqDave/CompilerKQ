@@ -1134,7 +1134,7 @@ impl<'a> Parser<'a, '_> {
             let (token, ty) = self.derived(ast, base, &mut Declarator::Local)?;
             let token = token.ok_or_else(|| self.unexpected("a variable name"))?;
             if self.lints.is_some() {
-                self.lint_local(token.start);
+                self.lint_local(token);
             }
             if self.types.variably_modified(ty) {
                 if self.in_stmt_expr {

@@ -38,6 +38,12 @@ pub(super) struct Lints<'a> {
     left_operators: Vec<Option<(TokenKind, u32)>>,
     /// The last statement was an `if` with an `else`, not inside braces.
     pub nested_else: bool,
+    /// How many functions have a noreturn attribute since `checked`, the
+    /// offset up to which all such attributes were compared with them, and
+    /// whether any was left for a pointer, a member or a type.
+    noreturn_functions: usize,
+    checked: u32,
+    noreturn_pointer: bool,
 }
 
 struct Use {
@@ -191,8 +197,13 @@ impl<'a> Parser<'a, '_> {
     }
 
     #[cold]
-    pub(super) fn lint_local(&mut self, pos: u32) {
-        self.declarator_hints(pos);
+    pub(super) fn lint_local(&mut self, token: Token) {
+        let hints = self.declarator_hints(token.start);
+        if hints.contains(&Hint::Noreturn) {
+            // This can declare a function.
+            let name = self.text(token);
+            self.lints().attributes.entry(name).or_default().noreturn = true;
+        }
     }
 
     #[cold]
@@ -228,6 +239,10 @@ impl<'a> Parser<'a, '_> {
             known.filter(|_| self.lexer.in_system_header(token.start))
         });
         let lints = self.lints();
+        if function {
+            let noreturn = hints.iter().filter(|hint| **hint == Hint::Noreturn);
+            lints.noreturn_functions += noreturn.count();
+        }
         let unused = std::mem::take(&mut lints.unused);
         if unused || spec.noreturn || format.is_some() || !hints.is_empty() {
             let attributes = lints.attributes.entry(name).or_default();
@@ -571,8 +586,20 @@ impl<'a> Parser<'a, '_> {
         if self.return_ty == Ty::VOID || name == "main" {
             return;
         }
+        let end = self.tok.start;
+        let checked = self.lints().checked;
+        let hints = self.lexer.hints(checked, end);
+        let lints = self.lints();
+        let noreturn = hints.iter().filter(|h| h.1 == Hint::Noreturn).count();
+        lints.noreturn_pointer |= noreturn > std::mem::take(&mut lints.noreturn_functions);
+        lints.checked = end + 1;
         let lints = self.lints.as_ref().expect("warnings are enabled");
-        let noreturn = |id: FuncId| lints.noreturn(self.funcs[id.0 as usize].name);
+        // The type of a pointer does not tell whether it has the attribute,
+        // so suspect all of them once there is one.
+        let noreturn = |id: Option<FuncId>| match id {
+            Some(id) => lints.noreturn(self.funcs[id.0 as usize].name),
+            None => lints.noreturn_pointer,
+        };
         if flow::reaches_end(ast, body, &noreturn) {
             self.warn(
                 Flag::ReturnType,
