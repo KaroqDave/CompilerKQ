@@ -14,15 +14,19 @@ pub(super) struct Check {
 }
 
 /// The functions of the C library, whose attributes the parser never sees.
-fn library(name: &str) -> Option<Format> {
+/// Like gcc, know some by name alone. The others have their attribute from a
+/// `system` header, as a project can use the name for something else.
+pub(super) fn library(name: &str, system: bool) -> Option<Format> {
     // With a 'v' in front they take a va_list, whose types are unknown.
     let plain = name.strip_prefix('v').unwrap_or(name);
     let (scanf, string) = match plain {
-        "printf" | "warn" | "warnx" => (false, 1),
-        "fprintf" | "sprintf" | "dprintf" | "asprintf" | "syslog" | "err" | "errx" => (false, 2),
+        "printf" => (false, 1),
+        "fprintf" | "sprintf" => (false, 2),
         "snprintf" => (false, 3),
         "scanf" => (true, 1),
         "fscanf" | "sscanf" => (true, 2),
+        "warn" | "warnx" if system => (false, 1),
+        "dprintf" | "asprintf" | "syslog" | "err" | "errx" if system => (false, 2),
         _ => return None,
     };
     Some(Format {
@@ -172,7 +176,7 @@ impl<'a, 'input> Parser<'a, 'input> {
         let lints = self.lints.as_ref()?;
         let format = lints.format(name).or_else(|| {
             // A project can have its own function of the same name.
-            library(name).filter(|_| !self.internal.contains(name))
+            library(name, false).filter(|_| !self.internal.contains(name))
         })?;
         Some(Box::new(Check {
             format,

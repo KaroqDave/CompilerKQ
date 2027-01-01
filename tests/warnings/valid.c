@@ -139,4 +139,14 @@ void formats(char *s, size_t n, void *p, const unsigned char *bytes) {
     fprintf(stderr, "%s", strerror(errno));
 }
 
+// A project can use these names for functions of its own.
+void warn(const char *topic, const char *fmt, ...);
+void err(const char *fmt, ...);
+void syslog(const char *fmt, int level, ...);
+void other_functions(void) {
+    warn("net", "lost %d packets", 3);
+    err("%s: %d", "disk", 5);
+    syslog("%d", 1, "a");
+}
+
 int main(void) { printf("%d\n", table[0](helper(2)) + is_even(2)); }

@@ -109,6 +109,11 @@ impl Preprocessor<'_> {
             .collect()
     }
 
+    pub(super) fn in_system_header(&self, pos: u32) -> bool {
+        self.locate(pos)
+            .is_some_and(|loc| self.files[loc.file as usize].system)
+    }
+
     pub(super) fn in_main_file(&self, pos: u32) -> bool {
         self.locate(pos).is_some_and(|loc| loc.file == 0)
     }

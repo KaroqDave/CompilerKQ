@@ -1,7 +1,9 @@
 // Each line that deserves warnings lists them. gcc must report the same.
+#include <err.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <syslog.h>
 #define ZERO 0
 
 static int never_used(void) { return 1; } // 'never_used' defined but not used [-Wunused-function]
@@ -156,5 +158,10 @@ int jumps(int n) {
 back: return 1;
 out:;
 } // control reaches end of non-void function [-Wreturn-type]
+
+void library(void) {
+    warnx("%d", ""); // format '%d' expects argument of type 'int', but argument 2 has type 'char *' [-Wformat=]
+    syslog(1, "%d", ""); // format '%d' expects argument of type 'int', but argument 3 has type 'char *' [-Wformat=]
+}
 
 static int main(void) { return 0; } // 'main' is normally a non-static function [-Wmain] // 'main' defined but not used [-Wunused-function]

@@ -120,6 +120,10 @@ impl Stream<'_> {
         self.pp.hints(start, end)
     }
 
+    pub fn in_system_header(&self, pos: u32) -> bool {
+        self.pp.in_system_header(pos)
+    }
+
     pub fn in_main_file(&self, pos: u32) -> bool {
         self.pp.in_main_file(pos)
     }

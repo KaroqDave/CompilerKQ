@@ -254,6 +254,10 @@ impl<'a, 'input> Lexer<'a, 'input> {
         }
     }
 
+    pub fn in_system_header(&self, pos: u32) -> bool {
+        matches!(&self.input, Input::Stream(stream) if stream.in_system_header(pos))
+    }
+
     pub fn in_main_file(&self, pos: u32) -> bool {
         matches!(&self.input, Input::Stream(stream) if stream.in_main_file(pos))
     }

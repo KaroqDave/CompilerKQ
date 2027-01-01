@@ -219,18 +219,21 @@ impl<'a> Parser<'a, '_> {
         let function = matches!(self.types[ty].kind, Kind::Function(_));
         let constant = self.types.target_quals(ty).contains(Quals::CONST);
         let internal = spec.class == Some(TokenKind::KwStatic);
+        let format = hints.iter().find_map(|hint| match hint {
+            Hint::Format(format) => Some(*format),
+            _ => None,
+        });
+        let format = format.or_else(|| {
+            let known = format::library(name, true).filter(|_| function);
+            known.filter(|_| self.lexer.in_system_header(token.start))
+        });
         let lints = self.lints();
         let unused = std::mem::take(&mut lints.unused);
-        if unused || spec.noreturn || !hints.is_empty() {
+        if unused || spec.noreturn || format.is_some() || !hints.is_empty() {
             let attributes = lints.attributes.entry(name).or_default();
             attributes.unused |= unused;
             attributes.noreturn |= spec.noreturn || hints.contains(&Hint::Noreturn);
-            if let Some(format) = hints.iter().find_map(|hint| match hint {
-                Hint::Format(format) => Some(*format),
-                _ => None,
-            }) {
-                attributes.format = Some(format);
-            }
+            attributes.format = format.or(attributes.format);
         }
         // Point at the definition if there is one.
         if let Some(old) = lints.statics.iter_mut().find(|s| s.name == name) {
