@@ -645,6 +645,11 @@ impl<'a> Cache<'a> {
         // The snapshot stays valid, so leave it alone until more has changed.
         let new = self.pending.len() - self.header_len;
         if new == 0 || new < self.base.len() / NEGLIGIBLE {
+            // No other file records the use of this entry if the build has
+            // no object record, as for a direct executable.
+            if !self.base.is_empty() {
+                crate::cache::usage::touch(&self.path);
+            }
             return None;
         }
         // Keep small edits in one separate file. Once it would cover

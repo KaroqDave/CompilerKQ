@@ -2472,6 +2472,30 @@ fn cache_limit_removes_the_least_recently_used_sources() {
     assert_eq!(cache_files(&dir), ["kqcc-usage"]);
 }
 
+// An executable has no object record that could show when it was last built,
+// nor has an object that contains the date.
+#[test]
+fn reusing_only_functions_counts_as_a_use() {
+    let dir = incremental_dir("cache-use");
+    fs::write(dir.join("a.c"), "int main(void) { return 0; }").unwrap();
+    let dated = "char *d(void) { return __DATE__; } int f(void) { return 1; }";
+    fs::write(dir.join("d.c"), dated).unwrap();
+    for (args, reused) in [(&["a.c"][..], 1), (&["-c", "d.c"], 2)] {
+        let _ = fs::remove_dir_all(dir.join("cache"));
+        incremental_build(&dir, args, reused, 0);
+        let names = cache_files(&dir);
+        assert!(!names.iter().any(|name| name.ends_with(".check")));
+        let name = names.iter().find(|name| name.ends_with(".kqcc")).unwrap();
+        let entry = fs::File::open(dir.join("cache").join(name)).unwrap();
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let start = std::time::SystemTime::now();
+        entry.set_modified(start - 10 * day).unwrap();
+        incremental_build(&dir, args, reused, reused);
+        let used = entry.metadata().unwrap().modified().unwrap();
+        assert!(used > start - day, "{args:?}");
+    }
+}
+
 // An entry can vanish between any two steps of a build.
 #[test]
 fn vanishing_cache_entries_are_misses() {
