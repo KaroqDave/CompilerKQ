@@ -107,14 +107,21 @@ fn trigger(src: &[u8]) -> bool {
 }
 
 pub fn needs_preprocessing(mut src: &[u8]) -> bool {
-    while let Some(chunk) = src.first_chunk::<16>() {
-        let mut candidates = mask(chunk, b"#?_%<:\\");
-        while candidates != 0 {
-            // The second byte may be in the next chunk.
-            if trigger(&src[candidates.trailing_zeros() as usize..]) {
-                return true;
-            }
-            candidates &= candidates - 1;
+    // Look at 16 pairs of bytes at a time. The last one ends in the next
+    // chunk. Source code is full of _, < and %, so test both bytes at once.
+    while let (Some(first), Some(second)) = (
+        src.first_chunk::<16>(),
+        src.get(1..).and_then(<[u8]>::first_chunk::<16>),
+    ) {
+        let hits = mask(first, b"#")
+            | mask(first, b"?") & mask(second, b"?")
+            | mask(first, b"_") & mask(second, b"_LP")
+            | mask(first, b"%") & mask(second, b":>")
+            | mask(first, b"<") & mask(second, b":%")
+            | mask(first, b":") & mask(second, b">")
+            | mask(first, b"\\") & mask(second, b"\n\r");
+        if hits != 0 {
+            return true;
         }
         src = &src[16..];
     }

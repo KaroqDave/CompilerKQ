@@ -898,12 +898,7 @@ impl Parser<'_, '_> {
         if tok.kind == TokenKind::Ident && self.names.len() == 0 {
             let bytes = self.lexer.bytes(tok);
             if !bytes.starts_with(b"__") && bytes != b"alloca" {
-                if let Some(local) = self
-                    .locals
-                    .iter()
-                    .rev()
-                    .find(|l| l.name.as_bytes() == bytes)
-                {
+                if let Some(local) = self.local(bytes) {
                     if local.ty == Ty::INT && local.data.is_none() {
                         let slot = local.slot;
                         self.bump()?;
@@ -966,7 +961,7 @@ impl Parser<'_, '_> {
                     && (name == "__builtin_alloca"
                         || name == "alloca"
                             && !self.func_ids.contains_key(name)
-                            && !self.locals.iter().any(|local| local.name == name)
+                            && self.local(name.as_bytes()).is_none()
                             && !self.globals.contains_key(name))
                 {
                     if self.function_name.is_none() {
@@ -1049,8 +1044,7 @@ impl Parser<'_, '_> {
                     }
                     None => {}
                 }
-                let object = if let Some(local) = self.locals.iter().rev().find(|l| l.name == name)
-                {
+                let object = if let Some(local) = self.local(name.as_bytes()) {
                     let width = self.types[local.ty].width();
                     let expr = match local.data {
                         Some(DataRef::Function(id)) => Expr::Function(id),

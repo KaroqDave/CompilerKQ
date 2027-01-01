@@ -144,6 +144,8 @@ struct ObjectSymbol<'a> {
 
 struct Local<'a> {
     name: &'a str,
+    /// Most names in scope differ in it, and comparing it is cheaper.
+    hash: u64,
     slot: Slot,
     data: Option<DataRef>,
     ty: Ty,
@@ -370,11 +372,18 @@ impl<'a, 'input> Parser<'a, 'input> {
         }
         self.locals.push(Local {
             name,
+            hash: crate::hash::bytes(name.as_bytes()),
             slot,
             ty,
             data: None,
         });
         Ok(())
+    }
+
+    fn local(&self, name: &[u8]) -> Option<&Local<'a>> {
+        let hash = crate::hash::bytes(name);
+        let same = |local: &&Local| local.hash == hash && local.name.as_bytes() == name;
+        self.locals.iter().rev().find(same)
     }
 
     fn add_static(&mut self, token: Token, data: DataRef, ty: Ty) -> Result<(), Error> {

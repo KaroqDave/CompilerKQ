@@ -7,6 +7,13 @@ type Fast = BuildHasherDefault<Mix>;
 pub type HashMap<K, V> = std::collections::HashMap<K, V, Fast>;
 pub type HashSet<K> = std::collections::HashSet<K, Fast>;
 
+#[inline]
+pub fn bytes(bytes: &[u8]) -> u64 {
+    let mut hash = Mix::default();
+    hash.write(bytes);
+    hash.finish()
+}
+
 #[derive(Default)]
 pub struct Mix(u64);
 
