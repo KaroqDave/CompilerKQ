@@ -238,6 +238,8 @@ pub struct Types<'a> {
     // Sorted by result, variadic flag and parameter types. The layouts
     // and signatures themselves keep stable indices in declaration order.
     function_types: Vec<Ty>,
+    // Whether there is any atomic type. Most files have none.
+    atomic: bool,
 }
 
 impl Index<Ty> for Types<'_> {
@@ -257,6 +259,7 @@ impl<'a> Types<'a> {
             records: Vec::new(),
             signatures: Vec::new(),
             function_types: Vec::new(),
+            atomic: false,
         };
         for (width, size) in [
             (Bool, 1),
@@ -511,14 +514,20 @@ impl<'a> Types<'a> {
                 "_Atomic requires a complete type of 1, 2, 4 or 8 bytes",
             ));
         }
+        self.atomic = true;
         let kind = Kind::Atomic(ty, layout.width());
         let align = layout.align.max(layout.size);
         Ok(self.intern(kind, layout.size, align).with(quals))
     }
 
-    /// The type without _Atomic and qualifiers of its own. Only an initialization, which is not an
-    /// atomic access, may use this for a record.
+    /// The type without _Atomic and qualifiers of its own. Only an
+    /// initialization, which is not an atomic access, may use this for a
+    /// record.
+    #[inline]
     pub fn plain(&self, ty: Ty) -> Ty {
+        if !self.atomic {
+            return ty.unqualified();
+        }
         match self[ty].kind {
             Kind::Atomic(plain, _) => plain,
             _ => ty.unqualified(),
