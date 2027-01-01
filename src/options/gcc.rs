@@ -253,7 +253,7 @@ const DEFAULTS: &str = "
     fno-diagnostics-show-caret fdiagnostics-show-caret fdiagnostics-color
     fno-diagnostics-color fdiagnostics-format=text
     static-libgcc no-canonical-prefixes
-    m64 mno-red-zone msse msse2 mfpmath=sse mcmodel=small mhard-float
+    m64 msse msse2 mfpmath=sse mcmodel=small mhard-float
     mlong-double-80 m128bit-long-double malign-data=abi
     mpreferred-stack-boundary=4 mno-3dnow mno-mmx mno-sse3 mno-ssse3
     mno-sse4 mno-sse4.1 mno-sse4.2 mno-avx mno-avx2 mno-avx512f mno-fma
@@ -424,6 +424,8 @@ fn only_known_options_are_ignored() {
         "-ftrapv",
         "-fomit-frame",
         "-mavx2",
+        // Code for long double uses the red zone.
+        "-mno-red-zone",
         "-march=armv8",
         "-fno-common=1",
     ] {

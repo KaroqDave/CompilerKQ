@@ -932,8 +932,10 @@ impl<'a> Preprocessor<'a> {
             }
             _ if !active => {}
             "define" => {
-                // Like gcc, let the source override a build's -D option.
-                if self.macros.define(args, loc, frame.system)? {
+                // Like gcc, let the source override a build's -D option, and
+                // print no warning for a system header.
+                let replaced = self.macros.define(args, loc, frame.system)?;
+                if replaced && frame.origin == Origin::User {
                     self.warnings.push(format!(
                         "{}:{}: warning: '{}' redefined",
                         frame.filename,

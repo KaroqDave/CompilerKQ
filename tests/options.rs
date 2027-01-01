@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -189,6 +190,7 @@ fn options_that_need_other_code_are_errors() {
         (&["-fopenmp"], "unknown option"),
         (&["-ffreestanding"], "unknown option"),
         (&["-mavx2"], "unknown option"),
+        (&["-mno-red-zone"], "unknown option"),
         (&["-Wunheard-of"], "unknown option"),
         (&["-Wa,-adhln"], "unknown option"),
         (&["-Wp,-C"], "unknown option"),
@@ -270,6 +272,22 @@ fn include_directories_follow_the_order_of_gcc() {
         ],
         // A directory named by both options stays a system directory.
         &["-Isys", "-Iuser", "-isystem", "sys", "-idirafter", "after"],
+        &[
+            "-I./sys",
+            "-Iuser",
+            "-isystem",
+            "sys",
+            "-idirafter",
+            "after",
+        ],
+        &[
+            "-Iafter",
+            "-Iuser",
+            "-isystem",
+            "sys",
+            "-idirafter",
+            "after/",
+        ],
         &[
             "-I/usr/include",
             "-Iuser",
@@ -571,6 +589,18 @@ fn sources_override_macros_from_the_command_line() {
         let quiet = kqcc(&dir, &[args, &["-w", "input.c"]].concat());
         assert!(quiet.stderr.is_empty());
     }
+    // As with gcc, a system header does so silently.
+    write(&dir, "sys/s.h", "#define A 2\n");
+    write(&dir, "system.c", "#include <s.h>\nint a = A;\n");
+    let args = ["-DA=1", "-c", "system.c"];
+    let out = kqcc(&dir, &[&args[..], &["-isystem", "sys"]].concat());
+    assert!(out.stderr.is_empty());
+    let out = kqcc(&dir, &[&args[..], &["-Isys"]].concat());
+    assert!(text(&out.stderr).contains("sys/s.h:1: warning: 'A' redefined"));
+    // -w hides warnings, not a report that was asked for.
+    let trace = ["--incremental", "cache", "--ripple", "-w", "-Isys"];
+    let out = text(&kqcc(&dir, &[&args[..], &trace].concat()).stderr);
+    assert!(out.starts_with("ripple: system.c") && !out.contains("warning"));
     // Two definitions in the source are still an error.
     write(&dir, "twice.c", "#define A 2\n#define A 3\n");
     refuse(
@@ -729,6 +759,8 @@ fn libraries_come_from_directories_in_order() {
     assert_eq!(run(&["main.c", "-Ltwo", "-lscript"]), "1"); // found first at run time
     assert_eq!(run(&["main.c", "one/libsay.a"]), "3");
     assert_eq!(run(&["main.c", "-Lone", "-l:libsay.a"]), "3");
+    fs::copy(dir.join("one/libsay.a"), dir.join("one/libodd.so")).unwrap();
+    refuse(&dir, &["main.c", "-Lone", "-lodd"], 2, "must end in '.a'");
     // The first provider of a name wins, whatever its kind.
     assert_eq!(run(&["main.c", "-Lone", "-lsay", "two/libonly.a"]), "1");
     assert_eq!(run(&["main.c", "two/libonly.a", "-Lone", "-lsay"]), "3");
@@ -997,6 +1029,13 @@ fn relocatable_links_keep_sections_and_resolve_names() {
         1,
         "multiple definition of '",
     );
+    // Only a program is executable.
+    kqcc(&dir, &["-r", "b.o", "-o", "b2.o"]);
+    kqcc(&dir, &["a.o", "b2.o", "-Wl,-Map,map"]);
+    for (name, bits) in [("b2.o", 0), ("map", 0), ("a.out", 0o100)] {
+        let mode = fs::metadata(dir.join(name)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o100, bits, "{name}");
+    }
     refuse(&dir, &["-r", "b.o"], 2, "requires '-o'");
     refuse(
         &dir,

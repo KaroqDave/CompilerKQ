@@ -8,7 +8,9 @@ use crate::cache::usage;
 use crate::hash::HashSet;
 use crate::linker::{self, Shared, search};
 use crate::{dependencies, preprocess};
+use std::fs;
 use std::ops::Range;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 
@@ -576,9 +578,19 @@ impl Parser {
         if let Some(standard) = self.standard {
             standard.apply(&mut self.pp);
         }
-        // gcc ignores -I for a directory that is also a system directory.
-        let system = &self.pp.system;
-        self.pp.includes.retain(|dir| !system.contains(dir));
+        // gcc ignores -I for a directory that is also a system directory,
+        // even under another name.
+        if !self.pp.system.is_empty() || !self.pp.after.is_empty() {
+            let identity = |dir: &PathBuf| {
+                let info = fs::metadata(dir).ok()?;
+                Some((info.dev(), info.ino()))
+            };
+            let system = self.pp.system.iter().chain(&self.pp.after);
+            let system = system.filter_map(identity).collect::<Vec<_>>();
+            self.pp
+                .includes
+                .retain(|dir| identity(dir).is_none_or(|id| !system.contains(&id)));
+        }
         if mode == Mode::Dependencies {
             self.pp.dependencies = Some(Default::default());
         } else if self.deps.enabled {

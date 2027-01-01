@@ -131,6 +131,10 @@ fn open(
     let mut file = fs::File::open(&path).map_err(|e| error(e.to_string()))?;
     let count = file.read(&mut start).map_err(|e| error(e.to_string()))?;
     if start.starts_with(b"!<") {
+        // Inputs are told apart by name.
+        if path.extension().is_none_or(|end| end != "a") {
+            return Err(error("the name of an archive must end in '.a'".into()));
+        }
         let path = path.into_os_string().into_string();
         return Ok(vec![Found::Archive(path.map_err(|_| "invalid path")?)]);
     }

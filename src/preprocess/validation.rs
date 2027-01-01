@@ -257,8 +257,8 @@ impl Validation {
         put(out, path_bytes(canonical));
     }
 
-    // Every build records the headers that -MMD lists, in order. A later one can then
-    // ask for a dependency file without compiling again.
+    // Every build records the headers that -MMD lists, in order. A later one
+    // can then ask for a dependency file without compiling again.
     pub(super) fn dependency(&self, path: &Path) {
         let facts = &mut *self.facts.borrow_mut();
         if facts.dependencies.insert(path_bytes(path).into()) {

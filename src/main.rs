@@ -188,11 +188,12 @@ fn build(opts: &Options) -> Result<(), String> {
                 .map_err(|e| format!("kqcc: error: cannot limit cache '{}': {e}", dir.display()))?;
         }
     }
-    let write = |path: &Path, bytes: &[u8]| {
+    let save = |path: &Path, bytes: &[u8], permissions| {
         Metric::Write
-            .time(|| write_output(&inputs, path, bytes, Some(opts.mode)))
+            .time(|| write_output(&inputs, path, bytes, Some(permissions)))
             .map_err(|e| format!("kqcc: error: cannot write '{}': {e}", path.display()))
     };
+    let write = |path: &Path, bytes: &[u8]| save(path, bytes, 0o644);
     if let Some(headers) = &opts.pp.dependencies {
         let headers = headers.lock().unwrap();
         let mut rules = Vec::new();
@@ -233,7 +234,7 @@ fn build(opts: &Options) -> Result<(), String> {
     if opts.mode == Mode::Executable {
         let path = opts.output.as_deref().unwrap_or(Path::new("a.out"));
         if let [Product::Output(bytes)] = products.as_slice() {
-            return write(path, bytes);
+            return save(path, bytes, 0o755);
         }
         let objects = opts
             .inputs
@@ -252,7 +253,8 @@ fn build(opts: &Options) -> Result<(), String> {
                 Ok(linked.bytes)
             })
             .map_err(|e| format!("kqcc: error: link failed: {e}"))?;
-        write(path, &bytes)?;
+        let permissions = if opts.link.relocatable { 0o644 } else { 0o755 };
+        save(path, &bytes, permissions)?;
         return match &opts.map {
             Some(path) => write(path, map.as_bytes()),
             None => Ok(()),
@@ -512,8 +514,9 @@ fn translate(
 }
 
 fn report(opts: &Options, warnings: Vec<String>) {
-    if !opts.quiet {
-        for message in warnings {
+    for message in warnings {
+        // The report of --ripple shares the list, but is no warning.
+        if !opts.quiet || message.starts_with("ripple: ") {
             eprintln!("{message}");
         }
     }
@@ -571,24 +574,24 @@ fn compile_all(opts: &Options, cache_enabled: bool) -> Result<Vec<Compiled>, Str
     })
 }
 
-// Pass no mode for a cache entry. Replacing a file by renaming makes ext4
-// allocate and flush the new blocks right away. A missing entry is only a
-// cache miss, so remove the old one once the new contents are complete.
+// Pass no permissions for a cache entry. Replacing a file by renaming makes
+// ext4 allocate and flush the new blocks right away. A missing entry is only
+// a cache miss, so remove the old one once the new contents are complete.
 fn write_output(
     inputs: &InputFiles,
     output: &Path,
     bytes: &[u8],
-    mode: Option<Mode>,
+    permissions: Option<u32>,
 ) -> io::Result<()> {
     let publish = |temp: &Path| {
-        if mode.is_none() {
+        if permissions.is_none() {
             let _ = fs::remove_file(output);
         }
         fs::rename(temp, output)
     };
     match fs::metadata(output) {
         Ok(dest) => {
-            if mode.is_some() && dest.file_type().is_char_device() {
+            if permissions.is_some() && dest.file_type().is_char_device() {
                 return fs::OpenOptions::new()
                     .write(true)
                     .open(output)?
@@ -605,11 +608,7 @@ fn write_output(
         Err(e) => return Err(e),
     }
 
-    let permissions = if mode == Some(Mode::Executable) {
-        0o755
-    } else {
-        0o644
-    };
+    let permissions = permissions.unwrap_or(0o644);
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
