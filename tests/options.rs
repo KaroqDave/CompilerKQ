@@ -1536,6 +1536,21 @@ fn copied_objects_keep_the_alignment_of_the_library() {
     );
     let message = "unsupported alignment 8192 of imported object 'huge'";
     refuse(&dir, &["bad.c", "huge.so"], 1, message);
+
+    // A damaged size is no reason to reserve that much memory.
+    library(
+        &dir,
+        "broken",
+        "__asm__(\".data; .globl broken; .type broken,@object; .size broken,1<<50; broken: .long 1; .text\");",
+        &[],
+    );
+    write(
+        &dir,
+        "broken_main.c",
+        "extern int broken; int main(void) { return broken; }",
+    );
+    let message = "imported object 'broken' outside section";
+    refuse(&dir, &["broken_main.c", "libbroken.so"], 1, message);
 }
 
 #[test]

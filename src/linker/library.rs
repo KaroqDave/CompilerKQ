@@ -344,6 +344,15 @@ impl Library {
         section.min(1 << address.trailing_zeros().min(63)).max(1)
     }
 
+    /// The size of what follows a location in its section.
+    pub(super) fn room(&self, (section, address): Location) -> u64 {
+        let section = self.headers.chunks_exact(64).nth(section.into());
+        section.map_or(0, |s| {
+            let offset = address.wrapping_sub(long(s, 16));
+            long(s, 32).saturating_sub(offset)
+        })
+    }
+
     /// The symbols at the location of an object, by index and name.
     pub(super) fn aliases(&self, location: Location) -> Result<Vec<(usize, &str)>, String> {
         let mut found = Vec::new();

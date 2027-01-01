@@ -360,6 +360,9 @@ impl<'a> Imports<'a> {
         if size == 0 {
             return Err(format!("unknown size of imported object '{symbol}'"));
         }
+        if size as u64 > library.room(object.1) {
+            return Err(format!("imported object '{symbol}' outside section"));
+        }
         // libc may initialise a variable through an alias the program
         // never names (e.g. __environ for environ). Publish every name
         // at the same address, with just one R_X86_64_COPY.
