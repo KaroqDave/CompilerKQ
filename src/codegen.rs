@@ -491,6 +491,23 @@ impl Codegen {
                 }
             }
             Expr::Fence => self.asm.mfence(),
+            Expr::Overflow {
+                op,
+                left,
+                right,
+                signed,
+                result,
+                width,
+            } => {
+                self.expr(ast, result);
+                self.push_rax();
+                self.operands(ast, left, right);
+                self.pop(Reg::Rdi);
+                self.asm.overflow(op, signed, width);
+            }
+            Expr::Trap => self.asm.code.extend([0x0F, 0x0B]), // ud2
+            Expr::Pause => self.asm.code.extend([0xF3, 0x90]),
+            Expr::FrameAddress => self.asm.mov64(Reg::Rax, Reg::Rbp),
             Expr::AtomicUpdate(op, address, value, width) => {
                 self.operands(ast, value, address);
                 self.asm.atomic_update(op, width);
@@ -509,6 +526,9 @@ impl Codegen {
                     UnaryOp::Plus => {}
                     UnaryOp::ByteSwap => self.asm.byte_swap(width),
                     UnaryOp::ClzLong => self.asm.clz_long(),
+                    UnaryOp::CtzLong => self.asm.ctz_long(),
+                    UnaryOp::FfsLong => self.asm.ffs_long(),
+                    UnaryOp::PopCount => self.asm.popcount(),
                     UnaryOp::Negate if width == Width::LongDouble => self.asm.negate_extended(),
                     UnaryOp::Negate if width.floating() => self.asm.flip_sign(width.wide()),
                     UnaryOp::Negate => self.asm.neg(width.wide()),
@@ -929,6 +949,7 @@ fn comparison(op: BinaryOp, width: Width) -> Option<Cond> {
 }
 
 mod atomic;
+mod integer;
 mod numeric;
 mod x87;
 

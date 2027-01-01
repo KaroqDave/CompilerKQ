@@ -107,6 +107,11 @@ pub(super) fn integer(ast: &Ast, id: ExprId) -> Option<i128> {
     }
 }
 
+/// Whether the expression is an arithmetic constant.
+pub(super) fn number(ast: &Ast, id: ExprId) -> bool {
+    evaluate(ast, id).is_some_and(|value| !matches!(value, Value::Address(Some(_), _)))
+}
+
 fn evaluate(ast: &Ast, id: ExprId) -> Option<Value> {
     use Value::*;
     let eval = |id| evaluate(ast, id);
@@ -136,6 +141,10 @@ fn evaluate(ast: &Ast, id: ExprId) -> Option<Value> {
                 _ => unreachable!(),
             }),
             (UnaryOp::ClzLong, Integer(n)) if n != 0 => Integer((n as u64).leading_zeros().into()),
+            (UnaryOp::CtzLong, Integer(n)) if n != 0 => Integer(n.trailing_zeros().into()),
+            (UnaryOp::FfsLong, Integer(0)) => Integer(0),
+            (UnaryOp::FfsLong, Integer(n)) => Integer((n.trailing_zeros() + 1).into()),
+            (UnaryOp::PopCount, Integer(n)) => Integer(n.count_ones().into()),
             (UnaryOp::Negate, Floating(n)) => Floating(-n),
             (UnaryOp::Negate, Extended(n)) => Extended(n.negated()),
             (UnaryOp::Negate, Integer(n)) => checked(-n, width)?,

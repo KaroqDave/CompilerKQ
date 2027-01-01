@@ -281,6 +281,20 @@ pub enum Expr {
         success: bool,
     },
     Fence,
+    /// Stores an exact result converted to an integer of the given width
+    /// and yields whether that changed its value.
+    Overflow {
+        op: Arithmetic,
+        left: ExprId,
+        right: ExprId,
+        /// Whether each operand was sign-extended to 64 bits.
+        signed: (bool, bool),
+        result: ExprId,
+        width: Width,
+    },
+    Trap,
+    Pause,
+    FrameAddress,
     VaStart(ExprId),
     VaArg(ExprId, ResultValue),
     VaCopy(ExprId, ExprId),
@@ -318,6 +332,13 @@ pub enum BitOp {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Arithmetic {
+    Add,
+    Sub,
+    Mul,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UnaryOp {
     /// `+a`. Does nothing, but its result is not assignable.
     Plus,
@@ -328,6 +349,10 @@ pub enum UnaryOp {
     ByteSwap,
     /// `!a`
     LogicalNot,
+    CtzLong,
+    /// One plus the index of the lowest set bit, or zero if there is none.
+    FfsLong,
+    PopCount,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

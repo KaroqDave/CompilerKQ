@@ -72,7 +72,12 @@ impl Parser<'_, '_> {
 
     // A cast between types with the same representation changes the type
     // and removes addressability but needs no instructions.
-    fn cast(&mut self, ast: &mut Ast, ty: Ty, value: ParsedExpr) -> Result<ParsedExpr, Error> {
+    pub(super) fn cast(
+        &mut self,
+        ast: &mut Ast,
+        ty: Ty,
+        value: ParsedExpr,
+    ) -> Result<ParsedExpr, Error> {
         let source = self.types.decay(value.ty);
         let from = value.bitfield.map_or_else(
             || self.types[source].width(),
@@ -1048,21 +1053,13 @@ impl Parser<'_, '_> {
                         );
                     }
                 }
-                if is_call && matches!(name, "__builtin_clzl" | "__builtin_clzll") {
-                    self.bump()?;
-                    let pos = self.tok.start;
-                    let arg = self.assignment(ast)?;
-                    self.expect(TokenKind::RParen, "')'")?;
-                    let arg = self.convert(ast, Ty::ULONG, arg, pos)?;
-                    return self.node(
-                        ast,
-                        Expr::Unary(UnaryOp::ClzLong, arg.id, Width::ULong),
-                        Ty::INT,
-                        arg.height + 1,
-                    );
-                }
                 if is_call && name == "__builtin_offsetof" {
                     return self.offsetof(ast, tok.start);
+                }
+                if is_call && name.starts_with("__builtin_") {
+                    if let Some(value) = self.intrinsic(ast, tok)? {
+                        return Ok(value);
+                    }
                 }
                 if is_call && name.starts_with("__atomic_") {
                     return self.atomic_builtin(ast, tok);

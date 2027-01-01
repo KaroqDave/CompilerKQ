@@ -8,6 +8,7 @@ mod constants;
 mod declarations;
 mod expressions;
 mod initializers;
+mod intrinsics;
 mod numbers;
 mod specifiers;
 mod vla;
@@ -703,12 +704,10 @@ impl<'a, 'input> Parser<'a, 'input> {
                 Stmt::Label(label, self.stmt(ast)?)
             }
             TokenKind::Ident
-                if self.text(tok) == "asm" && self.peek_kind()? == TokenKind::KwVolatile =>
+                if matches!(self.text(tok), "asm" | "__asm__" | "__asm")
+                    && matches!(self.peek_kind()?, TokenKind::KwVolatile | TokenKind::LParen) =>
             {
-                self.memory_barrier()?;
-                // Loads and stores are emitted in statement order. An empty
-                // compiler barrier needs no machine instruction.
-                Stmt::Empty
+                self.assembly(ast)?
             }
             TokenKind::KwBreak | TokenKind::KwContinue => {
                 if self.loop_depth == 0 {
@@ -752,20 +751,36 @@ impl<'a, 'input> Parser<'a, 'input> {
         Ok(ast.add_stmt(stmt))
     }
 
-    fn memory_barrier(&mut self) -> Result<(), Error> {
+    // Loads and stores are emitted in statement order. An empty compiler
+    // barrier needs no machine instruction, whatever it clobbers.
+    fn assembly(&mut self, ast: &mut Ast) -> Result<Stmt, Error> {
+        use TokenKind::*;
         let pos = self.bump()?.start;
+        self.eat(KwVolatile)?;
+        self.expect(LParen, "'('")?;
+        let stmt = match self.text(self.tok) {
+            "\"\"" => Stmt::Empty,
+            "\"pause\"" => Stmt::Expr(ast.add_expr(Expr::Pause)),
+            _ => return Err(unsupported_assembly(pos)),
+        };
         self.bump()?;
-        for expected in ["(", "\"\"", ":", ":", ":", "\"memory\"", ")"] {
-            if self.text(self.tok) != expected {
-                return Err(Error::at(
-                    pos,
-                    "only an empty asm memory barrier is supported",
-                ));
-            }
-            self.bump()?;
+        let mut colons = 0;
+        while self.eat(Colon)? {
+            colons += 1;
         }
-        self.expect(TokenKind::Semi, "';'")?;
-        Ok(())
+        // No operands may appear before the list of clobbers.
+        while colons == 3 && matches!(self.text(self.tok), "\"memory\"" | "\"cc\"") {
+            self.bump()?;
+            if !self.eat(Comma)? {
+                break;
+            }
+        }
+        if colons > 3 || self.tok.kind != RParen {
+            return Err(unsupported_assembly(pos));
+        }
+        self.bump()?;
+        self.expect(Semi, "';'")?;
+        Ok(stmt)
     }
 
     /// Parses a `for` statement, starting at the `for`.
@@ -993,4 +1008,11 @@ pub(crate) fn integer_literal(text: &str) -> Result<(u64, &str), String> {
     })?;
 
     Ok((value, suffix))
+}
+
+fn unsupported_assembly(pos: u32) -> Error {
+    Error::at(
+        pos,
+        "only an empty asm memory barrier and \"pause\" are supported",
+    )
 }

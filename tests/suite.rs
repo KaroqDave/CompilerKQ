@@ -1802,6 +1802,14 @@ fn incremental_builds_follow_edits_to_gnu_extensions() {
             "int g(void); long f(void) { __auto_type x = g(); return ({ x; }); }",
             "char g(void); long f(void) { __auto_type x = g(); return ({ x; }); }",
         ),
+        (
+            "typedef int T; int f(long a, T *r) { return __builtin_add_overflow(a, 1, r); }",
+            "typedef unsigned T; int f(long a, T *r) { return __builtin_add_overflow(a, 1, r); }",
+        ),
+        (
+            "typedef int T; int f(void) { return __builtin_types_compatible_p(T, int); }",
+            "typedef long T; int f(void) { return __builtin_types_compatible_p(T, int); }",
+        ),
     ] {
         for source in [
             format!("{before}\n{rest}"),

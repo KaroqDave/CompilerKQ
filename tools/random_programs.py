@@ -74,6 +74,8 @@ class Generator:
         load_order = rng.choice(["__ATOMIC_RELAXED", "__ATOMIC_ACQUIRE", "__ATOMIC_SEQ_CST"])
         shared_type = rng.choice(["_Atomic int", "_Atomic Word", "_Atomic(unsigned char)", "_Atomic short"])
         shared_op = rng.choice(["+=", "-=", "&=", "|=", "^=", "="])
+        overflow = rng.choice(["add", "sub", "mul"])
+        narrow = rng.choice(["signed char", "unsigned short", "int", "unsigned", "long", "Word"])
         sync = rng.choice(["add", "sub", "and", "or", "xor", "nand"])
         return f"""
 #include <stdarg.h>
@@ -165,6 +167,10 @@ done:
     __auto_type seen = shared {shared_op} {rng.randrange(1000)};
     n += (shared++ == seen) + ({{ long total = 0; while (total < 9) total += 4; total; }});
     n += (--shared & 15) + (shared ? 1 : 2);
+    {narrow} small;
+    n += __builtin_{overflow}_overflow((int)word, word >> {shift}, &small) + (small & 7);
+    n += __builtin_popcountll(word) + __builtin_ctzl(word | mask) + __builtin_ffs(n) + __builtin_clz(n | 1);
+    n += __builtin_choose_expr(__builtin_types_compatible_p(Word, unsigned long long), 1, exit);
     short half = word;
     n += __sync_fetch_and_{sync}(&half, {rng.randrange(-1000, 1001)}) & 15;
     n += __sync_bool_compare_and_swap(&half, half, n) + (half == (short)(n - 1));
