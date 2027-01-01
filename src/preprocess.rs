@@ -11,7 +11,7 @@ mod validation;
 pub use validation::{Validation, recorded_source};
 
 pub use stream::Stream;
-pub use tape::Cache;
+pub use tape::{Cache, contents};
 
 use crate::diag::{Error, Loc};
 use crate::hash::{HashMap, HashSet};
@@ -329,6 +329,8 @@ pub struct Preprocessor<'a> {
     guards: HashMap<PathBuf, Spelling>,
     local_headers: HashMap<PathBuf, Rc<Text>>,
     found_headers: std::cell::RefCell<HashMap<String, (PathBuf, bool)>>,
+    // Whether an include directory has a folder such as sys or bits.
+    folders: std::cell::RefCell<HashMap<PathBuf, bool>>,
     headers: headers::Declarations,
     date: String,
     time: String,
@@ -419,6 +421,7 @@ impl<'a> Preprocessor<'a> {
             guards: HashMap::default(),
             local_headers: HashMap::default(),
             found_headers: Default::default(),
+            folders: Default::default(),
             headers: headers::Declarations::default(),
             date,
             time,
@@ -1001,6 +1004,7 @@ impl<'a> Preprocessor<'a> {
             quoted,
             system,
             next,
+            folders: &self.folders,
         };
         Metric::Lookup.time(|| {
             // A quoted name also depends on the including directory and
@@ -1030,6 +1034,7 @@ struct Search<'a> {
     quoted: bool,
     system: bool,
     next: bool,
+    folders: &'a std::cell::RefCell<HashMap<PathBuf, bool>>,
 }
 
 impl Search<'_> {
@@ -1049,7 +1054,29 @@ impl Search<'_> {
             quoted,
             system,
             next,
+            folders,
         } = *self;
+        // Most system headers are in a folder that only one directory has.
+        // Look for the folder once, not for every header in it.
+        let folder = name.split_once('/').map(|(folder, _)| folder);
+        let is_file_in = |dir: &Path, candidate: &Path| {
+            let folder = folder
+                .filter(|name| !name.is_empty())
+                .map(|name| dir.join(name));
+            if let Some(folder) = folder {
+                let mut folders = folders.borrow_mut();
+                if !*folders
+                    .entry(folder)
+                    .or_insert_with_key(|path| path.is_dir())
+                {
+                    if let Some(check) = check {
+                        check.probe(candidate, false);
+                    }
+                    return false;
+                }
+            }
+            is_file(candidate)
+        };
         let name = Path::new(name);
         if name.is_absolute() {
             return is_file(name).then(|| (name.to_owned(), false));
@@ -1067,7 +1094,7 @@ impl Search<'_> {
                 continue;
             }
             let candidate = dir.join(name);
-            if is_file(&candidate) {
+            if is_file_in(dir, &candidate) {
                 return Some((candidate, false));
             }
         }
@@ -1089,7 +1116,7 @@ impl Search<'_> {
                 continue;
             }
             let candidate = dir.join(name);
-            if is_file(&candidate) {
+            if is_file_in(dir, &candidate) {
                 return Some((candidate, true));
             }
         }

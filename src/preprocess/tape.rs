@@ -10,7 +10,7 @@ use super::{Failure, Group, Loc, Token};
 use crate::hash::HashMap;
 use crate::stats::Metric;
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -49,6 +49,20 @@ pub(super) enum Contents {
     Shared(Arc<Header>),
 }
 
+/// The whole file, normally in one call. The size comes from metadata that
+/// the caller needed anyway. A short read of a regular file ends at its end,
+/// and the extra byte shows that the file did not grow.
+pub fn contents(mut file: fs::File, size: u64) -> io::Result<Vec<u8>> {
+    let size = size.min(1 << 30) as usize;
+    let mut bytes = vec![0; size + 1];
+    let len = file.read(&mut bytes)?;
+    bytes.truncate(len);
+    if len != size || size == 0 {
+        file.read_to_end(&mut bytes)?;
+    }
+    Ok(bytes)
+}
+
 fn read(path: &Path, options: &super::Options) -> Result<Text, String> {
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
     let info = file.metadata().map_err(|e| e.to_string())?;
@@ -58,11 +72,11 @@ fn read(path: &Path, options: &super::Options) -> Result<Text, String> {
         .unwrap()
         .insert((info.dev(), info.ino()));
     let stamp = Stamp::trusted(&file, &info, options);
-    // Use the size already read for input protection. The extra byte
-    // permits the EOF probe without another allocation or metadata call.
-    let mut text = String::with_capacity(info.len().min(16 << 20) as usize + 1);
-    file.take(u64::MAX)
-        .read_to_string(&mut text)
+    let text = contents(file, info.len())
+        .and_then(|bytes| {
+            String::from_utf8(bytes)
+                .map_err(|_| io::Error::other("stream did not contain valid UTF-8"))
+        })
         .map_err(|e| e.to_string())?;
     Metric::Headers.add(1);
     Metric::HeaderBytes.add(text.len());
@@ -299,4 +313,18 @@ impl Reader {
         }
         Ok(false)
     }
+}
+
+#[test]
+fn files_are_read_in_full_whatever_size_was_expected() {
+    let path = std::env::temp_dir().join(format!("kqcc-contents-{}", std::process::id()));
+    for len in [0, 1, 7, 8, 5000] {
+        let text = vec![b'x'; len];
+        fs::write(&path, &text).unwrap();
+        for size in [0, 1, 7, 8, 9, 6000] {
+            let file = fs::File::open(&path).unwrap();
+            assert_eq!(contents(file, size).unwrap(), text, "{len} {size}");
+        }
+    }
+    fs::remove_file(path).unwrap();
 }

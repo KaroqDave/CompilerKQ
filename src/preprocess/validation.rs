@@ -11,7 +11,6 @@ use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::fs;
 use std::hash::{DefaultHasher, Hasher};
-use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -452,13 +451,12 @@ pub struct Hit {
 }
 
 fn read(path: &Path, options: &Options) -> Option<Read> {
-    let mut file = fs::File::open(path).ok()?;
+    let file = fs::File::open(path).ok()?;
     let info = file.metadata().ok()?;
     if !info.is_file() {
         return None;
     }
     let stamp = Stamp::trusted(&file, &info, options);
-    let mut text = String::new();
-    file.read_to_string(&mut text).ok()?;
+    let text = String::from_utf8(super::tape::contents(file, info.len()).ok()?).ok()?;
     Some(((info.dev(), info.ino()), Text::new(text, stamp)))
 }

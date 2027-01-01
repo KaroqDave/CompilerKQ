@@ -22,7 +22,7 @@ mod types;
 
 use crate::hash::HashSet;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -345,9 +345,7 @@ fn process(
                 .lock()
                 .unwrap()
                 .insert((info.dev(), info.ino()));
-            let mut src = Vec::with_capacity(info.len().min(16 << 20) as usize);
-            file.take(u64::MAX).read_to_end(&mut src)?;
-            Ok(src)
+            preprocess::contents(file, info.len())
         })
         .map_err(|e| format!("kqcc: error: cannot read '{input}': {e}"))?;
     Metric::InputBytes.add(src.len());

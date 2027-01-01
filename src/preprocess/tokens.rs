@@ -54,7 +54,8 @@ impl std::ops::Deref for Spelling {
 
     fn deref(&self) -> &str {
         match self {
-            Self::Short { len, bytes } => std::str::from_utf8(&bytes[..*len as usize]).unwrap(),
+            // SAFETY: These are the bytes of the &str that made the spelling.
+            Self::Short { .. } => unsafe { std::str::from_utf8_unchecked(self.as_bytes()) },
             Self::Long(s) => s,
         }
     }

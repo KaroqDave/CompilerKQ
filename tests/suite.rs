@@ -3808,6 +3808,60 @@ fn dependency_options_protect_inputs_and_reject_unsupported_modes() {
 }
 
 #[test]
+fn headers_in_folders_follow_the_search_order() {
+    let dir = incremental_dir("header-folders");
+    let write = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    for old in ["one", "two", "three"] {
+        let _ = fs::remove_dir_all(dir.join(old));
+    }
+    // The first directory has no such folder and the second only one header.
+    write("one/other/a.h", "");
+    write("two/sub/a.h", "int a = 2;\n");
+    write("three/sub/a.h", "int a = 3;\n");
+    write("three/sub/b.h", "int b = 3;\n");
+    write(
+        "input.c",
+        "#include <sub/a.h>\n#include <sub/b.h>\n#include <sys/types.h>\n
+         #if __has_include(<sub/c.h>) || __has_include(<none/c.h>)\nint c;\n#endif\n",
+    );
+    let check = |restored: bool, values: [&str; 3]| {
+        let flags = ["-Ione", "-Itwo", "-Ithree"];
+        let clean = driver(&dir, &[&flags[..], &["-E", "input.c"]].concat());
+        let expanded = text(&clean.stdout).replace(char::is_whitespace, "");
+        for value in values {
+            assert!(expanded.contains(value), "{value}: {expanded}");
+        }
+        let clean = driver(&dir, &[&flags[..], &["-c", "input.c"]].concat());
+        assert!(clean.status.success(), "{}", text(&clean.stderr));
+        let object = fs::read(dir.join("input.o")).unwrap();
+        let cached = driver(
+            &dir,
+            &[
+                &flags[..],
+                &["--stats", "--incremental", "cache", "-c", "input.c"],
+            ]
+            .concat(),
+        );
+        let stats = text(&cached.stderr);
+        let count = format!("objects restored: {}\n", u8::from(restored));
+        assert!(stats.contains(&count), "{stats}");
+        assert_eq!(fs::read(dir.join("input.o")).unwrap(), object);
+    };
+    check(false, ["inta=2;", "intb=3;", ""]);
+    check(true, ["inta=2;", "intb=3;", ""]);
+    // A new folder can shadow a header or satisfy a conditional include.
+    write("one/sub/b.h", "int b = 1;\n");
+    check(false, ["inta=2;", "intb=1;", ""]);
+    write("one/none/c.h", "");
+    check(false, ["inta=2;", "intb=1;", "intc;"]);
+    check(true, ["inta=2;", "intb=1;", "intc;"]);
+}
+
+#[test]
 fn missing_posix_declarations_keep_remapped_header_locations() {
     let dir = incremental_dir("posix-diagnostic");
     let source = "#include \"calls.h\"\nint main(void) { return wrapper(); }";
