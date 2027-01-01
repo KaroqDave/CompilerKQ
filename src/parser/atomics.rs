@@ -36,6 +36,23 @@ impl Parser<'_, '_> {
         ast: &mut Ast,
         token: Token,
     ) -> Result<ParsedExpr, Error> {
+        let bottom = self.pending_stmts.len();
+        let value = self.ordered_builtin(ast, token)?;
+        if self.pending_stmts.len() == bottom {
+            return Ok(value);
+        }
+        // Still evaluate orders that are not constant.
+        let list = ast.add_stmt_list(&self.pending_stmts[bottom..]);
+        self.pending_stmts.truncate(bottom);
+        self.node(
+            ast,
+            Expr::Sequence(list, value.id),
+            value.ty,
+            value.height + 1,
+        )
+    }
+
+    fn ordered_builtin(&mut self, ast: &mut Ast, token: Token) -> Result<ParsedExpr, Error> {
         use TokenKind::*;
         let name = self.text(token);
         self.bump()?;
@@ -470,11 +487,17 @@ impl Parser<'_, '_> {
     fn order(&mut self, ast: &mut Ast, access: Access) -> Result<u8, Error> {
         let pos = self.tok.start;
         let order = self.assignment(ast)?;
-        let value = constants::integer(ast, order.id)
-            .filter(|_| order.ty.integer())
+        let constant = constants::integer(ast, order.id);
+        if constant.is_none() && self.types.decay(order.ty).integer() {
+            // Like gcc, use the strongest order for one only known at run
+            // time. Any valid order permits that.
+            self.pending_stmts.push(ast.add_stmt(Stmt::Expr(order.id)));
+            return Ok(SEQ_CST);
+        }
+        let value = constant
             .and_then(|n| u8::try_from(n).ok())
             .filter(|&n| n <= SEQ_CST)
-            .ok_or_else(|| Error::at(pos, "expected a constant __ATOMIC_* memory order"))?;
+            .ok_or_else(|| Error::at(pos, "expected an __ATOMIC_* memory order"))?;
         let valid = match access {
             Access::Load => !matches!(value, RELEASE | ACQ_REL),
             Access::Store => matches!(value, RELAXED | RELEASE | SEQ_CST),

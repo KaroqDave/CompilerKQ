@@ -202,6 +202,7 @@ impl<'a> Parser<'a, '_> {
         let mut named = false;
         let mut enumeration = false;
         let mut atomic = None;
+        let mut aligned = None;
         loop {
             match self.tok.kind {
                 KwTypedef | KwExtern | KwStatic | KwInline | KwNoreturn => {
@@ -307,12 +308,31 @@ impl<'a> Parser<'a, '_> {
                     base = Some(ty);
                     named = true;
                 }
+                Ident
+                    if (base.is_some() || sign.is_some() || short || longs != 0)
+                        && self.text(self.tok) == "__attribute__" =>
+                {
+                    let start = self.tok.start;
+                    let (packed, align) = self.record_attribute(ast)?;
+                    if packed {
+                        return Err(unsupported_attribute(start));
+                    }
+                    aligned = Some((align, start));
+                    continue;
+                }
                 _ => break,
             }
             self.bump()?;
         }
         self.enum_specifier = enumeration;
         let ty = self.arithmetic_specifiers(base, named, sign, short, longs, pos)?;
+        // Kernel headers only spell out the alignment that the type has in
+        // any case. Another one would need its own type.
+        if let Some((align, pos)) = aligned {
+            if align != self.types[ty].align {
+                return Err(unsupported_attribute(pos));
+            }
+        }
         match atomic {
             Some(pos) => self.types.atomic(ty, pos),
             None => Ok(ty),
@@ -737,4 +757,8 @@ impl<'a> Parser<'a, '_> {
         );
         Ok(ty)
     }
+}
+
+fn unsupported_attribute(pos: u32) -> Error {
+    Error::at(pos, "this attribute is not supported after a type")
 }

@@ -107,6 +107,13 @@ int main(void) {
     _Static_assert(__atomic_always_lock_free(sizeof(long), 0), "lock-free");
     _Static_assert(!__atomic_always_lock_free(64, 0), "too large");
 
+    // An order can depend on the program, and its effects still happen.
+    int order = __ATOMIC_RELEASE, orders = 0;
+    __atomic_store_n(a + 1, 2, (orders++, order));
+    printf("%d ", __atomic_add_fetch(a, 0, order - orders));
+    __atomic_thread_fence(orders++ ? order : __ATOMIC_ACQUIRE);
+    printf("%d %d\n", __atomic_load_n(a + 1, order - 3), orders);
+
     // Each operand is evaluated once, also in a retry loop.
     int n = __atomic_or_fetch(counted(a), *counted(a + 1), __ATOMIC_SEQ_CST);
     n += __sync_val_compare_and_swap(counted(a), 3, *counted(a + 1));
