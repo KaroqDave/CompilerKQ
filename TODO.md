@@ -2,8 +2,8 @@
 
 ## Roadmap
 
-Steps 1–99 are [done](HISTORY.md#completed-steps). [ROADMAP.md](ROADMAP.md)
-has the open ones.
+Steps 1–100 are [done](HISTORY.md#completed-steps). The goals below are
+still open.
 
 ## Open performance goals
 

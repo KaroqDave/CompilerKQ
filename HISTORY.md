@@ -498,6 +498,10 @@ peak memory and cache size, including the cost on a clean build.
       comparisons, run the full suite and review changes since v0.1.0.
       Publish results for every [performance goal](TODO.md#open-performance-goals).
       [Results](#step-99-performance-review).
+- [x] **100. Publish v0.2.0.** Update the documentation and changelog,
+      automate publication of the tagged binary and checksum, and test
+      installation from the public download on clean systems.
+      [Results](#step-100-release).
 
 ## Measurements and results
 
@@ -3424,6 +3428,19 @@ after random edits matched clean ones, and 1,000 more random programs
 matched gcc and clang. The fixes made stdio 1% slower and large files less than that.
 `tools/compression.py` was not run because the zlib and bzip2 sources
 were not on the machine.
+
+#### Step 100 Release
+
+Pushing the tag `v0.2.0` ran the
+[release workflow](.github/workflows/release.yml). It ran the tests, built
+the static compiler with `tools/release.sh` and published the archive and
+its checksum on the
+[release page](https://github.com/KaroqDave/CompilerKQ/releases/tag/v0.2.0).
+It then downloaded both without a login, as the
+[README](README.md#install-v020) describes, checked the checksum and
+compiled and ran the supplied example on Debian 12 and 13, Ubuntu 22.04
+and 24.04, Fedora and Arch Linux. All of them
+[passed](https://github.com/KaroqDave/CompilerKQ/actions/runs/53153780978).
 
 #### Step 17 benchmarks
 

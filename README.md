@@ -662,8 +662,8 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–99 are done. [ROADMAP.md](ROADMAP.md) lists what is open and
-what is not planned. [HISTORY.md](HISTORY.md)
+Steps 1–100 are done and v0.2.0 is released. [ROADMAP.md](ROADMAP.md)
+lists what is not planned. [HISTORY.md](HISTORY.md)
 has the completed steps with their measurements.
 
 ## Contributing
