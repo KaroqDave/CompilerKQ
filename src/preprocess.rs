@@ -1216,11 +1216,15 @@ impl<'a> Preprocessor<'a> {
         loc: Loc,
         path: &Path,
     ) -> Result<bool, Failure> {
+        let include = |name: &[Token], loc: Loc| {
+            let (name, quoted) = self.header(name, builtins, loc)?;
+            Ok(self.find(path, &name, quoted, Origin::User, None).is_some())
+        };
         let mut tokens = Vec::with_capacity(args.len());
         let mut i = 0;
         while i < args.len() {
             let t = &args[i];
-            if t.text.as_bytes() == b"__has_include"
+            if self.macros.has_include(&t.text)
                 && args.get(i + 1).is_some_and(|t| t.kind == TokenKind::LParen)
             {
                 let end = args[i + 2..]
@@ -1229,8 +1233,7 @@ impl<'a> Preprocessor<'a> {
                     .ok_or_else(|| Failure::at(t.loc, "unterminated __has_include"))?
                     + i
                     + 2;
-                let (name, quoted) = self.header(&args[i + 2..end], builtins, t.loc)?;
-                let found = self.find(path, &name, quoted, Origin::User, None).is_some();
+                let found = include(&args[i + 2..end], t.loc)?;
                 tokens.push(Token::new(
                     TokenKind::Number,
                     if found { "1" } else { "0" },
@@ -1243,7 +1246,7 @@ impl<'a> Preprocessor<'a> {
                 i += 1;
             }
         }
-        condition::evaluate(tokens, &self.macros, builtins, loc)
+        condition::evaluate(tokens, &self.macros, builtins, loc, &include)
     }
 
     fn header(

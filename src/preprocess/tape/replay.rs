@@ -42,7 +42,7 @@ pub(in crate::preprocess) struct Recorder {
 
 impl Recorder {
     fn observe(&mut self, name: &Spelling, macros: &Macros) -> bool {
-        if macros.builtin(name) || name.as_bytes() == b"_Pragma" {
+        if macros.builtin(name) || matches!(name.as_bytes(), b"_Pragma" | b"__has_include") {
             return false;
         }
         if self.known.insert(name.clone()) {

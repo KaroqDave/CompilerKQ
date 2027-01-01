@@ -4156,6 +4156,64 @@ fn replay_requires_the_same_macro_conditions() {
     }
 }
 
+/// A recorded header must notice that __has_include is gone, and a pragma that
+/// restores a macro works the same in each translation unit.
+#[test]
+fn replay_follows_saved_macros_and_undefined_header_probes() {
+    let dir = incremental_dir("replay-macros");
+    fs::write(
+        dir.join("probe.h"),
+        "typedef int Probe;\n#ifdef __has_include\nenum { PROBE = 1 };
+#else\nenum { PROBE = 2 };\n#endif\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("saved.h"),
+        "typedef long Saved;\n#pragma push_macro(\"SIZE\")\n#undef SIZE\n#define SIZE 5
+static char saved[SIZE];\n#pragma pop_macro(\"SIZE\")\n",
+    )
+    .unwrap();
+    let includes = "#include \"probe.h\"\n#include \"saved.h\"\n";
+    // gcc 13 crashes on LOOP. A restored name has to stay hidden from the
+    // rest of the replacement it is in.
+    let body = "#define LOOP _Pragma(\"push_macro(\\\"LOOP\\\")\") \\
+  _Pragma(\"pop_macro(\\\"LOOP\\\")\") LOOP
+int LOOP = PROBE * 100 + SIZE * 10 + sizeof(saved);\n";
+    let sources = [
+        ("one", format!("#define SIZE 3\n{includes}{body}")),
+        (
+            "two",
+            format!("#undef __has_include\n#define SIZE 4\n{includes}{body}"),
+        ),
+        ("three", format!("#define SIZE 3\n{includes}{body}")),
+    ];
+    let object = |name: &str| fs::read(dir.join(format!("{name}.o"))).unwrap();
+    let mut clean = Vec::new();
+    for ((name, source), value) in sources.iter().zip([135, 245, 135]) {
+        let file = format!("{name}.c");
+        let check = format!(
+            "{source}_Static_assert(PROBE * 100 + SIZE * 10 + sizeof(saved) == {value}, \"\");\n"
+        );
+        fs::write(dir.join(&file), check).unwrap();
+        let out = driver(&dir, &["-c", &file]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        clean.push(object(name));
+    }
+    for flags in [
+        &["-j1"][..],
+        &["-j3"],
+        &["--incremental", "cache"],
+        &["--incremental", "cache"],
+    ] {
+        let args = [flags, &["-c", "one.c", "two.c", "three.c"]].concat();
+        let out = driver(&dir, &args);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        for ((name, _), expected) in sources.iter().zip(&clean) {
+            assert!(object(name) == *expected, "{name} {flags:?}");
+        }
+    }
+}
+
 #[test]
 fn replay_resolves_macro_selected_children_again() {
     let dir = incremental_dir("replay-select");

@@ -188,6 +188,10 @@ impl Macros {
             body,
             system,
         });
+        // Unlike the other built-in macros, projects define this one.
+        if self.has_include(&name.text) {
+            self.undefined_builtins.insert(name.text.to_string());
+        }
         let redefinition =
             || Failure::at(name.loc, format!("redefinition of macro '{}'", name.text));
         if self.builtin(&name.text) {
@@ -236,7 +240,7 @@ impl Macros {
 
     pub(super) fn undef(&mut self, name: &str) {
         self.definitions.remove(name.as_bytes());
-        if self.builtin(name) {
+        if self.builtin(name) || self.has_include(name) {
             self.undefined_builtins.insert(name.to_owned());
         }
     }
@@ -276,7 +280,14 @@ impl Macros {
 
     pub(super) fn defined(&self, name: &str) -> bool {
         Metric::Lookups.add(1);
-        self.builtin(name) || self.definitions.contains_key(name.as_bytes())
+        self.builtin(name)
+            || self.has_include(name)
+            || self.definitions.contains_key(name.as_bytes())
+    }
+
+    /// Whether this is the operator of #if, which counts as a macro.
+    pub(super) fn has_include(&self, name: &str) -> bool {
+        name == "__has_include" && !self.undefined_builtins.contains(name)
     }
 
     fn initial(name: &Spelling) -> (usize, u64) {
@@ -313,6 +324,44 @@ impl Macros {
             remaining: MAX_WORK,
         }
         .rescan(source, 0)
+    }
+
+    /// Expand an #if expression. `operator` evaluates a defined or
+    /// __has_include that came from a macro. It reads the operand itself,
+    /// before any macro in there expands.
+    pub(super) fn expand_condition(
+        &self,
+        tokens: Vec<Token>,
+        builtins: &Builtins<'_>,
+        mut operator: impl FnMut(&Token, &mut dyn FnMut() -> Option<Token>) -> Result<bool, Failure>,
+    ) -> Result<Vec<Token>, Failure> {
+        if !tokens.iter().any(|t| self.expandable(t)) {
+            return Ok(tokens);
+        }
+        let mut source = tokens.into_iter().map(|token| Item {
+            token,
+            hidden: self.empty.clone(),
+        });
+        let mut expansion = Expansion {
+            macros: self,
+            builtins,
+            remaining: MAX_WORK,
+        };
+        let mut state = Rescan::default();
+        let mut output = Vec::with_capacity(source.len());
+        while let Some(item) = expansion.next(&mut state, &mut || Ok(source.next()), 0)? {
+            let mut token = item.token;
+            if token.text.as_bytes() == b"defined" || self.has_include(&token.text) {
+                let found = operator(&token, &mut || {
+                    let item = state.pending.pop().or_else(|| state.lookahead.take());
+                    item.or_else(|| source.next()).map(Token::from)
+                })?;
+                token.kind = TokenKind::Number;
+                token.text = if found { "1" } else { "0" }.into();
+            }
+            output.push(token);
+        }
+        Ok(output)
     }
 }
 

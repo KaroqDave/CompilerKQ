@@ -4,19 +4,41 @@
 use super::macros::Macros;
 use super::{Builtins, Failure, Loc, Token, TokenKind, is_ident};
 use crate::{lexer, parser};
+use std::borrow::Borrow;
+
+/// Whether a search finds the header that these tokens name.
+pub(super) type Include<'a> = dyn Fn(&[Token], Loc) -> Result<bool, Failure> + 'a;
 
 pub(super) fn evaluate(
     mut tokens: Vec<Token>,
     macros: &Macros,
     builtins: &Builtins<'_>,
     loc: Loc,
+    include: &Include<'_>,
 ) -> Result<bool, Failure> {
     let end = tokens.last().map_or(loc, |last| Loc {
         column: last.loc.column.saturating_add(last.text.len() as u32),
         ..last.loc
     });
     replace_defined(&mut tokens, macros, end)?;
-    let tokens = macros.expand(tokens, builtins)?;
+    let tokens = macros.expand_condition(tokens, builtins, |operator, next| {
+        if operator.text.as_bytes() == b"defined" {
+            return Ok(macros.defined(&operand(next, end)?.text));
+        }
+        let open = next();
+        if open.as_ref().is_none_or(|t| t.kind != TokenKind::LParen) {
+            return Err(expected("'(' after '__has_include'", open.as_ref(), end));
+        }
+        let mut name = Vec::new();
+        loop {
+            match next() {
+                Some(t) if t.kind == TokenKind::RParen => break,
+                Some(t) => name.push(t),
+                None => return Err(Failure::at(operator.loc, "unterminated __has_include")),
+            }
+        }
+        include(&macros.expand(name, builtins)?, operator.loc)
+    })?;
     let mut input = Input { rest: &tokens, end };
     let value = input.expr(1, true, 0)?;
     if let Some(extra) = input.rest.first() {
@@ -37,23 +59,9 @@ fn replace_defined(tokens: &mut Vec<Token>, macros: &Macros, end: Loc) -> Result
         let start = read;
         read += 1;
         if tokens[start].text.as_bytes() == b"defined" {
-            let mut input = Input {
-                rest: &tokens[read..],
-                end,
-            };
-            let paren = input.eat(TokenKind::LParen);
-            let Some((name, rest)) = input
-                .rest
-                .split_first()
-                .filter(|(t, _)| t.kind == TokenKind::Ident)
-            else {
-                return Err(input.expected("a macro name after 'defined'"));
-            };
-            input.rest = rest;
-            if paren && !input.eat(TokenKind::RParen) {
-                return Err(input.expected("')' after the macro name"));
-            }
-            read = tokens.len() - input.rest.len();
+            let mut rest = tokens[read..].iter();
+            let name = operand(&mut || rest.next(), end)?;
+            read = tokens.len() - rest.len();
             let value = if macros.defined(&name.text) { "1" } else { "0" };
             tokens[start].kind = TokenKind::Number;
             tokens[start].text = value.into();
@@ -67,6 +75,37 @@ fn replace_defined(tokens: &mut Vec<Token>, macros: &Macros, end: Loc) -> Result
     Ok(())
 }
 
+/// The name after defined, with or without parentheses.
+fn operand<T: Borrow<Token>>(
+    next: &mut (impl FnMut() -> Option<T> + ?Sized),
+    end: Loc,
+) -> Result<T, Failure> {
+    let is = |t: &Option<T>, kind| t.as_ref().is_some_and(|t| t.borrow().kind == kind);
+    let fail = |what, t: Option<T>| Err(expected(what, t.as_ref().map(T::borrow), end));
+    let mut name = next();
+    let paren = is(&name, TokenKind::LParen);
+    if paren {
+        name = next();
+    }
+    if !is(&name, TokenKind::Ident) {
+        return fail("a macro name after 'defined'", name);
+    }
+    if paren {
+        let close = next();
+        if !is(&close, TokenKind::RParen) {
+            return fail("')' after the macro name", close);
+        }
+    }
+    Ok(name.unwrap())
+}
+
+fn expected(what: &str, found: Option<&Token>, end: Loc) -> Failure {
+    match found {
+        Some(tok) => Failure::at(tok.loc, format!("expected {what}, found '{}'", tok.text)),
+        None => Failure::at(end, format!("expected {what}, found end of directive")),
+    }
+}
+
 struct Input<'a> {
     rest: &'a [Token],
     end: Loc,
@@ -74,10 +113,7 @@ struct Input<'a> {
 
 impl Input<'_> {
     fn expected(&self, what: &str) -> Failure {
-        match self.rest.first() {
-            Some(tok) => Failure::at(tok.loc, format!("expected {what}, found '{}'", tok.text)),
-            None => Failure::at(self.end, format!("expected {what}, found end of directive")),
-        }
+        expected(what, self.rest.first(), self.end)
     }
 
     fn eat(&mut self, kind: TokenKind) -> bool {
