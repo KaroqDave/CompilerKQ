@@ -340,6 +340,68 @@ fn include_directories_follow_the_order_of_gcc() {
     );
 }
 
+/// `#include_next` continues after the directory that led to the header, and
+/// not after the one with the file.
+#[test]
+fn include_next_continues_after_the_search_directory() {
+    let dir = folder("next");
+    for name in ["a", "b", "c"] {
+        write(
+            &dir,
+            &format!("{name}/sys/h.h"),
+            &format!("{name}\n#include_next <sys/h.h>\n"),
+        );
+        write(
+            &dir,
+            &format!("{name}/once.h"),
+            &format!("{name}\n#ifndef SEEN\n#define SEEN\n#include_next <once.h>\n#endif\n"),
+        );
+    }
+    write(&dir, "end/sys/h.h", "end\n");
+    write(&dir, "a/near.h", "#include \"once.h\"\n");
+    write(&dir, "folder.c", "#include <sys/h.h>\n");
+    write(&dir, "quoted.c", "#include \"sys/h.h\"\n");
+    write(&dir, "near.c", "#include <near.h>\n");
+    write(&dir, "path.c", "#include \"a/once.h\"\n");
+    let absolute = dir.join("a/once.h");
+    write(
+        &dir,
+        "absolute.c",
+        &format!("#include \"{}\"\n", absolute.display()),
+    );
+    write(&dir, "main.c", "#include_next \"once.h\"\n");
+    for source in [
+        "folder.c",
+        "quoted.c",
+        "near.c",
+        "path.c",
+        "absolute.c",
+        "main.c",
+    ] {
+        for dirs in [
+            &["-Ia", "-Ib", "-Ic", "-Iend"][..],
+            &["-Ib", "-Ia", "-Ib", "-Ia", "-Iend"],
+            &["-iquote", "b", "-Ia", "-isystem", "c", "-idirafter", "end"],
+        ] {
+            let args = [&["-w"], dirs, &[source]].concat();
+            let expected = expand("gcc", &dir, &args);
+            assert_eq!(expand(KQCC, &dir, &args), expected, "{args:?}");
+        }
+    }
+    // Wrappers of installed headers, compiled from the cache as well.
+    write(&dir, "wrap/sys/types.h", "#include_next <sys/types.h>\n");
+    write(
+        &dir,
+        "types.c",
+        "#include <sys/types.h>\nint main(void) { return sizeof(pid_t) != 4; }\n",
+    );
+    for _ in 0..2 {
+        let args = ["-Iwrap", "--incremental", "cache", "types.c", "-o", "types"];
+        kqcc(&dir, &args);
+        program(&dir, "types");
+    }
+}
+
 /// Another compiler may read the output of -E.
 #[test]
 fn preprocessed_text_keeps_pragmas() {

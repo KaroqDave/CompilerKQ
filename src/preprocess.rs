@@ -77,6 +77,16 @@ enum Origin {
     Installed,
 }
 
+#[derive(Clone)]
+struct Found {
+    path: PathBuf,
+    origin: Origin,
+    // Where #include_next continues in the list of directories: after the
+    // one that led to this header, and at the start for a header next to
+    // the one including it. Absolute names have no such place.
+    next: Option<usize>,
+}
+
 #[derive(Clone, Debug)]
 struct Token {
     kind: TokenKind,
@@ -320,6 +330,8 @@ struct Frame {
     filename: String,
     delta: i64,
     origin: Origin,
+    // See Found.
+    next: Option<usize>,
     system: bool,
     input: FileInput,
 }
@@ -415,7 +427,7 @@ pub struct Preprocessor<'a> {
     packs: Vec<bool>,
     guards: HashMap<PathBuf, Spelling>,
     local_headers: HashMap<PathBuf, Rc<Text>>,
-    found_headers: std::cell::RefCell<HashMap<String, (PathBuf, Origin)>>,
+    found_headers: std::cell::RefCell<HashMap<String, Found>>,
     // Whether an include directory has a folder such as sys or bits.
     folders: std::cell::RefCell<HashMap<PathBuf, bool>>,
     headers: headers::Declarations,
@@ -850,6 +862,7 @@ impl<'a> Preprocessor<'a> {
             filename,
             delta: 0,
             origin,
+            next: None,
             system,
             input: FileInput {
                 file,
@@ -1114,14 +1127,15 @@ impl<'a> Preprocessor<'a> {
             "undef" => self.macros.undef(identifier()?),
             "include" | "include_next" => {
                 let (name, quoted) = self.header(args, &builtins, loc)?;
-                let (target, origin) = self
-                    .find(
-                        path,
-                        &name,
-                        quoted,
-                        frame.origin,
-                        directive == "include_next",
-                    )
+                // In the main file, gcc treats #include_next as #include.
+                let next = (directive == "include_next" && loc.file != 0)
+                    .then(|| frame.next.unwrap_or(self.start(quoted)));
+                let Found {
+                    path: target,
+                    origin,
+                    next,
+                } = self
+                    .find(path, &name, quoted, frame.origin, next)
                     .ok_or_else(|| Failure::at(loc, format!("header '{name}' not found")))?;
                 if self
                     .guards
@@ -1154,7 +1168,9 @@ impl<'a> Preprocessor<'a> {
                 if let Some(check) = self.validation {
                     check.header(&target, included.source());
                 }
-                return Ok(Some(self.open(target, included, origin)));
+                let mut child = self.open(target, included, origin);
+                child.next = next;
+                return Ok(Some(child));
             }
             "error" => return Err(Failure::at(loc, format!("#error {}", spell(args)))),
             "warning" => {
@@ -1214,9 +1230,7 @@ impl<'a> Preprocessor<'a> {
                     + i
                     + 2;
                 let (name, quoted) = self.header(&args[i + 2..end], builtins, t.loc)?;
-                let found = self
-                    .find(path, &name, quoted, Origin::User, false)
-                    .is_some();
+                let found = self.find(path, &name, quoted, Origin::User, None).is_some();
                 tokens.push(Token::new(
                     TokenKind::Number,
                     if found { "1" } else { "0" },
@@ -1267,27 +1281,33 @@ impl<'a> Preprocessor<'a> {
         }
     }
 
+    // Only quoted names search the -iquote directories.
+    fn start(&self, quoted: bool) -> usize {
+        if quoted { 0 } else { self.options.quoted.len() }
+    }
+
     fn find(
         &self,
         path: &Path,
         name: &str,
         quoted: bool,
         origin: Origin,
-        next: bool,
-    ) -> Option<(PathBuf, Origin)> {
+        next: Option<usize>,
+    ) -> Option<Found> {
         let search = Search {
             path,
             name,
             quoted,
             origin,
-            next,
+            start: next.unwrap_or(self.start(quoted)),
+            next: next.is_some(),
             folders: &self.folders,
         };
         Metric::Lookup.time(|| {
             // A quoted name also depends on the including directory and
             // inherits its origin. Keep the history per source.
             let key = match path.parent().and_then(Path::to_str) {
-                _ if next => None,
+                _ if next.is_some() => None,
                 _ if !quoted => Some(name.to_owned()),
                 Some(dir) => Some(format!("{dir}\0{}{name}", origin as u8)),
                 None => None,
@@ -1310,6 +1330,7 @@ struct Search<'a> {
     name: &'a str,
     quoted: bool,
     origin: Origin,
+    start: usize,
     next: bool,
     folders: &'a std::cell::RefCell<HashMap<PathBuf, bool>>,
 }
@@ -1317,7 +1338,7 @@ struct Search<'a> {
 impl Search<'_> {
     // Report every candidate, including those behind negative
     // __has_include probes and headers skipped by their guard.
-    fn resolve(&self, options: &Options, check: Option<&Validation>) -> Option<(PathBuf, Origin)> {
+    fn resolve(&self, options: &Options, check: Option<&Validation>) -> Option<Found> {
         let is_file = |path: &Path| {
             let found = path.is_file();
             if let Some(check) = check {
@@ -1330,6 +1351,7 @@ impl Search<'_> {
             name,
             quoted,
             origin,
+            start,
             next,
             folders,
         } = *self;
@@ -1356,34 +1378,56 @@ impl Search<'_> {
         };
         let name = Path::new(name);
         if name.is_absolute() {
-            return is_file(name).then(|| (name.to_owned(), Origin::User));
+            return is_file(name).then(|| Found {
+                path: name.to_owned(),
+                origin: Origin::User,
+                next: None,
+            });
         }
         if quoted && !next {
             let candidate = path.parent()?.join(name);
             if is_file(&candidate) {
-                return Some((candidate, origin));
+                return Some(Found {
+                    path: candidate,
+                    origin,
+                    next: Some(0),
+                });
             }
         }
-        let mut skip = next;
-        let mut search = |dirs: &[PathBuf], origin| {
-            for dir in dirs {
-                if skip {
-                    skip = path.parent() != Some(dir.as_path());
-                    continue;
+        let quotes = options.quoted.len();
+        let first = if start < quotes { 0 } else { quotes };
+        let mut position = 0;
+        let mut passed = Vec::new();
+        let mut look = |dir: &Path, origin| {
+            position += 1;
+            if next {
+                // gcc drops a repeated directory from its list. Searching it
+                // again would find the including header.
+                let repeated = passed.iter().any(|known| known == dir);
+                if position > first {
+                    passed.push(dir.to_owned());
                 }
-                let candidate = dir.join(name);
-                if is_file_in(dir, &candidate) {
-                    let installed = origin == Origin::System && installed_directory(dir);
-                    return Some((
-                        candidate,
-                        if installed { Origin::Installed } else { origin },
-                    ));
+                if repeated {
+                    return None;
                 }
             }
-            None
+            if position <= start {
+                return None;
+            }
+            let candidate = dir.join(name);
+            is_file_in(dir, &candidate).then_some(Found {
+                path: candidate,
+                origin,
+                next: Some(position),
+            })
         };
-        let quotes: &[PathBuf] = if quoted || next { &options.quoted } else { &[] };
-        let found = search(quotes, Origin::User)
+        let mut search = |dirs: &[PathBuf], origin| {
+            dirs.iter().find_map(|dir| {
+                let installed = origin == Origin::System && installed_directory(dir);
+                look(dir, if installed { Origin::Installed } else { origin })
+            })
+        };
+        let found = search(&options.quoted, Origin::User)
             .or_else(|| search(&options.includes, Origin::User))
             .or_else(|| search(&options.system, Origin::System));
         if found.is_some() {
@@ -1403,29 +1447,17 @@ impl Search<'_> {
             Path::new(target),
             Path::new(common),
         ] {
-            if skip {
-                skip = path.parent() != Some(dir);
-                continue;
-            }
-            if !dir.is_absolute() {
-                continue;
-            }
-            let candidate = dir.join(name);
-            if is_file_in(dir, &candidate) {
-                return Some((candidate, Origin::Installed));
+            // Without an installed gcc its directory is empty.
+            if dir.is_absolute() {
+                if let Some(found) = look(dir, Origin::Installed) {
+                    return Some(found);
+                }
             }
         }
-        for dir in &options.after {
-            if skip {
-                skip = path.parent() != Some(dir.as_path());
-                continue;
-            }
-            let candidate = dir.join(name);
-            if is_file_in(dir, &candidate) {
-                return Some((candidate, Origin::System));
-            }
-        }
-        None
+        options
+            .after
+            .iter()
+            .find_map(|dir| look(dir, Origin::System))
     }
 }
 
