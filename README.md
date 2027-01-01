@@ -13,11 +13,11 @@ is to compile as fast as possible; making the compiled program fast is left to
 gcc and clang.
 
 > [!NOTE]
-> **[Install v0.1.0](#install-v010)** on x86-64 Linux. This first
-> release supports a subset of C11 including floating point, callbacks,
-> variadic functions and aggregate
-> initialisers. Only system declarations using supported types are available.
-> See [what works today](#what-works-today) and the [roadmap](#roadmap).
+> **[Install v0.1.0](#install-v010)** on x86-64 Linux, or
+> [build the current version](#build). kqcc compiles most of C11 and many
+> GNU extensions, enough for Git, Redis and CPython. See
+> [what works today](#what-works-today) and the
+> [known limitations](#known-limitations).
 
 ## KQ features
 
@@ -101,237 +101,131 @@ syscall
 
 ## What works today
 
-- **Types:** `_Bool`, signed and unsigned integers from `char` to `long long`,
-  `float`, `double`, `long double`, `void`, enums, typedefs and 64-bit pointers. Plain `char`
-  is signed; `short` is 16 bits, `int` 32, and `long` and `long long` 64.
-  [Integer expressions](HISTORY.md#step-70-integer-expressions)
-  have shorter parsing and emission paths for common `int` operations.
-  The [serial comparison](HISTORY.md#step-71-serial-verification)
-  covers these operations in a 3,000-function program.
-  Enum objects use `unsigned int` or `unsigned long` for nonnegative ranges
-  and `int` or `long` for ranges that include negative values. As in gcc 16,
-  the constants have type `int` if all values fit. Otherwise they take the
-  enum's type at the closing brace. kqcc rejects ranges and implicit
-  increments that require integers wider than 64 bits. BusyBox's
-  `1 << 31` evaluates to `-2147483648` and glibc's `EPOLLET` to `2147483648u`.
-  Typedefs and enumerators share a
-  [scoped name index](HISTORY.md#identifier-lookup) that restores
-  shadowed declarations when a block ends.
-- **Extended precision** uses the x86-64 80-bit format with a 64-bit
-  significand. A `long double` occupies 16 bytes with 16-byte alignment.
-  Decimal and hexadecimal floating literals with an `L` or `l` suffix
-  round directly to this format. Arithmetic, conversions, initialisers
-  and [variadic arguments](tests/run/long_double_varargs.c) retain the
-  extra precision.
-- **Atomic counters** on naturally aligned 32-bit and 64-bit integers.
-  kqcc supports the GNU builtins `__atomic_load_n`, `__atomic_store_n`,
-  `__atomic_fetch_add`, `__atomic_add_fetch`, `__atomic_sub_fetch` and
-  `__atomic_compare_exchange_n` with a constant weak flag.
-  The memory order must be a constant equal to `__ATOMIC_RELAXED` or
-  `__ATOMIC_SEQ_CST`. [Threaded tests](tests/run/atomic_threads.c) check
-  concurrent updates and the values they return.
-- **Functions** with scalar or record parameters, scalar, record or `void`
-  results, recursion, prototypes, array parameters, function pointers and
-  variadic definitions using `<stdarg.h>`. A parameter declaration can
-  start with `register`. `__func__` names the current
-  function. `_Noreturn` declares that a function never returns to its caller.
-  kqcc accepts this promise without checking the function body.
-  `main` takes no arguments or `(int, char **)`.
-  For a plain `inline` definition in a header, supply an `extern inline`
-  declaration in one source file. `static inline` functions stay local.
-- **Local and global variables**, block scope, shadowing and `static` storage.
-  Initialisers include brace lists, array and member designators, nested
-  aggregates, strings, constant expressions and addresses. Omitted elements
-  start at zero. Compound literals can create unnamed objects.
-- **Pointers:** `&`, `*`, scaled addition and subtraction, comparisons and
-  null pointer constants. Pointer differences have type `long`.
-- **Arrays** with fixed bounds or positive runtime bounds, including
-  multidimensional arrays, arrays of pointers and pointers to arrays.
-  [Variable-length arrays](tests/run/vla_matrix.c) use automatic storage
-  and cannot have initialisers. Each declaration evaluates its bounds
-  once. Indexing, pointer arithmetic and `sizeof` use the saved sizes.
-  Function parameters can use bounds from earlier parameters.
-  `alloca` and `__builtin_alloca` reserve 16-byte aligned storage until
-  return. This also keeps any earlier VLA storage above it on the stack.
-  An array declaration can end in `__attribute__((aligned(N)))` with
-  `N` equal to 1, 2, 4, 8 or 16. Raising the storage alignment above
-  the usual value also works on external and tentative declarations.
-  Alignment expressions can use `sizeof` and `__alignof__(type)`.
-  The last member of a struct with a preceding member can also have a
-  zero bound, as in Linux's `struct sysinfo`. It keeps its element
-  alignment and has size zero. Its elements need extra storage.
-- **Structs and unions** with aligned members, bit-fields, anonymous and
-  nested records, flexible array members, self-referential pointers,
-  whole-object assignment, `.` and `->`. Functions can take and return
-  fixed-size records by value, including records with floating-point
-  fields. Variadic functions can read them with `va_arg`. Pass records
-  containing flexible array members by pointer. Static objects can
-  initialize their final flexible member without changing `sizeof`.
-  Members can specify `packed` or `aligned` individually. Scalar and record
-  objects also accept `aligned` through 16 bytes.
-  A record definition without bit-fields can use `__attribute__((packed))`
-  before its tag or after its closing brace. Packed records have byte
-  alignment and no padding between struct members. This gives glibc's
-  [`struct epoll_event`](tests/run/epoll_wait.c) a 12-byte stride with
-  `data` at offset 4. Record definitions accept power-of-two alignments
-  through 64 bytes. Above 16, use static storage and pass by pointer.
-- **Strings and character constants** with simple, octal and hexadecimal
-  escapes. Ordinary and `u8` strings accept UTF-8 text and `\u` and `\U`
-  escapes. Adjacent strings concatenate. Ordinary character constants must fit
-  in one byte. `L` character constants accept a Unicode scalar or an
-  integer escape. `char s[] = "abc";` includes the terminating zero.
-  A larger array permits up to 64 MiB of zero padding.
-- **Operators:** `+ - * / %`, `<< >>`, `& | ^ ~`, `< <= > >= == !=`,
-  `! && ||`, `?:`, the comma operator, `=` and the compound assignments
-  such as `+=`, `++`/`--`, casts, `sizeof`, `_Alignof` and `_Generic`.
-- **Statements:** `if`/`else`, `while`, `do`/`while`, `for`, `switch` with
-  `case` and `default`, `break`, `continue`, `goto`, labels, `return`, blocks.
-  GNU statement expressions support declarations, assignments, `if`
-  and a final non-bit-field integer expression. `typeof` accepts types
-  and unevaluated expressions without variable bounds. In `a ?: b`,
-  kqcc evaluates `a` once. Void functions can return a void expression.
-  Arithmetic on `void *` counts bytes. Function pointers can convert
-  to and from `void *`.
-  The only inline assembly supported is the empty compiler barrier
-  `asm volatile ("" ::: "memory");`.
-- [`__builtin_clzl`](tests/run/builtin_clzl.c) counts leading zeros in a
-  nonzero `unsigned long` and returns an `int`. It also works in constant
-  expressions. `__builtin_clzll` handles `unsigned long long`.
-- **Constants:** decimal, hex and octal integers with `U`, `L` and `LL`
-  suffixes, decimal and hex floating constants, and `_Static_assert`.
-- Byte swaps through `<byteswap.h>` and the 16-, 32- and 64-bit GNU
-  builtins. System headers can supply `__signed__` types, prototypes
-  without `extern` and initialized arrays such as `prioritynames`.
-- `//` and `/* */` comments.
-- **Lexical scanning** uses [SSE2](HISTORY.md#lexical-scanning) to
-  check whether a file needs preprocessing and to find line endings and
-  comment delimiters. It runs on baseline x86-64.
-- **Parsing** distinguishes casts from grouped expressions in one pass,
-  reuses storage for nested declarators and looks up function types by
-  signature. [Parser measurements](HISTORY.md#faster-parsing) compare
-  build times and allocation counts.
-- **Code generation** handles integer literals directly in binary expressions
-  and writes common instructions in a single buffer append.
-  [Measurements](HISTORY.md#code-generation-fast-paths) compare emission
-  time and total build time.
-- **Preprocessing:** quoted and angle-bracket includes, `#pragma once`,
-  `#define`, `#undef`, object-like, function-like and variadic macros
-  (including omitted arguments, GNU `args...` and `, ##__VA_ARGS__`),
-  `#` and `##`, conditional groups, `defined`, `#error`, `#warning`, `#line`, line
-  continuations, C11 trigraphs, `__FILE__`, `__LINE__`, `__DATE__` and `__TIME__`.
-  Both `__linux` and `__linux__` expand to 1. `__restrict` expands to `restrict`.
-  Installed headers can replace fallback macros. User redefinitions
-  must agree. BusyBox and glibc can use different parameter names for their empty
-  single-parameter `__attribute__` macros. With these fallbacks kqcc ignores
-  known hints such as `unused` and `format`. It preserves layout attributes
-  in `-E` output and checks array alignment and record packing. kqcc rejects
-  unsupported attributes in user code and skips affected system declarations.
-  Within one translation unit, kqcc [reuses successful angle-bracket
-  searches](HISTORY.md#step-69-system-header-processing) and
-  [reuses header text](HISTORY.md#step-52-header-processing)
-  by resolved path. Each inclusion applies the current macros. A matching
-  `#ifndef`, `#define` and `#endif` lets kqcc skip the header entirely
-  while the guard macro remains defined. The
-  [scanner](HISTORY.md#step-53-benchmarks) skips copying ordinary
-  comment-only lines and keeps source locations for code after comments.
-  When one invocation processes several C files, they share scanned header
-  tokens. Each file evaluates directives and expands macros independently.
-  The parser requests tokens in batches. Macro expansion and inclusion
-  stop when parsing fails, so later directives may go unread. Use `-E`
-  to preprocess the entire input without parsing it.
-- **External declarations and calls:** `extern` objects and functions,
-  including mixed integer, pointer, floating-point and record arguments.
-  The tests call between gcc and kqcc in both directions.
-- **System headers:** kqcc reads the installed headers and imports external
-  declarations, typedefs, records and enums it can represent. This includes
-  glibc's `FILE` pointers, `jmp_buf`, `struct tm`, character classification
-  macros and signal handlers. With `_FILE_OFFSET_BITS=64`, calls to
-  `readdir` and `getrlimit` use `struct dirent` and `struct rlimit` while
-  linking to `readdir64` and `getrlimit64`. Declarations needing unsupported
-  types are unavailable. This is not general libc support.
-  [Release tuning and header measurements](HISTORY.md#release-tuning)
-  cover the cost of importing these declarations.
-- **Real programs** tested against gcc include the Lua 5.4.8 interpreter and
-  bytecode compiler and the SQLite 3.50.4 engine and shell.
-  [Build and compare them locally](CONTRIBUTING.md#real-programs).
-  The [compression checks](HISTORY.md#step-73-compression-programs-and-diagnostics)
-  cover the zlib 1.3.1 example and all three bzip2 1.0.8 samples.
-  kqcc compiled all 406 target C files for Git 2.49.0 and linked the
-  executable with its built-in linker and `-lz`. Repository operations
-  matched gcc, including packing and reading back a tree and blob.
-  kqcc compiles all 93 Redis server files and 44 bundled library files.
-  kqcc links the server with its own linker. Threaded I/O, Lua scripts,
-  commands and four database reloads matched gcc over a private Unix socket.
-  kqcc compiles all 571 BusyBox C files and links the executable.
-  All 402 applet names matched gcc. Tests compared exit status, output,
-  diagnostics and files extracted from compressed archives.
-  [Build results](HISTORY.md#git-redis-and-busybox).
-- [Compilation benchmarks](#compilation-benchmarks) compare kqcc with
-  gcc, clang and tcc on small files, generated C, Lua and SQLite.
-  [Faster preprocessing](HISTORY.md#faster-clean-builds) cuts clean
-  build times for stdio, Lua and SQLite.
-- [Compilation statistics](HISTORY.md#profiling-kqcc) with `--stats`:
-  stage timings, token and macro counts, allocations and peak resident memory.
-  The [stdio profile](HISTORY.md#step-51-profiles) separates directive
-  handling from header lookup, reads and macro expansion.
-- **[v0.1.0](https://github.com/KaroqDave/CompilerKQ/releases/tag/v0.1.0)**
-  includes the compiler, licence, sample, documentation and build information.
-  The [packaging script](HISTORY.md#step-74-tagged-release-builds)
-  tests the archive on Debian 12 and 13.
-- **[Makefile support](HISTORY.md#step-72-makefile-compatibility)**
-  for compiling single sources with `-MMD` and user-header dependencies.
-  The Lua Makefile builds with adjusted compiler and linker flags.
-- **Parallel compilation** of independent source files with a shared job
-  limit. Each file has its own preprocessor, parser and code generator.
-  A [single input](HISTORY.md#step-68-startup-and-output-replacement)
-  can use the main thread when the stack limit permits it.
-  [KQ Replay](HISTORY.md#step-79-kq-replay) applies the macros and
-  declarations recorded from a shared header when the macros it tests
-  match. It stops before a nested include, warning or macro expansion
-  and processes the rest of the header normally.
-- **Incremental compilation** with `--incremental <dir>`. Skip parsing
-  unchanged function bodies when their dependencies match. Restore [string literals](HISTORY.md#step-66-parsing-after-header-edits)
-  at their original offsets. For bodies parsed again, reuse machine
-  code when the resolved trees match. `--stats` reports all three counts,
-  time spent validating inputs and reasons for cache misses. The
-  [incremental build guide](#incremental-builds) explains how to
-  check reuse and compare the output with a clean build.
-  [KQ Capsule](HISTORY.md#step-60-kq-capsule) can skip bodies
-  across [multiple changes](HISTORY.md#step-64-multiple-declaration-edits)
-  to declarations. It parses only the functions that
-  [depend on them](HISTORY.md#step-80-declaration-dependencies).
-  Add [`--ripple`](HISTORY.md#step-59-kq-ripple) to both builds
-  to trace dependencies, see which functions needed parsing or new code
-  and check whether each output changed.
-  On a [whole-object hit](HISTORY.md#step-56-object-restoration),
-  kqcc skips compilation, restores the object and replays its warnings.
-  An unchanged header costs [one metadata check](HISTORY.md#step-78-header-reads).
-  In [two v0.1.0 runs](HISTORY.md#step-76-release-baselines) on Git,
-  Redis and BusyBox, object bytes and diagnostics matched clean builds
-  for unchanged inputs, single-source edits and shared-header edits.
-- **Built-in linker** for x86-64 ELF objects and static archives. Combine
-  C sources, object files and `.a` archives into a static executable or
-  import functions and data from glibc, libdl (`-ldl`), libm (`-lm`), libresolv (`-lresolv`)
-  and zlib (`-lz`). Use `-c` to keep the relocatable objects.
+### The C language
+
+- **Types:** all C11 arithmetic types except complex numbers, including the
+  80-bit `long double`, with enums, typedefs, pointers, arrays, structs and
+  unions. Plain `char` is signed; `short` is 16 bits, `int` 32, and `long`
+  and `long long` 64. Bit-fields, anonymous members, flexible array members
+  and passing records by value follow the System V ABI, so kqcc and gcc
+  objects can call each other.
+- **Enums** use `unsigned int` or `unsigned long` if no value is negative
+  and `int` or `long` otherwise. As in gcc 16, the constants have type `int`
+  if all values fit and the type of the enum if not. Values that need more
+  than 64 bits are errors.
+- **Qualifiers:** writing through a `const` lvalue is an error, including
+  members of const records and records with a const member.
+  Redeclarations, `_Generic`, `typeof` and conditional expressions take
+  [const, volatile and restrict](HISTORY.md#step-94-type-qualifiers) into
+  account.
+- **Arrays** can have runtime bounds, also in parameters. `alloca` works
+  next to them.
+- **Initialisers:** brace lists, designators, strings, compound literals,
+  constant expressions and addresses.
+- **Functions:** prototypes, recursion, function pointers, variadic
+  functions, `inline`, `_Noreturn` and `__func__`. Unused `static inline`
+  functions are left out of the object.
+- **Atomics and threads:** `_Atomic`, `<stdatomic.h>`, `_Thread_local` and
+  `<threads.h>`.
+- **Expressions and statements:** all C11 operators and statements, with
+  `_Generic`, `_Alignof` and `_Static_assert`.
+- **Preprocessor:** all C11 directives, variadic macros, `#` and `##`,
+  trigraphs, `#pragma once` and GNU's `args...` and `, ##__VA_ARGS__`.
+- **Strings:** plain, `u8`, `u`, `U` and `L` strings and constants with all
+  escapes, UTF-8 text and multi-character constants.
+
+### GNU C extensions
+
+kqcc does not define `__GNUC__`, but accepts
+[these extensions](HISTORY.md#step-95-gnu-c-support):
+
+- Statement expressions, `typeof`, `__auto_type`, `a ?: b`, arithmetic on
+  `void *`, zero-length arrays and the alternate keyword spellings.
+- Computed `goto`, case ranges (`case 1 ... 5:`) and designated ranges
+  (`[0 ... 9] = 1`).
+- `__thread`, and the `__atomic` and `__sync` builtins on objects of 1 to 8
+  bytes.
+- Builtins for bit counting, byte swaps, overflow checks, branch hints, type
+  selection and unreachable code.
+- The attributes `packed` and `aligned`, and those that are only hints.
+  Attributes that would change the program, such as `weak`, `section`,
+  `constructor` and `cleanup`, are errors.
+- `#pragma pack` with an alignment of 1, including `push` and `pop`.
+- `asm` only as the empty memory barrier or `"pause"`.
+
+### Building and debugging
+
+- **System headers:** kqcc reads the installed glibc and gcc headers.
+  Declarations that need an unsupported type are left out, and using one
+  is an error.
+- **gcc's command line:** kqcc accepts the
+  [options that builds usually pass](#usage) to gcc. Options that need
+  different code are errors.
+- **[Warnings](#warnings-and-errors)** with gcc's names, and errors that
+  mark the offending code and suggest names.
+- **Debugging** with [`-g`](HISTORY.md#step-93-line-information-with--g):
+  breakpoints, stepping and backtraces work in gdb, whether kqcc or gcc
+  links the program.
+- **[Linker](#linking-and-outputs):** combines objects, archives and shared
+  libraries into an executable without external tools.
+- **Parallel builds** of several files, which share scanned headers.
+- **[Incremental builds](#incremental-builds)** restore unchanged objects
+  and functions. They give the same bytes and messages as clean builds.
+- **[Statistics](HISTORY.md#profiling-kqcc)** with `--stats`.
+
+### Tested projects
+
+These build with [their own makefiles](HISTORY.md#step-96-upstream-makefiles)
+and no source changes, and pass the same tests as the gcc builds except
+for two files of CPython's gdb tests.
+
+| Project | What it needs |
+|---|---|
+| Git 2.49.0 | `make CC=kqcc`. All 30,746 tests pass. |
+| nginx 1.26.2 | `./configure --with-cc=kqcc` |
+| curl 8.11.1 | `./configure CC=kqcc --disable-shared` |
+| BusyBox 1.37.0 | SHA acceleration and `tc` turned off |
+| Redis 7.2.7 | `make CC="kqcc -std=gnu11" CFLAGS=-fno-pic MALLOC=libc` |
+| CPython 3.13.1 | [four adjustments](HISTORY.md#step-96-upstream-makefiles) |
+
+[Lua 5.4.8 and SQLite 3.50.4](CONTRIBUTING.md#real-programs) and
+[zlib 1.3.1 and bzip2 1.0.8](HISTORY.md#step-73-compression-programs-and-diagnostics)
+matched gcc as well.
+[10,000 random programs](HISTORY.md#step-97-10000-random-programs) behaved
+the same with kqcc, gcc and clang.
 
 ### Known limitations
 
-- This is not a conforming C11 implementation. In particular, complex
-  numbers, `_Atomic` and thread-local storage
-  are unsupported. Type qualifiers are accepted but not enforced.
-- Layout pragmas such as `#pragma pack` are rejected.
+- kqcc does not produce position-independent code, shared libraries or
+  static executables that use the C library. It does not read assembly.
+- This is not a complete C11 implementation. Complex numbers, `_Alignas`,
+  `<tgmath.h>` and parameters declared after the parameter list
+  (`int f(a) int a; {}`) are missing. For alignment, use
+  `__attribute__((aligned(N)))`.
+- 128-bit integers, vector types, `asm` with operands, nested functions and
+  empty structs are unsupported GNU extensions.
+- On `_Atomic` objects, `*=`, `/=`, `%=`, shifts and compound assignment to
+  floating-point or `_Bool` objects are errors, as is loading or storing a
+  whole record.
+- `#pragma pack` with other alignments and bit-fields in packed records are
+  errors. Automatic objects can be aligned to at most 16 bytes.
+- An anonymous member cannot start with a qualifier, as in
+  `const struct { int a; };`.
+- Conversions that discard a qualifier are accepted without a warning.
+- `-g` does not describe types and variables, so gdb cannot print them.
+- Some projects choose other code without `__GNUC__`.
 - A parameter list written `()` means no parameters, as `(void)` does. That is
   the C23 rule, and what gcc 15 and later do by default.
 - Expressions and statements may nest 10,000 levels deep. `a + b + c` counts
   as two levels.
-- The built-in linker produces fixed-address executables without stack
-  protectors. Avoid using them to process untrusted input. Read the
-  [security policy](SECURITY.md) before compiling untrusted sources.
+- Executables have a fixed address and no stack protector. Avoid using them
+  to process untrusted input. Read the [security policy](SECURITY.md) before
+  compiling untrusted sources.
 
 ## Requirements
 
 - x86-64 Linux. kqcc itself and the programs it produces run nowhere else.
-- The prebuilt compiler needs glibc 2.34 or newer and `libgcc_s.so.1`.
+- The prebuilt v0.1.0 needs glibc 2.34 or newer and `libgcc_s.so.1`.
   Building from source needs [Rust](https://www.rust-lang.org/tools/install)
   1.85 or newer.
 - System includes use the installed glibc and gcc development headers.
@@ -369,7 +263,8 @@ on your shell's `PATH` for future sessions.
 
 ## Build
 
-To build the same release from source, check out its tag.
+To build v0.1.0 from source, check out its tag. Without the `git checkout`
+line you get the current version.
 
 ```sh
 git clone https://github.com/KaroqDave/CompilerKQ.git
@@ -393,55 +288,74 @@ cargo install --path .
 ## Usage
 
 ```
-usage: kqcc [options] <file.c|file.o|file.a> ...
+usage: kqcc [options] <file.c|file.o|file.a|file.so> ...
 
 options:
   -o <output>    write to <output> (default: a.out, <file>.o or stdout)
   -E             preprocess only
   -c             write a relocatable ELF object without linking
-  -O0 -std=c11   select the default unoptimised C11 subset
+  -r             combine objects into one without resolving symbols
+  -O<level>      accepted, but kqcc does not optimise
+  -std=<name>    c99, c11 (default), c17, gnu99, gnu11 or gnu17
+  -g             write DWARF 5 line information (-g0 turns it off)
+  -x c           treat the following inputs as C, including - for stdin
   -pthread       define _REENTRANT for glibc thread support
-  -MMD           write Make dependencies for one -c input (omit system headers)
+  -MMD, -MD      also write Make dependencies for each -c input (-MMD omits
+                 system headers)
+  -MM, -M        only write Make dependencies, to stdout or a file
   -MF <path>     choose the dependency file (default: object path with .d)
   -MT <target>   set a Make target (-MQ quotes special characters)
   -MP            add empty rules for header dependencies
-  -ldl           link the system dynamic loading library
   -j <jobs>      maximum concurrent compilations (default: available CPUs)
-  -lm            link the system math library
-  -lz            link the system zlib compression library
-  -lresolv       link the system resolver library
+  -l <name>      link lib<name>.so or lib<name>.a
+  -L <dir>       search <dir> for libraries first
+  -rdynamic      export the program's symbols to shared libraries
+  -Wl,<option>   pass a linker option, such as -rpath,<dir> or --as-needed
   --start-group, --end-group  search enclosed archives until resolved
   -I <dir>       search <dir> before system headers
+  -iquote <dir>, -isystem <dir>, -idirafter <dir>  search for quoted names
+                 only, before or after the installed headers
+  -nostdinc      do not search the installed headers
+  -include <file>  include <file> before each source
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
-  --incremental <dir>  reuse objects, system headers and functions
+  @<file>        read more arguments from <file>
+  --incremental <dir>  reuse objects and functions
   --cache-limit <size>  remove the least recently used entries above a size
                  such as 500M or 2G
   --cache-report <dir>  show the size and use of a cache directory
   --cache-clean <dir>   remove entries that no current source can use
   --ripple       trace incremental dependencies and output changes
   --verify-objects  recompile and verify whole-object matches
+  -Wall, -Wextra, -W<name>, -Wno-<name>  choose the warnings
+  -Werror, -Werror=<name>  treat warnings as errors
+  -w             report no warnings
+  -fdiagnostics-color=<when>  auto, always or never
   --stats        report compilation times and counters on stderr
   -h, --help     show this help
   -V, --version  show the version
 ```
 
-Use `kqcc -std=c11 -O0 -MMD -MP -c src/app.c -o app.o` and put
-`-include app.d` in a GNU Makefile. Dependency output requires one
-source and `-c`. It includes user headers in first-seen order and
-omits installed system headers. `-MQ` escapes spaces, tabs, dollars and
-hash signs. `-MT` takes literal Make syntax. Unsupported filename
-characters, including newlines, colons and pattern wildcards, cause
-an error. Dependency builds preprocess again even with `--incremental`
-so the rule reflects the current includes.
+kqcc accepts most options that builds pass to gcc. `-O1` to `-O3`, `-Os` and
+`-Og` are accepted, but kqcc does not optimise and does not define
+`__OPTIMIZE__`. Options that need different code are errors, such as
+`-fPIC`, `-pie`, `-shared`, `-static`, `-S` and `-funsigned-char`. If a later
+option cancels one, as in `-fPIC -fno-pic`, kqcc accepts both.
 
-`-O0` and `-std=c11` select kqcc's usual C11 subset. Other optimisation
-levels, warning groups like `-Wall`, debugging flags like `-g` and
-`-Wl,-E` are unsupported. `-pthread` defines `_REENTRANT` and uses the
-thread functions in glibc 2.34 or newer. `-ldl` selects `libdl.so.2`.
+`-std` sets `__STDC_VERSION__`. The `gnu` modes also leave `__STRICT_ANSI__`
+undefined, define `linux` and `unix`, and turn off trigraphs. The mode does
+not restrict the syntax. Without `-std`, kqcc uses `c11`, while gcc uses a
+`gnu` mode. Projects that use functions such as `mkstemp` without asking for
+them need `-std=gnu11`.
+
+To track headers in a GNU Makefile, compile with `-MMD -MP -c` and put
+`-include app.d` in the Makefile. `-MMD` leaves out the installed headers,
+`-MD` includes them. `-MQ` escapes spaces, tabs, dollars and hash signs.
+`-MT` takes literal Make syntax. File names with newlines, colons or pattern
+wildcards cause an error.
 
 Quoted includes search the including file's directory first. Both forms then
-search `-I` directories in order, followed by the installed headers. `-E`
+search `-I`, `-isystem`, the installed headers and `-idirafter`, in that order. `-E`
 prints expanded tokens, including full system declarations, without line
 markers. Files are linked in command-line order. Use `-j1` for a serial
 build or set a limit such as `-j4` to compile up to four files at once.
@@ -459,6 +373,38 @@ kqcc main.c libhelper.a -o program
 With `-c`, each source produces a separate object in the current directory.
 Two files with the same output name are an error. With `-E`, results go to
 stdout in input order. In either mode, `-o` requires a single input.
+
+### Warnings and errors
+
+Errors show the source line with the offending part marked and, where it
+helps, a note or a suggestion. Compilation stops at the first error.
+
+```text
+a.c:2:12: error: use of undeclared variable 'cuont'; did you mean 'count'?
+    2 |     return cuont;
+      |            ^~~~~
+```
+
+[Warnings](HISTORY.md#step-91-warnings) have gcc's names and mostly its
+wording. `-Wall` enables:
+
+- `-Wunused`: unused variables, constants, functions, labels and values
+- `-Wreturn-type`: a function that can end without returning its value
+- `-Wparentheses` and `-Wdangling-else`: assignments used as conditions,
+  operators whose precedence is easily misread, and ambiguous `else`
+- `-Wformat`: arguments that do not match the format of `printf`, `scanf`
+  and functions with a `format` attribute
+- `-Wpointer-sign`: pointers that differ in the signedness of their target
+- `-Wchar-subscripts` and `-Wmain`
+
+`-Wextra` adds empty bodies and, with `-Wall`, unused parameters. Other gcc
+warnings that builds often ask for, such as `-Wshadow`, are accepted but
+never reported. An unknown `-W<name>` is an error. Installed headers and
+their macros are silent. kqcc prefers missing a warning to reporting valid
+code.
+
+Messages use colour on a terminal unless `NO_COLOR` is set.
+`-fdiagnostics-color` overrides this.
 
 ### Incremental builds
 
@@ -479,7 +425,9 @@ differs, when the header changed within two seconds of being read and on
 other filesystems. A direct single-source executable skips the
 whole-object check. Expanding `__DATE__` or `__TIME__` also rules out
 object restoration. The other caches can still help in these cases.
-Preprocessing with `-E` bypasses the disk cache.
+Preprocessing with `-E` bypasses the disk cache. Builds that write
+dependencies preprocess again, so that the rule shows the current includes.
+With `-g`, whole objects are reused but not single functions.
 
 The directory grows with the number of sources. Add `--cache-limit 2G` to
 a build to remove the sources that were used least recently whenever it
@@ -553,11 +501,20 @@ For circular references, `kqcc main.o --start-group first.a second.a --end-group
 searches the group until no new members are needed. Groups cannot nest.
 With no archive index, kqcc reads each member's ELF symbol table.
 
-The linker accepts kqcc objects and ordinary x86-64 gcc objects with
-supported sections and relocations. It resolves local and global symbols,
-direct calls, address constants and GOT-relative references. Thin archives,
-arbitrary shared libraries, weak definitions, TLS and constructor sections
-are unsupported. For these, compile with `-c` and use a system linker such
+`-l<name>` searches the `-L` directories and then the system directories for
+`lib<name>.so` or `lib<name>.a`. Use `-Wl,-rpath,<dir>` if a library is in
+another directory at run time. Symbols that a library also defines or uses
+are exported, so a program can replace `malloc`. `-rdynamic` exports all
+symbols, for example for plugins. kqcc does not check whether the shared
+libraries themselves miss symbols.
+
+The linker accepts kqcc objects and ordinary x86-64 gcc objects, including
+their thread-local storage and debugging information. Executables have
+section headers, so `strip` and `objdump` work on them. Common linker
+options work through `-Wl`, including `--as-needed`, `--whole-archive`,
+`-Bstatic` and `-Map`. Unknown ones are errors. Weak definitions,
+constructor sections, thin archives and objects for link-time optimisation
+are unsupported. For these, compile with `-c` and use a system linker, such
 as `gcc -no-pie main.o helper.o -o program`.
 
 Command-line arguments, including file paths, must be valid UTF-8.
@@ -583,14 +540,17 @@ to start compilation and stage atomic output replacements.
 | Types | [`src/types.rs`](src/types.rs) | Tracks object sizes, alignment, array bounds and struct members. |
 | Syntax tree | [`src/ast.rs`](src/ast.rs) | The tree of one function, as flat arrays that are reused for the next function. |
 | Code generator | [`src/codegen.rs`](src/codegen.rs) | Emits x86-64 machine code from the tree, plus the few instructions that call `main` and exit. |
+| Debugging information | [`src/dwarf.rs`](src/dwarf.rs), [`src/linker/debug.rs`](src/linker/debug.rs) | Writes line tables for `-g`. Joins the debug sections of all inputs and adds section headers and symbols to executables. |
+| Options | [`src/options.rs`](src/options.rs), [`src/options/`](src/options/) | Reads the command line in gcc's syntax. |
 | Dependency tracing | [`src/ripple.rs`](src/ripple.rs) | Tracks changes to expanded tokens, declarations and bodies and compares output bytes. |
-| Make dependencies | [`src/dependencies.rs`](src/dependencies.rs) | Writes rules for the source and user headers requested with `-MMD`. |
+| Make dependencies | [`src/dependencies.rs`](src/dependencies.rs) | Writes rules for the headers requested with `-MMD` and similar options. |
 | Function cache | [`src/codegen/cache.rs`](src/codegen/cache.rs) | Checks function inputs or resolved trees and restores code and references. |
 | ELF writer | [`src/elf.rs`](src/elf.rs) | Lays out executable code and, when needed, a separate writable data segment with zero-filled storage. |
 | Whole-object validation | [`src/preprocess/validation.rs`](src/preprocess/validation.rs) | Repeats include searches, checks input bytes and restores the object and warnings. |
 | Object writer | [`src/object.rs`](src/object.rs) | Emits ELF sections, symbols and relocations. |
 | Linker | [`src/linker.rs`](src/linker.rs), [`src/linker/`](src/linker/) | Reads ELF objects, extracts archive members on demand, resolves references and prepares dynamic imports. |
-| Diagnostics | [`src/diag.rs`](src/diag.rs) | Turns a byte offset into `file:line:col`, the source line and a caret. |
+| Diagnostics | [`src/diag.rs`](src/diag.rs), [`report.rs`](src/preprocess/report.rs), [`explain.rs`](src/parser/explain.rs) | Shows errors with the marked source line, notes, suggestions and colour. |
+| Warnings | [`src/warnings.rs`](src/warnings.rs), [`lints.rs`](src/parser/lints.rs), [`flow.rs`](src/parser/flow.rs), [`format.rs`](src/parser/format.rs), [`warn.rs`](src/preprocess/warn.rs) | Reads the warning options and looks for suspicious code while parsing. |
 
 There is no intermediate representation and no optimiser. Most functions are
 parsed, turned into machine code and forgotten before the next one is read.
