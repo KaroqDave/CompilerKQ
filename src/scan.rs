@@ -16,6 +16,18 @@ fn mask<const N: usize>(chunk: &[u8; 16], needles: &[u8; N]) -> u32 {
     }
 }
 
+/// One bit per space or control character, low bit first.
+fn blanks(chunk: &[u8; 16]) -> u32 {
+    // SAFETY: SSE2 is part of x86-64 and the array has 16 bytes.
+    unsafe {
+        let v = _mm_loadu_si128(chunk.as_ptr().cast());
+        _mm_movemask_epi8(_mm_cmpeq_epi8(
+            _mm_min_epu8(v, _mm_set1_epi8(b' ' as i8)),
+            v,
+        )) as u32
+    }
+}
+
 /// Length of the letters, digits and underscores at the start.
 #[inline]
 pub fn word_len(mut bytes: &[u8]) -> usize {
@@ -102,7 +114,8 @@ fn trigger(src: &[u8]) -> bool {
             | [b'%', b':' | b'>', ..]
             | [b'<', b':' | b'%', ..]
             | [b':', b'>', ..]
-            | [b'\\', b'\n' | b'\r', ..]
+            // Blanks can separate the backslash from the end of the line.
+            | [b'\\', ..=b' ', ..]
     )
 }
 
@@ -119,7 +132,7 @@ pub fn needs_preprocessing(mut src: &[u8]) -> bool {
             | mask(first, b"%") & mask(second, b":>")
             | mask(first, b"<") & mask(second, b":%")
             | mask(first, b":") & mask(second, b">")
-            | mask(first, b"\\") & mask(second, b"\n\r");
+            | mask(first, b"\\") & blanks(second);
         if hits != 0 {
             return true;
         }
@@ -180,7 +193,8 @@ mod tests {
             let prefix = &padding[padding.len() - i..];
             assert!(!needs_preprocessing(prefix));
             for marker in [
-                "#", "??", "__", "_L", "_P", "%:", "<:", "<%", ":>", "%>", "\\\n", "\\\r",
+                "#", "??", "__", "_L", "_P", "%:", "<:", "<%", ":>", "%>", "\\\n", "\\\r", "\\ \n",
+                "\\\t\n",
             ] {
                 let mut bytes = prefix.to_vec();
                 bytes.extend_from_slice(marker.as_bytes());

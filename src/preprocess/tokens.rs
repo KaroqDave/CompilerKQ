@@ -280,6 +280,9 @@ impl Lines {
                 let splice = if tail.is_empty() {
                     None
                 } else {
+                    // Like gcc, allow blanks between the backslash and the
+                    // end of the line.
+                    let part = part.trim_end_matches([' ', '\t', '\x0b', '\x0c']);
                     part.strip_suffix('\\')
                         .or_else(|| part.strip_suffix("??/").filter(|_| self.trigraphs))
                 };
