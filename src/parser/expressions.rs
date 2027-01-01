@@ -131,7 +131,11 @@ impl Parser<'_, '_> {
 
     pub(super) fn expr(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         let mut left = self.assignment(ast)?;
-        while self.eat(TokenKind::Comma)? {
+        while self.tok.kind == TokenKind::Comma {
+            let comma = self.bump()?.start;
+            if self.lints.is_some() {
+                self.lint_comma(ast, left, comma);
+            }
             let right = self.assignment(ast)?;
             let ty = self.types.decay(right.ty);
             left = self.node(
@@ -158,6 +162,9 @@ impl Parser<'_, '_> {
                 ));
             }
             self.bump()?;
+            if self.lints.is_some() && op.is_none() {
+                self.lint_target(left.id);
+            }
             let mut right = self.assignment(ast)?;
             let expr = if let Some(op) = op {
                 let (op, common) = match self.types[left.ty].kind {
@@ -190,6 +197,9 @@ impl Parser<'_, '_> {
             let field = left.bitfield;
             left = self.node(ast, expr, left.ty, 1 + left.height.max(right.height))?;
             left.bitfield = field;
+            if self.lints.is_some() && op.is_none() {
+                self.lint_assignment(left.id);
+            }
         }
         self.depth -= 1;
         Ok(left)
@@ -248,6 +258,9 @@ impl Parser<'_, '_> {
         };
         let then = self.cast(ast, ty, then)?;
         let other = self.cast(ast, ty, other)?;
+        if let Some(lints) = &mut self.lints {
+            lints.fold(self.tok.start);
+        }
         // Both arms determine the type, but a compile-time width check
         // must not introduce a relocation for the unused fallback.
         let result = match constants::integer(ast, cond.id) {
@@ -270,9 +283,16 @@ impl Parser<'_, '_> {
                 break;
             }
             self.enter()?;
-            let pos = self.bump()?.start;
+            if let Some(lints) = &mut self.lints {
+                lints.left_operand(self.tok.start);
+            }
+            let token = self.bump()?;
+            let pos = token.start;
             let right = self.binary(ast, prec + 1)?;
             self.depth -= 1;
+            if self.lints.is_some() {
+                self.lint_operator(ast, token, right);
+            }
             left = match op {
                 // Two plain ints require neither promotions nor conversions,
                 // and comparisons also have type int. Keep bit-field
@@ -298,6 +318,9 @@ impl Parser<'_, '_> {
                     // may refer to a disabled feature with no definition.
                     if let Some(n) = constants::integer(ast, a.id) {
                         if (n == 0) == matches!(op, Infix::LogicalAnd) {
+                            if let Some(lints) = &mut self.lints {
+                                lints.fold(self.tok.start);
+                            }
                             left = self.node(
                                 ast,
                                 Expr::Number(u64::from(n != 0), Width::Int),
@@ -559,11 +582,17 @@ impl Parser<'_, '_> {
                     }
                     break value;
                 }
+                if self.lints.is_some() {
+                    self.lint_unused(ast, value.id);
+                }
                 ast.add_stmt(Stmt::Expr(value.id))
             };
             self.pending_stmts.push(item);
         };
         self.in_stmt_expr = outer;
+        if let Some(lints) = &mut self.lints {
+            lints.nested_else = false;
+        }
         self.depth -= 1;
         self.expect(RBrace, "'}'")?;
         self.expect(RParen, "')'")?;
@@ -721,6 +750,9 @@ impl Parser<'_, '_> {
             PlusPlus | MinusMinus => return self.increment(ast, operand, tok, false),
             Bang => {
                 let v = self.truth(ast, operand, tok.start)?;
+                if let Some(lints) = &mut self.lints {
+                    lints.operator(self.tok.start, tok);
+                }
                 return self.node(
                     ast,
                     Expr::Unary(UnaryOp::LogicalNot, v.id, self.types[v.ty].width()),
@@ -799,6 +831,9 @@ impl Parser<'_, '_> {
                     self.bump()?;
                     let index = self.expr(ast)?;
                     self.expect(RBracket, "']'")?;
+                    if self.lints.is_some() {
+                        self.lint_subscript(tok.start, index);
+                    }
                     let address = self.operation(ast, BinaryOp::Add, value, index, tok.start)?;
                     value = self.deref(ast, address, tok.start)?;
                 }
@@ -903,6 +938,9 @@ impl Parser<'_, '_> {
                         let slot = local.slot;
                         self.bump()?;
                         let value = self.node(ast, Expr::Local(slot, Width::Int), Ty::INT, 0)?;
+                        if self.lints.is_some() {
+                            self.lint_use(self.text(tok), Some(value.id));
+                        }
                         if self.tok.kind == TokenKind::LParen {
                             return self.call(ast, value, tok);
                         }
@@ -1073,7 +1111,11 @@ impl Parser<'_, '_> {
                             self.mark_called(id);
                         }
                     }
-                    self.node(ast, expr, ty, 0)?
+                    let value = self.node(ast, expr, ty, 0)?;
+                    if self.lints.is_some() {
+                        self.lint_use(name, Some(value.id));
+                    }
+                    value
                 } else if is_call {
                     return Err(undeclared_call(tok.start, name));
                 } else {
@@ -1121,10 +1163,16 @@ impl Parser<'_, '_> {
         let value = self.result_value(result, token.start)?;
         let mut regs = Registers::arguments(value);
         let mut stack_words = 0usize;
+        let mut format = match &self.lints {
+            Some(_) => self.format_check(ast, callee.id),
+            None => None,
+        };
         if !self.eat(TokenKind::RParen)? {
             loop {
-                let pos = self.tok.start;
+                let first = self.tok;
+                let pos = first.start;
                 let mut arg = self.assignment(ast)?;
+                let form = arg.form;
                 let n = self.pending_exprs.len() - base;
                 if let Some(&param) = self.types.signature(ty).params.get(n) {
                     arg = self.convert(ast, param, arg, pos)?;
@@ -1140,6 +1188,9 @@ impl Parser<'_, '_> {
                         self.types.decay(arg.ty)
                     };
                     arg = self.cast(ast, promoted, arg)?;
+                }
+                if let Some(check) = &mut format {
+                    check.argument(self, ast, n, ParsedExpr { form, ..arg }, first);
                 }
                 height = height.max(1 + arg.height);
                 let abi = self.types.abi(arg.ty, pos)?;
@@ -1176,6 +1227,9 @@ impl Parser<'_, '_> {
                 ),
             ));
         }
+        if let Some(check) = format {
+            self.finish_format(&check);
+        }
         let args = ast.add_expr_list(&self.pending_exprs[base..]);
         self.pending_exprs.truncate(base);
         self.node(
@@ -1192,7 +1246,7 @@ impl ParsedExpr {
         matches!(self.form, Form::Place | Form::String)
     }
 
-    fn is_null(self, ast: &Ast) -> bool {
+    pub(super) fn is_null(self, ast: &Ast) -> bool {
         self.form == Form::NullCast
             || self.ty.integer() && constants::integer(ast, self.id) == Some(0)
     }

@@ -182,6 +182,11 @@ impl Validation {
             prefix.push(if *define { b'D' } else { b'U' });
             put(&mut prefix, arg.as_bytes());
         }
+        // The record also holds the warnings.
+        if let Some(key) = options.warnings.settings().key() {
+            prefix.push(b'W');
+            put(&mut prefix, &key);
+        }
         prefix.push(0);
         put(&mut prefix, src);
         let mut check = Self {

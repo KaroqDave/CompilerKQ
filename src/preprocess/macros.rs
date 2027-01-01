@@ -11,6 +11,7 @@ use crate::stats::Metric;
 #[derive(Default)]
 pub(super) struct Macros {
     pub(super) trace: Option<crate::ripple::Trace>,
+    pub(super) notes: Option<std::cell::RefCell<super::warn::Notes>>,
     definitions: HashMap<Spelling, (usize, Arc<Definition>)>,
     initials: [u64; 32],
     next_id: usize,
@@ -18,10 +19,17 @@ pub(super) struct Macros {
     undefined_builtins: HashSet<String>,
 }
 
-#[derive(PartialEq)]
 pub(super) struct Definition {
     parameters: Option<Parameters>,
     body: Vec<Part>,
+    system: bool,
+}
+
+// A definition means the same wherever it comes from.
+impl PartialEq for Definition {
+    fn eq(&self, other: &Self) -> bool {
+        self.parameters == other.parameters && self.body == other.body
+    }
 }
 
 impl Definition {
@@ -158,7 +166,11 @@ impl Macros {
                 parameter,
             });
         }
-        let definition = Arc::new(Definition { parameters, body });
+        let definition = Arc::new(Definition {
+            parameters,
+            body,
+            system,
+        });
         let redefinition =
             || Failure::at(name.loc, format!("redefinition of macro '{}'", name.text));
         if self.builtin(&name.text) {
@@ -455,6 +467,12 @@ struct Expansion<'a> {
 }
 
 impl Expansion<'_> {
+    // Declarations of a system header may still be dropped, so their
+    // attributes have no reliable position.
+    fn notes(&self) -> Option<&std::cell::RefCell<super::warn::Notes>> {
+        self.macros.notes.as_ref().filter(|_| !self.builtins.system)
+    }
+
     fn charge(&mut self, loc: Loc, bytes: usize) -> Result<(), Failure> {
         self.remaining = self
             .remaining
@@ -566,6 +584,11 @@ impl Expansion<'_> {
                     (part.text.as_bytes(), part.space, part.parameter).hash(&mut key);
                 }
                 trace.borrow_mut().expansion(loc, name, key.finish());
+            }
+            if let Some(notes) = &self.macros.notes {
+                notes
+                    .borrow_mut()
+                    .call(loc, def.system && def.parameters.is_some());
             }
             if depth >= MAX_DEPTH || item.hidden.len() >= MAX_DEPTH {
                 return Err(Failure::at(loc, "macro expansion is nested too deeply"));
@@ -696,7 +719,12 @@ impl Expansion<'_> {
                         hidden: call.hidden.clone(),
                     });
                 }
-            } else if !ignorable_attributes(&attributes) {
+            } else if ignorable_attributes(&attributes) {
+                if let Some(notes) = self.notes() {
+                    let at = self.builtins.position;
+                    notes.borrow_mut().attributes(&attributes, at);
+                }
+            } else {
                 // Keep unsupported attributes for -E. The declaration probe
                 // drops the whole system declaration, while the parser
                 // diagnoses the same token in user code.
@@ -708,6 +736,12 @@ impl Expansion<'_> {
                 });
             }
             return Ok(());
+        }
+        if def.body.is_empty() {
+            if let Some(notes) = self.notes() {
+                let at = self.builtins.position;
+                notes.borrow_mut().empty_macro(&call.token.text, at);
+            }
         }
         let start = out.len();
         let mut parts = def.body.iter().peekable();

@@ -99,7 +99,28 @@ impl Preprocessor<'_> {
     ) -> Result<T, String> {
         let storage = Spellings::default();
         let mut stream = Stream::new(self, &storage);
-        compile(Lexer::stream(&mut stream)).map_err(|e| stream.pp.render(&e))
+        let result = compile(Lexer::stream(&mut stream)).map_err(|e| stream.pp.render(&e))?;
+        stream.pp.check_failed()?;
+        Ok(result)
+    }
+}
+
+// Warnings. Offsets stay valid after the tokens themselves are gone.
+impl Stream<'_> {
+    pub fn checks(&self) -> bool {
+        self.pp.checks()
+    }
+
+    pub fn warn(&mut self, flag: crate::warnings::Flag, pos: u32, msg: &str) {
+        self.pp.warn(flag, pos, msg);
+    }
+
+    pub fn hints(&self, start: u32, end: u32) -> Vec<super::Hint> {
+        self.pp.hints(start, end)
+    }
+
+    pub fn in_main_file(&self, pos: u32) -> bool {
+        self.pp.in_main_file(pos)
     }
 }
 

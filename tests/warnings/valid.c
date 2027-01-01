@@ -1,0 +1,110 @@
+// Code that looks a little suspect, but that gcc accepts without a warning
+// as well.
+#include <assert.h>
+#include <ctype.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <setjmp.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define DEBUG 0
+#define TRACE(...) do { if (DEBUG) printf(__VA_ARGS__); } while (0)
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+
+static __attribute__((unused)) int spare(void) { return 1; }
+static int later(void) __attribute__((__unused__));
+static int later(void) { return 1; }
+static int unused_data __attribute__((unused)) = 3;
+static inline int helper(int n) { return n; }
+static void fail(const char *text, ...) __attribute__((noreturn, format(printf, 1, 2)));
+static void fail(const char *text, ...) {
+    va_list ap;
+    va_start(ap, text);
+    vprintf(text, ap);
+    va_end(ap);
+    exit(1);
+}
+_Noreturn static void stop(void) { abort(); }
+
+static int twice(int n) { return 2 * n; }
+static int (*const table[])(int) = {twice};
+static int is_odd(int n);
+static int is_even(int n) { return n == 0 || is_odd(n - 1); }
+static int is_odd(int n) { return n != 0 && is_even(n - 1); }
+
+int exits(int n) { if (n) return 1; exit(2); }
+int fails(int n) { if (n) return 1; fail("%d\n", n); }
+int all_cases(int n) { switch (n) { case 1: return 3; default: stop(); } }
+int asserts(int n) { assert(n && "positive"); abort(); }
+int forever(int n) { for (;;) if (n++ > 9) return 1; }
+int inner_break(int n) { while (1) { switch (n++) { case 1: break; case 9: return 1; } } }
+int both(int n) { if (n) { return 1; } else { return 2; } }
+int either(int n) { n ? exit(1) : abort(); }
+int backwards(int n) { goto middle; top: return n; middle: n++; goto top; }
+
+int locals(int n, int unused __attribute__((unused)), int dropped) {
+    (void)dropped;
+    int array[n], *p, sized;
+    p = array;
+    *p = 1;
+    p[sizeof sized - sizeof sized] = 2;
+    int __attribute__((unused)) a, b;
+    int chained, value;
+    chained = value = n;
+    int count = 0;
+    count++;
+    errno = 0;
+    jmp_buf env;
+    if (setjmp(env)) return 1;
+    extern int external(int);
+    return array[0] + chained + count;
+}
+
+int expressions(int n, int m, char *p, volatile int *port) {
+    *port;
+    (void)(n == 1);
+    n++, m--;
+    p++;
+    n ? printf("a") : printf("b");
+    TRACE("%d", n);
+    if ((n = m)) m++;
+    while ((n = m) != 0) m--;
+    if (n += m) m++;
+    for (n = m; n; n = m) m--;
+    n = (n && m) || n;
+    n = (n << 1) + m;
+    n = n + m * 2 - 1;
+    n = n | 1 | m;
+    n = MIN(n, m) & 1;
+    n = !n & (m == 1);
+    n = n && m == 1;
+    if (n) {
+        if (m) return 1;
+    } else
+        return 2;
+    if (n) for (; m; m--) ;
+    while (n--) ;
+    if (n) {}
+    return isdigit(*p) || isspace((unsigned char)*p) || p['a'];
+}
+
+void formats(char *s, size_t n, void *p, const unsigned char *bytes) {
+    short h = 1;
+    printf("%d %c %hd %hhu %%\n", h, 'a', h, *bytes);
+    printf("%zu %td %jd", n, s - s, (intmax_t)1);
+    printf("%" PRIu64 " %" PRId32 "\n", (uint64_t)1, (int32_t)1);
+    printf("%5.3d %-*.*s %+.2f %Lg", 1, 3, 4, s, 1.0f, 1.0L);
+    printf("%s %p %p", (const char *)bytes, p, (void *)s);
+    printf("%2$s %1$d", 1, s);
+    printf(n ? "%d" : "%u", 1);
+    printf("\x25s\t%d", s, 1);
+    printf("%x %lu", -1, 1L);
+    printf("%m");
+    sscanf(s, "%d %*s %3s %[^]a] %c %lf %zu", &(int){0}, s, s, s, &(double){0}, &n);
+    fprintf(stderr, "%s", strerror(errno));
+}
+
+int main(void) { printf("%d\n", table[0](helper(2)) + is_even(2)); }

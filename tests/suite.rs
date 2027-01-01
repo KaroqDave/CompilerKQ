@@ -3790,7 +3790,7 @@ fn dependency_options_protect_inputs_and_reject_unsupported_modes() {
         &["-MMD", "-c", "-MT"],
         &["-std=c17"],
         &["-O2"],
-        &["-Wall"],
+        &["-Wsuch-warning"],
     ] {
         let result = run(Command::new(KQCC)
             .current_dir(&dir)

@@ -19,6 +19,7 @@ mod ripple;
 mod scan;
 mod stats;
 mod types;
+mod warnings;
 
 use crate::hash::HashSet;
 use std::fs;
@@ -65,6 +66,9 @@ options:
   --cache-clean <dir>   remove entries that no current source can use
   --ripple       trace incremental dependencies and output changes
   --verify-objects  recompile and verify whole-object matches
+  -Wall, -Wextra, -W<name>, -Wno-<name>  choose the warnings
+  -Werror, -Werror=<name>  treat warnings as errors
+  -w             report no warnings
   --stats        report compilation times and counters on stderr
   -h, --help     show this help
   -V, --version  show the version";
@@ -276,8 +280,9 @@ fn compile(
     object: bool,
     mut cache: Option<&mut Cache<'_>>,
 ) -> Result<Product, Error> {
-    if cache.is_some() {
+    if let Some(cache) = &mut cache {
         lexer.record_input();
+        cache.parse_bodies = lexer.checks();
     }
     let mut parser = Metric::Parse.time(|| Parser::new(lexer))?;
     let mut codegen = Codegen::new();
@@ -518,7 +523,7 @@ fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
             println!("kqcc {}", env!("CARGO_PKG_VERSION"));
             return Ok(None);
         }
-        if matches!(arg.as_str(), "-O0" | "-std=c11") {
+        if matches!(arg.as_str(), "-O0" | "-std=c11") || pp.warnings.option(&arg)? {
             continue;
         } else if arg == "-pthread" {
             pthread = true;

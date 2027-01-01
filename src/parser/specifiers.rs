@@ -6,7 +6,7 @@ use super::*;
 pub(super) struct Storage {
     pub class: Option<TokenKind>,
     pub inline: bool,
-    noreturn: bool,
+    pub noreturn: bool,
 }
 
 impl Storage {
@@ -211,7 +211,12 @@ impl<'a> Parser<'a, '_> {
                         return Err(Error::at(self.tok.start, "multiple storage classes"));
                     }
                 }
-                KwConst | KwVolatile | KwRestrict => (),
+                KwConst => {
+                    if let Some(lints) = &mut self.lints {
+                        lints.constant = true;
+                    }
+                }
+                KwVolatile | KwRestrict => (),
                 KwSigned | KwUnsigned if sign.is_none() => sign = Some(self.tok.kind == KwUnsigned),
                 KwShort if !short && longs == 0 => short = true,
                 KwLong if !short && longs < 2 => longs += 1,

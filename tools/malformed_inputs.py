@@ -64,7 +64,8 @@ TOKENS = [
     b"__builtin_clzl(", b"CPU_SET(", b"({ unsigned long n = 1; n; })",
     b"__attribute__((packed))", b"int x __attribute__((packed));", b"struct __attribute__((__packed__)) X {",
     b"__attribute__((", b"__attribute__((unused, packed))", b"__aligned__(8)", b"aligned(64)", b"aligned(__alignof__(long))", b"__packed__",
-    b"__attribute__((aligned(2)))", b"asm volatile", b'("" ::: "memory")', b"asm",
+    b"__attribute__((aligned(2)))", b"__attribute__((unused))", b"__attribute__((format(printf, 1, 2)))",
+    b"__attribute__((format(printf, 9", b"__attribute__((noreturn))", b'printf("%*d%s', b'printf("%"', b'"%[', b"static int f(void);", b"asm volatile", b'("" ::: "memory")', b"asm",
     b"({ unsigned char tmp = 9; tmp < 32; })", b"({", b"; })", b"#include <alloca.h>\n",
     b"#define _FILE_OFFSET_BITS 64\n", b"#include <dirent.h>\n", b"#include <sys/resource.h>\n",
     b"__REDIRECT(", b"__REDIRECT_NTH(", b'__asm__("readdir64")', b"struct rlimit",
@@ -141,8 +142,10 @@ def main():
             with open(source, "wb") as f:
                 f.write(data)
             try:
+                # Warnings look at the program in their own way.
+                flags = ["-Wall", "-Wextra"] if number % 2 else []
                 result = subprocess.run(
-                    [args.kqcc, source, "-o", output], capture_output=True, timeout=30
+                    [args.kqcc, *flags, source, "-o", output], capture_output=True, timeout=30
                 )
                 status = result.returncode
                 panicked = b"panicked" in result.stderr

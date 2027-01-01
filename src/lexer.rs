@@ -170,6 +170,28 @@ impl<'a, 'input> Lexer<'a, 'input> {
         }
     }
 
+    /// Whether to look for anything that deserves a warning.
+    pub fn checks(&self) -> bool {
+        matches!(&self.input, Input::Stream(stream) if stream.checks())
+    }
+
+    pub fn warn(&mut self, flag: crate::warnings::Flag, pos: u32, msg: &str) {
+        if let Input::Stream(stream) = &mut self.input {
+            stream.warn(flag, pos, msg);
+        }
+    }
+
+    pub fn hints(&self, start: u32, end: u32) -> Vec<crate::preprocess::Hint> {
+        match &self.input {
+            Input::Stream(stream) => stream.hints(start, end),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn in_main_file(&self, pos: u32) -> bool {
+        matches!(&self.input, Input::Stream(stream) if stream.in_main_file(pos))
+    }
+
     pub fn bytes(&self, token: Token) -> &'a [u8] {
         let start = match &self.input {
             Input::Source => token.start,

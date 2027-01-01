@@ -77,6 +77,11 @@ Keep each test to one behaviour and name the file after it. Multi-file
 driver and linker checks belong in `tests/suite.rs`. The mixed-object tests
 link each combination with both kqcc and gcc.
 
+**Warnings** have their own harness in [`tests/warnings.rs`](tests/warnings.rs).
+A line of `tests/warnings/suspect.c` lists the warnings it deserves, and
+`valid.c` must stay silent. gcc has to agree with both. When a warning is
+in doubt, do not report it.
+
 ### Testing incremental changes
 
 Use the [traced edit](README.md#tracing-an-edit) for a quick check.

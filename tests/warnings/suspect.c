@@ -1,0 +1,120 @@
+// Each line that deserves warnings lists them. gcc must report the same.
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#define ZERO 0
+
+static int never_used(void) { return 1; } // 'never_used' defined but not used [-Wunused-function]
+static int never_defined(int); // 'never_defined' declared 'static' but never defined [-Wunused-function]
+static int recursive(int n) { return n ? recursive(n - 1) : 0; } // 'recursive' defined but not used [-Wunused-function]
+static int callback(int n, void *data __attribute__((unused))) { return n; } // 'callback' defined but not used [-Wunused-function]
+static int counter; // 'counter' defined but not used [-Wunused-variable]
+static const int limit = 3; // 'limit' defined but not used [-Wunused-const-variable=]
+static int *const fixed = 0; // 'fixed' defined but not used [-Wunused-const-variable=]
+static const int *moving; // 'moving' defined but not used [-Wunused-variable]
+__attribute__((format(printf, 2, 3))) void report(int level, const char *text, ...);
+
+int falls_off(int n) {
+    if (n) return 1;
+} // control reaches end of non-void function [-Wreturn-type]
+int missing_default(int n) {
+    switch (n) {
+    case 1: return 1;
+    case 2: return 2;
+    }
+} // control reaches end of non-void function [-Wreturn-type]
+int leaves_loop(int n) {
+    while (1) {
+        if (n++ > 3) break;
+    }
+} // control reaches end of non-void function [-Wreturn-type]
+int jumps_out(int n) {
+    if (n) goto out;
+    return 1;
+out:;
+} // control reaches end of non-void function [-Wreturn-type]
+
+int locals(int used, int unused) { // unused parameter 'unused' [-Wunused-parameter]
+    int a; // unused variable 'a' [-Wunused-variable]
+    int b = used, c = 2; // unused variable 'b' [-Wunused-variable]
+    int d; // variable 'd' set but not used [-Wunused-but-set-variable]
+    static int e; // unused variable 'e' [-Wunused-variable]
+    d = c;
+    for (int i = 0, j = 0; i < 3; i++) c++; // unused variable 'j' [-Wunused-variable]
+    {
+        int c = 1; // unused variable 'c' [-Wunused-variable]
+    }
+    used = 3;
+again: // label 'again' defined but not used [-Wunused-label]
+    return c;
+}
+void parameter(int n) { // parameter 'n' set but not used [-Wunused-but-set-parameter]
+    n = 2;
+}
+
+int parentheses(int n, int m) {
+    if (n = m) m++; // suggest parentheses around assignment used as truth value [-Wparentheses]
+    while (n = m) m--; // suggest parentheses around assignment used as truth value [-Wparentheses]
+    for (; n = m;) m--; // suggest parentheses around assignment used as truth value [-Wparentheses]
+    do m++; while (n = m); // suggest parentheses around assignment used as truth value [-Wparentheses]
+    m += n || m && n; // suggest parentheses around '&&' within '||' [-Wparentheses]
+    m += n << 1 + m; // suggest parentheses around '+' inside '<<' [-Wparentheses]
+    m += n - 1 >> m; // suggest parentheses around '-' inside '>>' [-Wparentheses]
+    m += n & m + 1; // suggest parentheses around '+' in operand of '&' [-Wparentheses]
+    m += n | m & 1; // suggest parentheses around arithmetic in operand of '|' [-Wparentheses]
+    m += n ^ m - 1; // suggest parentheses around arithmetic in operand of '^' [-Wparentheses]
+    m += n & m == 1; // suggest parentheses around comparison in operand of '&' [-Wparentheses]
+    m += n < 1 == m; // suggest parentheses around comparison in operand of '==' [-Wparentheses]
+    m += 0 < n < m; // comparisons like 'X<=Y<=Z' do not have their mathematical meaning [-Wparentheses]
+    m += !n & m; // suggest parentheses around operand of '!' or change '&' to '&&' or '!' to '~' [-Wparentheses]
+    if (n) // suggest explicit braces to avoid ambiguous 'else' [-Wdangling-else]
+        if (m) return 1;
+        else return 2;
+    return m;
+}
+
+void bodies(int n) {
+    if (n); // suggest braces around empty body in an 'if' statement [-Wempty-body]
+    if (n) n++;
+    else; // suggest braces around empty body in an 'else' statement [-Wempty-body]
+    do; // suggest braces around empty body in 'do' statement [-Wempty-body]
+    while (n);
+}
+
+void values(int n, int m) {
+    n == 1; // statement with no effect [-Wunused-value]
+    -n; // statement with no effect [-Wunused-value]
+    3; // statement with no effect [-Wunused-value]
+    n && m++; // value computed is not used [-Wunused-value]
+    n + m++; // value computed is not used [-Wunused-value]
+    n++, m == 1; // right-hand operand of comma expression has no effect [-Wunused-value]
+    m = (n + 1, 2); // left-hand operand of comma expression has no effect [-Wunused-value]
+}
+
+int subscripts(int *row, char *text) {
+    return row[*text]; // array subscript has type 'char' [-Wchar-subscripts]
+}
+
+struct point { int x, y; };
+void formats(char *s, long n, void *p, struct point *at) {
+    printf("%d", n); // format '%d' expects argument of type 'int', but argument 2 has type 'long int' [-Wformat=]
+    printf("%s", 1); // format '%s' expects argument of type 'char *', but argument 2 has type 'int' [-Wformat=]
+    printf("%s", p); // format '%s' expects argument of type 'char *', but argument 2 has type 'void *' [-Wformat=]
+    printf("%p", 3); // format '%p' expects argument of type 'void *', but argument 2 has type 'int' [-Wformat=]
+    printf("%f", 1); // format '%f' expects argument of type 'double', but argument 2 has type 'int' [-Wformat=]
+    printf("%zu", 1); // format '%zu' expects argument of type 'size_t', but argument 2 has type 'int' [-Wformat=]
+    printf("%lld", n); // format '%lld' expects argument of type 'long long int', but argument 2 has type 'long int' [-Wformat=]
+    printf("%s", at); // format '%s' expects argument of type 'char *', but argument 2 has type 'struct point *' [-Wformat=]
+    printf("%d %d", 1); // format '%d' expects a matching 'int' argument [-Wformat=]
+    printf("%d", 1, 2); // too many arguments for format [-Wformat-extra-args]
+    printf(""); // zero-length gnu_printf format string [-Wformat-zero-length]
+    printf("a\0b"); // embedded '\0' in format [-Wformat-contains-nul]
+    printf("%"); // spurious trailing '%' in format [-Wformat=]
+    printf("%y"); // unknown conversion type character 'y' in format [-Wformat=]
+    printf("%*d", n, 1); // field width specifier '*' expects argument of type 'int', but argument 2 has type 'long int' [-Wformat=]
+    fprintf(stderr, "%d", s); // format '%d' expects argument of type 'int', but argument 3 has type 'char *' [-Wformat=]
+    sscanf(s, "%d", &n); // format '%d' expects argument of type 'int *', but argument 3 has type 'long int *' [-Wformat=]
+    report(ZERO, "%d", s); // format '%d' expects argument of type 'int', but argument 3 has type 'char *' [-Wformat=]
+}
+
+static int main(void) { return 0; } // 'main' is normally a non-static function [-Wmain] // 'main' defined but not used [-Wunused-function]

@@ -161,6 +161,9 @@ impl<'a> Parser<'a, '_> {
             if !self.starts_type() {
                 return Err(self.unexpected("a function"));
             }
+            if let Some(lints) = &mut self.lints {
+                lints.start(self.tok.start);
+            }
             let mut spec = Storage::default();
             let base = self.specifiers(ast, Some(&mut spec))?;
             let storage = spec.class;
@@ -185,6 +188,9 @@ impl<'a> Parser<'a, '_> {
                 spec.check_function(is_function, token.start)?;
                 if !typedef {
                     self.file_name(token, storage == Some(TokenKind::KwStatic))?;
+                    if self.lints.is_some() {
+                        self.lint_file_scope(token, ty, &spec);
+                    }
                 }
                 if typedef {
                     self.add_typedef(token, ty)?;
@@ -507,6 +513,9 @@ impl<'a> Parser<'a, '_> {
             }
         }
         self.bump()?;
+        if let Some(lints) = &mut self.lints {
+            lints.function_body();
+        }
         let va_save = if self.variadic {
             Some(self.reserve(176, 16, token.start)?)
         } else {
@@ -522,6 +531,9 @@ impl<'a> Parser<'a, '_> {
             effects.declares = false;
         }
         let mut body = self.block_items(ast)?;
+        if self.lints.is_some() {
+            self.lint_return(ast, name, body);
+        }
         if !bounds.is_empty() {
             bounds.extend_from_slice(ast.stmt_list(body));
             body = ast.add_stmt_list(&bounds);
@@ -541,6 +553,9 @@ impl<'a> Parser<'a, '_> {
         }
         self.bump()?;
         self.finish_labels(ast)?;
+        if self.lints.is_some() {
+            self.lint_labels();
+        }
         self.function_name = None;
         self.pop_scope();
         Ok(Definition::Parsed(Function {
@@ -778,7 +793,10 @@ impl<'a> Parser<'a, '_> {
                     return Err(Error::at(pos, "unsupported record parameter layout"));
                 }
                 let local = if let Some(token) = param {
-                    self.add_local(token, self.locals.len() as Slot + 1, ty)?;
+                    if self.lints.is_some() {
+                        self.lint_parameter(pos);
+                    }
+                    self.add_name(token, self.locals.len() as Slot + 1, ty, true)?;
                     Some(self.locals.len() - 1)
                 } else {
                     None
@@ -824,6 +842,9 @@ impl<'a> Parser<'a, '_> {
                 self.tok.kind,
                 TokenKind::KwConst | TokenKind::KwVolatile | TokenKind::KwRestrict
             ) {
+                if let (Some(lints), TokenKind::KwConst) = (&mut self.lints, self.tok.kind) {
+                    lints.constant_pointer = true;
+                }
                 self.bump()?;
             }
         }
@@ -947,6 +968,9 @@ impl<'a> Parser<'a, '_> {
 
     pub(super) fn declaration(&mut self, ast: &mut Ast) -> Result<StmtId, Error> {
         let mut storage = Storage::default();
+        if let Some(lints) = &mut self.lints {
+            lints.start(self.tok.start);
+        }
         let base = self.specifiers(ast, Some(&mut storage))?;
         let typedef = storage.class == Some(TokenKind::KwTypedef);
         let external = storage.class == Some(TokenKind::KwExtern);
@@ -966,6 +990,9 @@ impl<'a> Parser<'a, '_> {
         loop {
             let (token, ty) = self.derived(ast, base, &mut Declarator::Local)?;
             let token = token.ok_or_else(|| self.unexpected("a variable name"))?;
+            if self.lints.is_some() {
+                self.lint_local(token.start);
+            }
             if self.types.variably_modified(ty) {
                 if self.in_stmt_expr {
                     return Err(Error::at(

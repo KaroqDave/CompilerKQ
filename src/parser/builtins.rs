@@ -240,6 +240,9 @@ impl Parser<'_, '_> {
                         "va_start requires the last named parameter",
                     ));
                 }
+                if self.lints.is_some() {
+                    self.lint_use(self.text(last), None);
+                }
                 Expr::VaStart(list.id)
             }
             "__builtin_va_copy" => {
