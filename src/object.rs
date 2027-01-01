@@ -88,7 +88,7 @@ pub fn relocatable(
             DataRef::Symbol(_) => (STT_OBJECT, UNDEF, 0, 0),
             DataRef::ThreadBytes(at) => (STT_TLS, TDATA, at, size),
             DataRef::Thread(_) => (STT_TLS, UNDEF, 0, 0),
-            DataRef::Function(_) => unreachable!("object symbol"),
+            DataRef::Function(_) | DataRef::Label(_) => unreachable!("object symbol"),
         };
         (name, kind, section, value as usize, size as usize)
     });
@@ -186,7 +186,7 @@ pub fn relocatable(
         DataRef::Zero(at) => (u32::from(BSS), i64::from(at)),
         // A use before a later definition still refers to the same symbol.
         DataRef::Symbol(i) | DataRef::Thread(i) => (indices[names.len() + i as usize], 0),
-        DataRef::ThreadBytes(_) => unreachable!("a definition"),
+        DataRef::ThreadBytes(_) | DataRef::Label(_) => unreachable!("not a reference"),
         DataRef::Function(id) => (indices[id.0 as usize], 0),
     };
     for &(at, target) in addresses {

@@ -28,6 +28,18 @@ struct Initializer {
     flexible: bool,
     height: u16,
     end: u32,
+    range: Option<Range>,
+}
+
+/// A GNU C designator [first ... last]. Parse the initializer for the first
+/// element, then repeat its stores for the others.
+#[derive(Clone, Copy)]
+struct Range {
+    stores: usize,
+    path: usize,
+    first: Object,
+    count: u32,
+    pos: u32,
 }
 
 impl Initializer {
@@ -408,6 +420,7 @@ impl Parser<'_, '_> {
         while !self.eat(TokenKind::RBrace)? {
             let pos = self.tok.start;
             let designated = matches!(self.tok.kind, TokenKind::Dot | TokenKind::LBracket);
+            list.range = None;
             let target = if designated {
                 list.path.truncate(base);
                 self.designation(ast, list, root)?
@@ -427,6 +440,7 @@ impl Parser<'_, '_> {
                 }
                 next.ok_or_else(|| Error::at(pos, "excess element in initializer"))?
             };
+            let range = list.range.take();
             if self.tok.kind == TokenKind::LBrace {
                 self.braces(ast, list, target)?;
             } else {
@@ -441,6 +455,9 @@ impl Parser<'_, '_> {
                 list.end = list.end.max(target.offset + size);
                 list.stores.push(store);
             }
+            if let Some(range) = range {
+                self.repeat(ast, list, range)?;
+            }
             first = false;
             if !self.eat(TokenKind::Comma)? || (aggregate && list.path.len() == base) {
                 self.expect(TokenKind::RBrace, "'}'")?;
@@ -449,6 +466,59 @@ impl Parser<'_, '_> {
         }
         list.path.truncate(base);
         self.depth -= 1;
+        Ok(())
+    }
+
+    fn repeat(
+        &self,
+        ast: &Ast,
+        list: &mut Initializer,
+        Range {
+            stores,
+            path,
+            first,
+            count,
+            pos,
+        }: Range,
+    ) -> Result<(), Error> {
+        let size = self.types[first.ty].size;
+        let added = list.stores.len() - stores;
+        // GNU C evaluates the value once, and an initializer that is not
+        // constant can have effects.
+        let constant = |s: &Store| s.value.is_none_or(|id| constants::constant(ast, id));
+        if !list.stores[stores..].iter().all(constant) {
+            return Err(Error::at(
+                pos,
+                "an array range requires a constant initializer",
+            ));
+        }
+        if added.saturating_mul(count as usize) > 1 << 20 {
+            return Err(Error::at(pos, "array range is too large"));
+        }
+        let unions: Vec<_> = list
+            .unions
+            .iter()
+            .filter(|((_, at), _)| (first.offset..first.offset + size).contains(at))
+            .map(|(&key, &member)| (key, member))
+            .collect();
+        for i in 1..count {
+            let shift = i * size;
+            for &((ty, at), member) in &unions {
+                list.unions.insert((ty, at + shift), member);
+            }
+            for store in stores..stores + added {
+                let Store { target, value, pos } = list.stores[store];
+                let offset = target.offset + shift;
+                let target = Object { offset, ..target };
+                list.stores.push(Store { target, value, pos });
+            }
+        }
+        // Further members without a designator belong to the last element.
+        for (parent, _) in &mut list.path[path..] {
+            parent.offset += (count - 1) * size;
+        }
+        // A later designator can store into any of the elements again.
+        list.end = list.end.max(first.offset + count * size);
         Ok(())
     }
 
@@ -549,19 +619,17 @@ impl Parser<'_, '_> {
                 if !matches!(self.types[target.ty].kind, Kind::Array(..)) {
                     return Err(Error::at(pos, "index designator requires an array"));
                 }
-                let start = self.tok.start;
-                let expr = self.assignment(ast)?;
-                let index = constants::integer(ast, expr.id)
-                    .filter(|&n| expr.ty.integer() && n >= 0)
-                    .ok_or_else(|| {
-                        Error::at(
-                            start,
-                            "array designator must be a nonnegative integer constant",
-                        )
-                    })?;
-                let index = u32::try_from(index)
-                    .map_err(|_| Error::at(pos, "array designator is out of bounds"))?;
+                let index = self.designated_index(ast, pos)?;
+                let last = if self.eat(TokenKind::Ellipsis)? {
+                    Some(self.designated_index(ast, pos)?)
+                } else {
+                    None
+                };
                 self.expect(TokenKind::RBracket, "']'")?;
+                if let Some(last) = last {
+                    target = self.range(list, target, index, last, pos)?;
+                    continue;
+                }
                 index
             } else {
                 break;
@@ -572,6 +640,53 @@ impl Parser<'_, '_> {
         }
         self.expect(TokenKind::Assign, "'='")?;
         Ok(target)
+    }
+
+    fn designated_index(&mut self, ast: &mut Ast, pos: u32) -> Result<u32, Error> {
+        let start = self.tok.start;
+        let expr = self.assignment(ast)?;
+        let index = constants::integer(ast, expr.id)
+            .filter(|&n| expr.ty.integer() && n >= 0)
+            .ok_or_else(|| {
+                Error::at(
+                    start,
+                    "array designator must be a nonnegative integer constant",
+                )
+            })?;
+        u32::try_from(index).map_err(|_| Error::at(pos, "array designator is out of bounds"))
+    }
+
+    fn range(
+        &self,
+        list: &mut Initializer,
+        array: Object,
+        first: u32,
+        last: u32,
+        pos: u32,
+    ) -> Result<Object, Error> {
+        if last < first {
+            return Err(Error::at(pos, "empty array range"));
+        }
+        if list.range.is_some() {
+            return Err(Error::at(
+                pos,
+                "only one array range per designation is supported",
+            ));
+        }
+        let stores = list.stores.len();
+        let bounds = || Error::at(pos, "array designator is out of bounds");
+        self.child(list, array, last, pos)?.ok_or_else(bounds)?;
+        let (_, next) = list.path.pop().expect("selected element");
+        let object = self.child(list, array, first, pos)?.ok_or_else(bounds)?;
+        list.path.last_mut().expect("selected element").1 = next;
+        list.range = Some(Range {
+            stores,
+            path: list.path.len(),
+            first: object,
+            count: last - first + 1,
+            pos,
+        });
+        Ok(object)
     }
 
     fn child(

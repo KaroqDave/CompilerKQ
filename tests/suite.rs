@@ -1819,6 +1819,22 @@ fn incremental_builds_follow_edits_to_gnu_extensions() {
             "int f(void) { return u\"ab\"[1]; } int g(void) { return *\"z\"; }",
         ),
         (
+            "int f(int n) { static void *t[] = {&&a, &&b}; goto *t[n]; a: return 1; b: return 2; }",
+            "int f(int n) { static void *t[] = {&&b, &&a}; goto *t[n]; a: return 1; b: return 2; }",
+        ),
+        (
+            "int f(int n) { static void *t[] = {&&a, &&b}; goto *t[n]; a: n++; b: return n; }",
+            "int f(int n) { static void *t[] = {&&a, &&b}; goto *t[n]; a: n += 300; b: return n; }",
+        ),
+        (
+            "int n; void f(void **p) { *p = &&a; goto *p[n]; a: n = 1; }",
+            "int n; void f(void **p) { *p = &&b; goto *p[n]; a: n = 1; b: n = 2; }",
+        ),
+        (
+            "int f(int n) { switch (n) { case 1 ... 5: return 1; } return 0; }",
+            "int f(int n) { switch (n) { case 1 ... 6: return 1; } return 0; }",
+        ),
+        (
             "typedef int T; int f(long a, T *r) { return __builtin_add_overflow(a, 1, r); }",
             "typedef unsigned T; int f(long a, T *r) { return __builtin_add_overflow(a, 1, r); }",
         ),

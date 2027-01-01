@@ -82,6 +82,8 @@ pub struct Parser<'a, 'input> {
     labels: HashMap<&'a str, NamedLabel>,
     // A forward goto can allocate a label ID before its definition.
     label_definitions: usize,
+    // Numbers references to labels across the whole translation unit.
+    label_references: u32,
     /// Current nesting, checked against `MAX_DEPTH`.
     depth: u32,
 
@@ -96,6 +98,7 @@ struct Switch {
     pos: u32,
     width: Width,
     cases: Option<u32>,
+    ranges: bool,
     default: Option<u32>,
 }
 
@@ -220,6 +223,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             case_values: Default::default(),
             labels: HashMap::default(),
             label_definitions: 0,
+            label_references: 0,
             depth: 0,
             declarators: Default::default(),
             pending_exprs: Vec::new(),
@@ -436,6 +440,33 @@ impl<'a, 'input> Parser<'a, 'input> {
         self.resolve_vla_jumps(ast)
     }
 
+    /// GNU C `&&label`, including for a label further on.
+    fn label_address(&mut self, ast: &mut Ast) -> Result<Expr, Error> {
+        let pos = self.bump()?.start;
+        let name = self.expect(TokenKind::Ident, "a label name")?;
+        if self.scopes.is_empty() {
+            return Err(Error::at(pos, "a label address requires a function"));
+        }
+        let label = self.named_label(ast, name, false)?;
+        let known = ast.label_references.iter().find(|r| r.1 == label);
+        let number = known.map_or(self.label_references, |r| r.0);
+        if known.is_none() {
+            self.label_references += 1;
+            ast.label_references.push((number, label));
+        }
+        Ok(Expr::LabelAddress(label, number))
+    }
+
+    fn computed_goto(&mut self, ast: &mut Ast) -> Result<Stmt, Error> {
+        let start = self.bump()?.start;
+        let target = self.expr(ast)?;
+        self.expect(TokenKind::Semi, "';'")?;
+        let pointer = self.types.pointer(Ty::VOID);
+        let target = self.convert(ast, pointer, target, start)?;
+        self.vlas.computed.get_or_insert(start);
+        Ok(Stmt::GotoAddress(target.id))
+    }
+
     fn named_label(&mut self, ast: &mut Ast, tok: Token, define: bool) -> Result<u32, Error> {
         let name = self.text(tok);
         let label = self.labels.entry(name).or_insert_with(|| NamedLabel {
@@ -477,6 +508,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             pos,
             width,
             cases: None,
+            ranges: false,
             default: None,
         });
         let outer_break = self.vlas.break_to;
@@ -514,27 +546,43 @@ impl<'a, 'input> Parser<'a, 'input> {
             }
         } else {
             let start = self.tok.start;
-            let expr = self.assignment(ast)?;
-            let Some(value) = constants::integer(ast, expr.id).filter(|_| expr.ty.integer()) else {
-                return Err(Error::at(
-                    start,
-                    "expected an integer constant expression after 'case'",
-                ));
+            let value = self.case_value(ast)?;
+            let last = if self.eat(TokenKind::Ellipsis)? {
+                Some(self.case_value(ast)?)
+            } else {
+                None
             };
             let switch = self.switch.as_mut().expect("inside a switch");
             // The converted case value must match the register representation
             // of the promoted controlling expression, including for negatives.
-            let value = constants::narrow(value, switch.width).expect("integer switch type");
-            let value = if switch.width.scalar().wide() {
-                value as u64
-            } else {
-                value as u32 as u64
+            let narrow = |n| constants::narrow(n, switch.width).expect("integer switch type");
+            let value = narrow(value);
+            let span = last.map_or(0, |last| narrow(last) - value);
+            let Ok(span) = u64::try_from(span) else {
+                return Err(Error::at(start, "empty case range"));
             };
-            if !self.case_values.insert((switch.pos, value)) {
+            let wide = switch.width.scalar().wide();
+            let bits = |n| if wide { n as u64 } else { n as u32 as u64 };
+            let value = bits(value);
+            let mut duplicate = !self.case_values.insert((switch.pos, value));
+            switch.ranges |= span != 0;
+            if switch.ranges {
+                // Two ranges overlap if one contains the start of the other.
+                let distance = |from: u64, to: u64| bits(i128::from(to.wrapping_sub(from)));
+                let mut next = switch.cases;
+                while let Some(case) = next.map(|i| &ast.cases[i as usize]) {
+                    duplicate |= distance(case.value, value) <= case.span
+                        || distance(value, case.value) <= span;
+                    next = case.next;
+                }
+            }
+            if duplicate {
                 return Err(Error::at(start, "duplicate case value"));
             }
             ast.cases.push(crate::ast::Case {
                 value,
+                span,
+                wide,
                 label,
                 next: switch.cases,
             });
@@ -542,6 +590,19 @@ impl<'a, 'input> Parser<'a, 'input> {
         }
         self.expect(TokenKind::Colon, "':'")?;
         Ok(Stmt::Label(label, self.stmt(ast)?))
+    }
+
+    fn case_value(&mut self, ast: &mut Ast) -> Result<i128, Error> {
+        let start = self.tok.start;
+        let expr = self.assignment(ast)?;
+        constants::integer(ast, expr.id)
+            .filter(|_| expr.ty.integer())
+            .ok_or_else(|| {
+                Error::at(
+                    start,
+                    "expected an integer constant expression after 'case'",
+                )
+            })
     }
 
     /// Leave the closing brace current so the cache can capture exactly
@@ -709,6 +770,9 @@ impl<'a, 'input> Parser<'a, 'input> {
             TokenKind::KwCase | TokenKind::KwDefault => self.case_stmt(ast)?,
             TokenKind::KwGoto => {
                 self.bump()?;
+                if self.tok.kind == TokenKind::Star {
+                    return self.computed_goto(ast).map(|stmt| ast.add_stmt(stmt));
+                }
                 let name = self.expect(TokenKind::Ident, "a label name")?;
                 self.expect(TokenKind::Semi, "';'")?;
                 let id = self.named_label(ast, name, false)?;

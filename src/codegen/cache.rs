@@ -606,7 +606,9 @@ impl<'a> Cache<'a> {
                                 .push(u8::from(matches!(target, DataRef::Zero(_))));
                             self.targets.extend(n.to_le_bytes());
                         }
-                        DataRef::ThreadBytes(_) => unreachable!("a definition"),
+                        DataRef::ThreadBytes(_) | DataRef::Label(_) => {
+                            unreachable!("not an operand")
+                        }
                         DataRef::Symbol(_) | DataRef::Function(_) | DataRef::Thread(_) => {
                             self.targets.push(match target {
                                 DataRef::Function(_) => 3,

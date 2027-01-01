@@ -58,6 +58,7 @@ pub struct Codegen {
     labels: Vec<Option<usize>>,
     /// Jumps to fill in at the end of the function.
     jumps: Vec<(usize, Label)>,
+    label_offsets: crate::hash::HashMap<u32, (FuncId, u32)>,
     loops: Vec<Loop>,
     result: ResultValue,
     va_start: Option<abi::VaStart>,
@@ -85,6 +86,7 @@ impl Codegen {
             too_large: false,
             labels: Vec::new(),
             jumps: Vec::new(),
+            label_offsets: Default::default(),
             loops: Vec::new(),
             result: ResultValue {
                 abi: Abi {
@@ -117,6 +119,31 @@ impl Codegen {
             Metric::Codegen.time(|| self.generate(func, ast));
         }
         self.record_function(func.id, start);
+        // Generated and reused code both end with the offsets of labels.
+        let count = ast.label_references.len();
+        let table = self.asm.code.len() - 4 * count;
+        for (i, &(reference, _)) in ast.label_references.iter().enumerate() {
+            let at = table + 4 * i;
+            let offset = u32::from_le_bytes(self.asm.code[at..at + 4].try_into().unwrap());
+            self.label_offsets.insert(reference, (func.id, offset));
+        }
+    }
+
+    // Static objects refer to a label relative to its function. An inline
+    // function without an external definition has no code to refer to.
+    fn resolve_labels(&self, data: &mut Data) {
+        for pointers in [&mut data.pointers, &mut data.thread.pointers] {
+            pointers.retain_mut(|(_, target, addend)| {
+                if let DataRef::Label(reference) = *target {
+                    let Some(&(func, offset)) = self.label_offsets.get(&reference) else {
+                        return false;
+                    };
+                    *target = DataRef::Function(func);
+                    *addend += i64::from(offset);
+                }
+                true
+            });
+        }
     }
 
     fn record_function(&mut self, id: FuncId, start: usize) {
@@ -128,6 +155,7 @@ impl Codegen {
     }
 
     fn generate(&mut self, func: &Function, ast: &Ast) {
+        let start = self.asm.code.len();
         self.prologue(func);
         self.alloca_floor = ast.has_alloca.then(|| -(func.frame_size as Slot) - 8);
         if let Some(slot) = self.alloca_floor {
@@ -158,12 +186,18 @@ impl Codegen {
             let target = self.labels[label.0 as usize].expect("every label is placed");
             self.patch(at, target);
         }
+        for &(_, label) in &ast.label_references {
+            let target = self.labels[label as usize].expect("every label is placed");
+            let offset = (target - start) as u32;
+            self.asm.code.extend(offset.to_le_bytes());
+        }
         self.labels.clear();
         debug_assert!(self.loops.is_empty() && self.pushed == 0);
     }
 
     /// Call after the last function. `main` must have been generated.
-    pub fn finish(mut self, main: FuncId, data: Data) -> Result<Image, Error> {
+    pub fn finish(mut self, main: FuncId, mut data: Data) -> Result<Image, Error> {
+        self.resolve_labels(&mut data);
         // Only a standalone executable needs its own entry point. The kernel
         // starts us with an aligned stack and no outer stack frame.
         let entry = self.asm.code.len();
@@ -194,11 +228,12 @@ impl Codegen {
     /// definitions in other translation units.
     pub fn object(
         self,
-        data: Data,
+        mut data: Data,
         names: &[&str],
         globals: &[(&str, DataRef, u32)],
     ) -> Result<Vec<u8>, Error> {
         self.check_size()?;
+        self.resolve_labels(&mut data);
         crate::object::relocatable(
             self.asm.code,
             &self.funcs,
@@ -375,8 +410,17 @@ impl Codegen {
                 while let Some(index) = cases {
                     let case = &ast.cases[index as usize];
                     self.asm.mov_bits(Reg::Rcx, case.value);
-                    self.asm.cmp(Reg::Rax, Reg::Rcx, true);
-                    self.jump_if(Cond::Equal, Label(case.label));
+                    if case.span == 0 {
+                        self.asm.cmp(Reg::Rax, Reg::Rcx, true);
+                        self.jump_if(Cond::Equal, Label(case.label));
+                    } else {
+                        // Values below the range wrap around to large ones.
+                        self.asm.mov64(Reg::Rdx, Reg::Rax);
+                        self.asm.sub(Reg::Rdx, Reg::Rcx, case.wide);
+                        self.asm.mov_bits(Reg::Rcx, case.span);
+                        self.asm.cmp(Reg::Rdx, Reg::Rcx, true);
+                        self.jump_if(Cond::BelowOrEqual, Label(case.label));
+                    }
                     cases = case.next;
                 }
                 self.jump(default.map_or(end, Label));
@@ -388,6 +432,10 @@ impl Codegen {
                 self.stmt(ast, body);
             }
             Stmt::Goto(label) => self.jump(Label(label)),
+            Stmt::GotoAddress(target) => {
+                self.expr(ast, target);
+                self.asm.code.extend([0xFF, 0xE0]); // jmp rax
+            }
             Stmt::Break => {
                 let to = self
                     .loops
@@ -513,6 +561,11 @@ impl Codegen {
                 if let Some(recording) = &mut self.recording {
                     recording.address(at, id);
                 }
+            }
+            Expr::LabelAddress(label, _) => {
+                self.asm.code.extend([0x48, 0x8D, 0x05]); // lea rax, [rip + label]
+                self.jumps.push((self.asm.code.len(), Label(label)));
+                self.asm.code.extend([0; 4]);
             }
             Expr::FrameAddress => self.asm.mov64(Reg::Rax, Reg::Rbp),
             Expr::AtomicUpdate(op, address, value, width) => {

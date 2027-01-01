@@ -94,9 +94,7 @@ pub fn executable(image: Image, symbols: &[DataRef]) -> Result<Vec<u8>, Error> {
                             .expect("defined function")
                             .start as u64
                 }
-                DataRef::Symbol(_) | DataRef::Thread(_) | DataRef::ThreadBytes(_) => {
-                    unreachable!("these symbols require linking")
-                }
+                _ => unreachable!("these references require linking"),
             }
     };
     for (at, target) in addresses {

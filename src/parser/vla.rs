@@ -11,6 +11,8 @@ pub(super) struct Vlas<'a> {
     // declarations until all labels are defined. Index zero is the root.
     declarations: Vec<(usize, Option<Slot>)>,
     jumps: Vec<(&'a str, u32, usize, StmtId)>,
+    // Position of the first computed goto.
+    pub computed: Option<u32>,
 }
 
 impl Vlas<'_> {
@@ -18,6 +20,7 @@ impl Vlas<'_> {
         self.declarations.clear();
         self.jumps.clear();
         self.active = 0;
+        self.computed = None;
     }
 
     pub fn enter(&mut self, saved: Option<Slot>) {
@@ -54,6 +57,17 @@ impl<'a> Parser<'a, '_> {
     }
 
     pub(super) fn resolve_vla_jumps(&self, ast: &mut Ast) -> Result<(), Error> {
+        // How far to restore the stack depends on the label.
+        if let Some(pos) = self
+            .vlas
+            .computed
+            .filter(|_| !self.vlas.declarations.is_empty())
+        {
+            return Err(Error::at(
+                pos,
+                "computed goto in a function with a variable length array",
+            ));
+        }
         for &(name, pos, from, stmt) in &self.vlas.jumps {
             if let Some(slot) = self.vlas.restore(from, self.labels[name].vla, pos)? {
                 ast.replace_stmt(stmt, Stmt::Restore(slot));

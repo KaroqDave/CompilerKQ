@@ -102,6 +102,16 @@ static struct Mask {{ int n; int values[]; }} mask = {{ 2, {{ 1, 2 }} }};
 static void checked(int ok) {{ if (!ok) return exit(1); }}
 __attribute__(({rng.choice(['hot', 'cold, const', 'visibility("default")', 'noclone'])}))
 {thread} Word thread_word = {shift};
+static int routed(Word word) {{
+    static void *const steps[] = {{&&up, &&down, &&done}};
+    unsigned char route = word >> {shift};
+    void *step = steps[route % 3];
+    int n = 0;
+    goto *step;
+up: n += 5; route = route / 3; goto *(route ? steps[route % 3] : &&done);
+down: n ^= 9; route = route / 3; step = route & 1 ? &&done : steps[route % 3]; goto *step;
+done: return n;
+}}
 static Word inline scramble(Word x) {{ return (x << {shift}) ^ (x >> {64 - shift}); }}
 static int fold(int n, ...) {{
     va_list ap;
@@ -155,7 +165,16 @@ done:
     extern {thread} Word thread_word;
     thread_word ^= word + tally;
     marks[n & 1] += tally++;
-    n += marks[1] + (int)(thread_word >> 3);
+    n += marks[1] + (int)(thread_word >> 3 & 1023);
+    n += routed(word);
+    static const int filled[12] = {{[{index} ... 9] = {bits}, [2 ... 4] = -3, 1}};
+    int cleared[9] = {{[0 ... 8] = {shift}, [{index % 8} ... 8] = 2}};
+    for (int i = 0; i < 9; i++) n += filled[i + 3] * i + cleared[i];
+    switch ((signed char)word) {{
+    case -128 ... -{shift + 1}: n += 3; break;
+    case 1 ... {index + 1}: n += 4; // fall through
+    case {index + 2} ... 127: n += 1;
+    }}
     {wide_type} units[{rng.choice(["", "9"])}] = {wide_text};
     for (unsigned i = 0; i < sizeof(units) / sizeof(units[0]); i++) n += units[i] & 1023;
     n += sizeof(units) + ({wide_text})[1] + 'a{rng.choice("bcd")}';

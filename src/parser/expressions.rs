@@ -670,6 +670,11 @@ impl Parser<'_, '_> {
             self.tok.kind,
             Plus | Minus | Bang | Tilde | Star | Amp | PlusPlus | MinusMinus | KwSizeof | KwAlignof
         ) {
+            if self.tok.kind == AmpAmp {
+                let label = self.label_address(ast)?;
+                let ty = self.types.pointer(Ty::VOID);
+                return self.node(ast, label, ty, 0);
+            }
             let value = self.primary(ast)?;
             return self.postfix(ast, value);
         }

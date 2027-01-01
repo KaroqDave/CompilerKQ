@@ -95,6 +95,8 @@ pub enum DataRef {
     Function(FuncId),
     /// Symbol index of an object with one copy per thread.
     Thread(u32),
+    /// A label whose address is taken. Its function resolves the reference.
+    Label(u32),
     /// Where such an object is defined, in the initial image of each copy.
     ThreadBytes(u32),
 }
@@ -257,6 +259,8 @@ pub enum Expr {
     Global(DataRef, Width),
     /// The address of this thread's copy of an object, by symbol index.
     Thread(u32),
+    /// GNU C `&&label`: the label and the number of the reference.
+    LabelAddress(u32, u32),
     Deref(ExprId, Width),
     Address(ExprId),
     Alloca(ExprId),
@@ -433,6 +437,7 @@ pub enum Stmt {
     },
     Label(u32, StmtId),
     Goto(u32),
+    GotoAddress(ExprId),
     Break,
     Continue,
 }
@@ -442,6 +447,9 @@ pub enum Stmt {
 #[derive(Hash)]
 pub struct Case {
     pub value: u64,
+    /// How many more values follow in a GNU C range, and their width.
+    pub span: u64,
+    pub wide: bool,
     pub label: u32,
     pub next: Option<u32>,
 }
@@ -455,6 +463,8 @@ pub struct Ast {
     pub cases: Vec<Case>,
     pub label_count: u32,
     pub has_alloca: bool,
+    /// Labels whose address is taken, by the number of the reference.
+    pub label_references: Vec<(u32, u32)>,
 }
 
 impl Ast {
@@ -480,7 +490,8 @@ impl Ast {
             stmt_lists,
             cases,
             label_count,
-            has_alloca: _, // Alloca nodes already participate in the key.
+            has_alloca: _,       // Alloca nodes already participate in the key.
+            label_references: _, // So do the expressions they come from.
         } = self;
         exprs.len().hash(key);
         for &expr in exprs {
@@ -488,6 +499,7 @@ impl Ast {
                 Expr::Function(_) => Expr::Function(FuncId(0)),
                 Expr::Global(_, width) => Expr::Global(DataRef::Bytes(0), width),
                 Expr::Thread(_) => Expr::Thread(0),
+                Expr::LabelAddress(label, _) => Expr::LabelAddress(label, 0),
                 other => other,
             }
             .hash(key);
@@ -512,6 +524,7 @@ impl Ast {
         self.stmt_lists.clear();
         self.cases.clear();
         self.label_count = 0;
+        self.label_references.clear();
         self.has_alloca = false;
     }
 
