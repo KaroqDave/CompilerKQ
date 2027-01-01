@@ -3192,6 +3192,11 @@ fn thread_local_objects_interoperate_with_gcc() {
             }
         }
     }
+    tool(&dir, "strip", &["linked-kqcc"]);
+    assert_eq!(
+        run_program(&dir.join("linked-kqcc")).status.code(),
+        Some(23)
+    );
     // Debug sections, -r, strip and exported symbols all know the storage.
     for name in ["left", "right"] {
         let source = format!("{name}.c");
@@ -4721,10 +4726,16 @@ fn incremental_line_information_matches_a_clean_build() {
 #[test]
 fn linking_debug_information_never_imports_or_mixes_formats() {
     let dir = debug_dir("debug-link");
-    // Without line information the executable has no sections at all.
+    // Without line information the executable only names what it loads.
     build(&dir, &["main.c", "util.c", "-o", "plain"]);
-    let bytes = fs::read(dir.join("plain")).unwrap();
-    assert_eq!(bytes[40..48], [0; 8]);
+    let sections = tool(&dir, "readelf", &["-WS", "plain"]);
+    assert!(sections.contains(" .text ") && sections.contains(" .dynamic "));
+    assert!(!sections.contains(".debug") && !sections.contains("Warning"));
+    assert!(tool(&dir, "nm", &["plain"]).contains("no symbols"));
+    let before = fs::read(dir.join("plain")).unwrap().len();
+    tool(&dir, "strip", &["plain"]);
+    assert!(fs::read(dir.join("plain")).unwrap().len() <= before + 64);
+    assert_eq!(run_program(&dir.join("plain")).stdout, b"total 9\n");
     // Macro information uses section groups and more section names.
     tool(&dir, "gcc", &["-g3", "-O2", "-gz=none", "-c", "util.c"]);
     build(&dir, &["main.c", "util.o", "-o", "macros"]);
@@ -4752,7 +4763,8 @@ fn linking_debug_information_never_imports_or_mixes_formats() {
             text(&out.stderr).trim_end(),
             "kqcc: warning: util.o: compressed debugging information is not supported"
         );
-        assert_eq!(fs::read(dir.join("compressed")).unwrap()[40..48], [0; 8]);
+        let sections = tool(&dir, "readelf", &["-WS", "compressed"]);
+        assert!(!sections.contains(".debug"), "{sections}");
     }
 }
 

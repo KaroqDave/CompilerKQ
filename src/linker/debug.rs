@@ -1,6 +1,6 @@
 //! Concatenate the debug sections of all inputs and describe the finished
-//! executable with section headers and symbols, which debuggers need to
-//! find them. Nothing here is mapped when the program runs.
+//! executable with section headers, which tools such as strip need, and
+//! symbols for debuggers. Nothing here is mapped when the program runs.
 
 use super::input::{
     Elf, SHF_ALLOC, SHF_COMPRESSED, SHF_EXECINSTR, SHF_TLS, SHF_WRITE, SHT_NOBITS, SHT_PROGBITS,
@@ -175,7 +175,12 @@ impl<'a> Debug<'a> {
         mut out: Vec<u8>,
         layout: &Layout,
         definitions: &HashMap<&str, Definition<'_>>,
+        debug: bool,
     ) -> Result<Vec<u8>, String> {
+        if !debug {
+            headers(&out, layout).0.write(&mut out);
+            return Ok(out);
+        }
         for fixup in self.fixups {
             let address = match fixup.target {
                 Value::Offset(offset) => offset,
@@ -196,60 +201,7 @@ impl<'a> Debug<'a> {
             }
         }
 
-        let mut headers = Headers::default();
-        headers.add("", 0, 0, 0, 0..0, 1);
-        let flags = SHF_ALLOC | SHF_WRITE;
-        let bss = out.len()..out.len() + layout.bss_len;
-        let Range { start, end } = layout.stubs;
-        // Tools that rewrite the file keep only what a section covers.
-        if layout.tables.is_some() {
-            let file = elf::INTERPRETER_AT..elf::INTERPRETER_AT + elf::INTERPRETER.len();
-            let address = elf::BASE_ADDR + file.start as u64;
-            headers.add(".interp", SHT_PROGBITS, SHF_ALLOC, address, file, 1);
-        }
-        let text_section = headers.len();
-        let mut code = |name, range: Range<usize>, align| {
-            let address = elf::CODE_ADDR + range.start as u64;
-            let file = elf::PAGE_SIZE as usize;
-            let file = file + range.start..file + range.end;
-            let flags = SHF_ALLOC | SHF_EXECINSTR;
-            headers.add(name, SHT_PROGBITS, flags, address, file, align);
-        };
-        code(".text", 0..start, 16);
-        // Debuggers step over the stubs when they have this name.
-        code(".plt", start..end, 1);
-        code(".init", end..layout.code, 1);
-        let mut data = |name, kind, flags, range: Range<usize>, align| {
-            let address = layout.data + range.start as u64;
-            // Without data the file ends before the page where it would be.
-            let file = ((layout.data - elf::BASE_ADDR) as usize).min(out.len());
-            let file = file + range.start..file + range.end;
-            headers.add(name, kind, flags, address, file, align);
-        };
-        let data_section = text_section + 3;
-        // The tables for the loader are at the end of the data.
-        let data_end = layout
-            .tables
-            .as_ref()
-            .map_or(layout.data_len, |tables| tables.strings.start);
-        let Range {
-            start: image,
-            end: rest,
-        } = layout.thread;
-        if layout.thread.is_empty() {
-            data(".data", SHT_PROGBITS, flags, 0..data_end, 16);
-        } else {
-            let align = layout.thread_align as u64;
-            data(".data", SHT_PROGBITS, flags, 0..image, 16);
-            data(".tdata", SHT_PROGBITS, flags | SHF_TLS, image..rest, align);
-            data(".data1", SHT_PROGBITS, flags, rest..data_end, 1);
-        }
-        if let Some(tables) = &layout.tables {
-            data(".dynstr", SHT_STRTAB, flags, tables.strings.clone(), 1);
-            data(".dynamic", SHT_DYNAMIC, flags, tables.dynamic.clone(), 8);
-        }
-        let bss_section = headers.len();
-        headers.add(".bss", SHT_NOBITS, flags, layout.bss, bss, 16);
+        let (mut headers, sections) = headers(&out, layout);
         for (name, bytes) in &self.sections {
             let start = out.len();
             out.extend(bytes);
@@ -266,16 +218,18 @@ impl<'a> Debug<'a> {
         out.resize(out.len().next_multiple_of(8), 0);
         let start = out.len();
         object::symbol(&mut out, 0, 0, 0, 0, 0);
+        let end = layout.stubs.end;
         let entry = elf::CODE_ADDR + end as u64;
-        let (init, size) = (text_section + 2, layout.code - end);
+        let (init, size) = (sections.text + 2, layout.code - end);
         symbol(&mut out, "_start", 2, init, entry, size); // a local function
+        let thread = &layout.thread;
         for entry in self.symbols {
             let section = match entry.address {
-                Address::Code(_) => text_section,
-                Address::Data(n) if n >= rest && rest != image => data_section + 2,
-                Address::Data(_) => data_section,
-                Address::Thread(_) => data_section + 1,
-                Address::Bss(_) => bss_section,
+                Address::Code(_) => sections.text,
+                Address::Data(n) if n >= thread.end && !thread.is_empty() => sections.data + 2,
+                Address::Data(_) => sections.data,
+                Address::Thread(_) => sections.data + 1,
+                Address::Bss(_) => sections.bss,
                 Address::Absolute(_) => 0xfff1,
             };
             let value = entry.address.value(layout.data, layout.bss);
@@ -289,6 +243,77 @@ impl<'a> Debug<'a> {
         headers.write(&mut out);
         Ok(out)
     }
+}
+
+/// The indices of the sections that symbols are in.
+struct Sections {
+    text: u16,
+    data: u16,
+    bss: u16,
+}
+
+/// Describes what the program loads.
+fn headers(out: &[u8], layout: &Layout) -> (Headers, Sections) {
+    let mut headers = Headers::default();
+    headers.add("", 0, 0, 0, 0..0, 1);
+    let flags = SHF_ALLOC | SHF_WRITE;
+    let bss = out.len()..out.len() + layout.bss_len;
+    let Range { start, end } = layout.stubs;
+    // Tools that rewrite the file keep only what a section covers.
+    if layout.tables.is_some() {
+        let file = elf::INTERPRETER_AT..elf::INTERPRETER_AT + elf::INTERPRETER.len();
+        let address = elf::BASE_ADDR + file.start as u64;
+        headers.add(".interp", SHT_PROGBITS, SHF_ALLOC, address, file, 1);
+    }
+    let text_section = headers.len();
+    let mut code = |name, range: Range<usize>, align| {
+        let address = elf::CODE_ADDR + range.start as u64;
+        let file = elf::PAGE_SIZE as usize;
+        let file = file + range.start..file + range.end;
+        let flags = SHF_ALLOC | SHF_EXECINSTR;
+        headers.add(name, SHT_PROGBITS, flags, address, file, align);
+    };
+    code(".text", 0..start, 16);
+    // Debuggers step over the stubs when they have this name.
+    code(".plt", start..end, 1);
+    code(".init", end..layout.code, 1);
+    let mut data = |name, kind, flags, range: Range<usize>, align| {
+        let address = layout.data + range.start as u64;
+        // Without data the file ends before the page where it would be.
+        let file = ((layout.data - elf::BASE_ADDR) as usize).min(out.len());
+        let file = file + range.start..file + range.end;
+        headers.add(name, kind, flags, address, file, align);
+    };
+    let data_section = text_section + 3;
+    // The tables for the loader are at the end of the data.
+    let data_end = layout
+        .tables
+        .as_ref()
+        .map_or(layout.data_len, |tables| tables.strings.start);
+    let Range {
+        start: image,
+        end: rest,
+    } = layout.thread;
+    if layout.thread.is_empty() {
+        data(".data", SHT_PROGBITS, flags, 0..data_end, 16);
+    } else {
+        let align = layout.thread_align as u64;
+        data(".data", SHT_PROGBITS, flags, 0..image, 16);
+        data(".tdata", SHT_PROGBITS, flags | SHF_TLS, image..rest, align);
+        data(".data1", SHT_PROGBITS, flags, rest..data_end, 1);
+    }
+    if let Some(tables) = &layout.tables {
+        data(".dynstr", SHT_STRTAB, flags, tables.strings.clone(), 1);
+        data(".dynamic", SHT_DYNAMIC, flags, tables.dynamic.clone(), 8);
+    }
+    let bss_section = headers.len();
+    headers.add(".bss", SHT_NOBITS, flags, layout.bss, bss, 16);
+    let sections = Sections {
+        text: text_section,
+        data: data_section,
+        bss: bss_section,
+    };
+    (headers, sections)
 }
 
 #[derive(Default)]

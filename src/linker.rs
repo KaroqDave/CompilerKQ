@@ -381,24 +381,23 @@ impl<'a> Linker<'a> {
         let dynamic = tables.as_ref().map(|t| t.dynamic.clone());
         let segment =
             (!thread.is_empty()).then(|| [image, thread.len(), thread_align].map(|n| n as u64));
-        let mut bytes = elf::linked(&self.code, &self.data, self.bss, entry, dynamic, segment);
-        if debug {
-            bytes = self.debug.write(
-                bytes,
-                &debug::Layout {
-                    code: self.code.len(),
-                    stubs,
-                    data,
-                    data_len: self.data.len(),
-                    thread: image..image + thread.len(),
-                    thread_align,
-                    bss,
-                    bss_len: self.bss,
-                    tables,
-                },
-                &self.definitions,
-            )?;
-        }
+        let bytes = elf::linked(&self.code, &self.data, self.bss, entry, dynamic, segment);
+        let bytes = self.debug.write(
+            bytes,
+            &debug::Layout {
+                code: self.code.len(),
+                stubs,
+                data,
+                data_len: self.data.len(),
+                thread: image..image + thread.len(),
+                thread_align,
+                bss,
+                bss_len: self.bss,
+                tables,
+            },
+            &self.definitions,
+            debug,
+        )?;
         Ok(Linked { bytes, map })
     }
 

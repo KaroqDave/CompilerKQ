@@ -56,6 +56,10 @@ All notable changes to this project are documented here. The format follows
   bodies, `char` subscripts and the arguments of `printf` and `scanf`.
   Cached builds repeat them.
 
+- Accept conversions between pointers that differ only in the signedness
+  of their target, such as `int *` and `unsigned *`. `-Wall` or
+  `-Wpointer-sign` reports them.
+
 - With `-Werror`, a redefined predefined or command-line macro is an
   error.
 
@@ -115,6 +119,9 @@ All notable changes to this project are documented here. The format follows
   rebuilds, including memory, cache sizes and function reuse.
 
 ### Changed
+
+- Write section headers in linked executables, so that `strip`, `objdump`
+  and similar tools accept them.
 
 - Leave `static inline` functions that nothing uses out of objects, as gcc
   does. Headers often define some that call functions which the program

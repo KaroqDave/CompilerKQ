@@ -2,7 +2,8 @@
 //!
 //! Headers and code share a read-and-execute segment. If the program has
 //! static data, a second segment maps it writable on separate pages. There
-//! are no sections: the kernel does not need them to run the program.
+//! are no sections: the kernel does not need them to run the program. The
+//! linker adds them to what it writes, for tools.
 
 use crate::ast::DataRef;
 use crate::codegen::Image;
