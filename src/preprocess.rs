@@ -42,6 +42,8 @@ pub struct Options {
     /// Headers to include before the source.
     pub forced: Vec<String>,
     pub no_trigraphs: bool,
+    /// One of the gnu language modes.
+    pub gnu: bool,
     pub definitions: Vec<(bool, String)>,
     /// Write line information, which depends on where the source is.
     pub debug: bool,
@@ -521,7 +523,7 @@ impl<'a> Preprocessor<'a> {
             files: Vec::new(),
             stack: Vec::new(),
             rescan: macros::Rescan::default(),
-            macros: Macros::default(),
+            macros: Macros::new(options.gnu),
             once: HashSet::default(),
             packs: Vec::new(),
             guards: HashMap::default(),

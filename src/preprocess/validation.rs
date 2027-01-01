@@ -194,6 +194,7 @@ impl Validation {
         for (tag, set) in [
             (b'N', options.no_standard_includes),
             (b'T', options.no_trigraphs),
+            (b'G', options.gnu),
             // The record lists more headers.
             (b'M', options.system_dependencies),
         ] {

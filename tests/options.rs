@@ -448,6 +448,45 @@ int f(void);
     assert_eq!(lines(KQCC), lines("gcc"));
 }
 
+/// The strict modes keep the comma before an empty argument that is the only
+/// one of its macro.
+#[test]
+fn language_modes_decide_about_the_comma_before_missing_arguments() {
+    let dir = folder("comma");
+    write(
+        &dir,
+        "calls.c",
+        "#define NONE\n#define NAMED(args...) g(7, ##args)\n#define ONLY(...) g(7, ##__VA_ARGS__)
+#define MORE(a, ...) g(a, ##__VA_ARGS__)
+NAMED(); NAMED( ); NAMED(1); ONLY(); ONLY(1, 2); ONLY(NONE); MORE(1); MORE(1,); MORE(,);\n",
+    );
+    for std in [
+        "-std=c99",
+        "-std=gnu99",
+        "-std=c11",
+        "-std=gnu11",
+        "-std=gnu17",
+    ] {
+        let args = [std, "calls.c"];
+        assert_eq!(
+            expand(KQCC, &dir, &args),
+            expand("gcc", &dir, &args),
+            "{std}"
+        );
+    }
+    write(
+        &dir,
+        "input.c",
+        "int g(int n, ...) { return n; }\n#define CALL(args...) g(0, ##args)
+int main(void) { return CALL(); }\n",
+    );
+    for _ in 0..2 {
+        let args = ["--incremental", "cache", "-c", "input.c"];
+        kqcc(&dir, &[&["-std=gnu11"], &args[..]].concat());
+        refuse(&dir, &[&["-std=c11"], &args[..]].concat(), 1, "error:");
+    }
+}
+
 #[test]
 fn installed_headers_are_filtered_and_other_system_headers_are_not() {
     let dir = folder("isystem");

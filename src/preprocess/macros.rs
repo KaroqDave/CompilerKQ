@@ -19,6 +19,7 @@ pub(super) struct Macros {
     // None until then.
     predefined: Option<usize>,
     empty: Hidden,
+    gnu: bool,
     undefined_builtins: HashSet<String>,
     saved: HashMap<String, Vec<Saved>>,
 }
@@ -88,6 +89,13 @@ fn is_hash(text: &Spelling) -> bool {
 }
 
 impl Macros {
+    pub(super) fn new(gnu: bool) -> Self {
+        Self {
+            gnu,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn definition(&self, name: &Spelling) -> Option<&Arc<Definition>> {
         self.definitions.get(name).map(|(_, definition)| definition)
     }
@@ -748,6 +756,11 @@ impl Expansion<'_> {
                     // F() supplies one empty argument unless F takes none.
                     if count != 0 || !args.is_empty() || !current.raw.is_empty() {
                         args.push(current);
+                    }
+                    // The gnu modes also take the single empty argument of a
+                    // macro without other parameters as missing.
+                    if self.macros.gnu && params.variadic && count == 1 && args[0].raw.is_empty() {
+                        args[0].omitted = true;
                     }
                     if params.variadic && args.len() + 1 == count {
                         args.push(Argument {

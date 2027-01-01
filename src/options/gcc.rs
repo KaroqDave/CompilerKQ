@@ -73,6 +73,7 @@ impl Standard {
             macros.push((true, "linux=1".to_owned()));
             macros.push((true, "unix=1".to_owned()));
             pp.no_trigraphs = true;
+            pp.gnu = true;
         }
         pp.definitions.splice(0..0, macros);
     }
