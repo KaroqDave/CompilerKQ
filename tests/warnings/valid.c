@@ -149,4 +149,9 @@ void other_functions(void) {
     syslog("%d", 1, "a");
 }
 
+void binary(unsigned *n) {
+    printf("%b %#010b %lb %hhB", *n, 5u, 5ul, 5);
+    sscanf("1", "%b", n);
+}
+
 int main(void) { printf("%d\n", table[0](helper(2)) + is_even(2)); }

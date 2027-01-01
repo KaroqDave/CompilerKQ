@@ -95,7 +95,8 @@ fn wanted(scanf: bool, conversion: u8, length: Length) -> Option<Wanted> {
             let (ty, name) = length.integer(true);
             (ty, name, 0)
         }
-        b'u' | b'x' | b'X' | b'o' => {
+        b'B' if scanf => return None,
+        b'u' | b'x' | b'X' | b'o' | b'b' | b'B' => {
             let (ty, name) = length.integer(false);
             (ty, name, 0)
         }

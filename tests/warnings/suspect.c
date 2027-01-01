@@ -162,6 +162,8 @@ out:;
 void library(void) {
     warnx("%d", ""); // format '%d' expects argument of type 'int', but argument 2 has type 'char *' [-Wformat=]
     syslog(1, "%d", ""); // format '%d' expects argument of type 'int', but argument 3 has type 'char *' [-Wformat=]
+    printf("%b", 1L); // format '%b' expects argument of type 'unsigned int', but argument 2 has type 'long int' [-Wformat=]
+    printf("%B %d", 1); // format '%d' expects a matching 'int' argument [-Wformat=]
 }
 
 static int main(void) { return 0; } // 'main' is normally a non-static function [-Wmain] // 'main' defined but not used [-Wunused-function]
