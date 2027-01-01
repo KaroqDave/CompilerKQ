@@ -1,0 +1,98 @@
+name: Release
+
+# Runs when a version tag is pushed. Nothing else publishes a release.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Check the version and the changelog
+        run: |
+          grep -Fx "version = \"${TAG#v}\"" Cargo.toml
+          grep -F "## ${TAG#v} - " CHANGELOG.md
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - name: Test
+        run: cargo test --locked
+
+  publish:
+    name: Build and publish
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Build the archive and check it on Debian
+        run: tools/release.sh "$TAG" dist
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The notes are the changelog section of this version.
+          awk -v start="## ${TAG#v} - " '
+              index($0, start) == 1 { on = 1; next }
+              /^## / { on = 0 }
+              on' CHANGELOG.md |
+              sed "s|](\([A-Z]*\.md\)|](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/\1|g" > notes.md
+          test -s notes.md
+          gh release create "$TAG" dist/* --verify-tag --title "kqcc $TAG" --notes-file notes.md
+
+  install:
+    name: Install on ${{ matrix.system }}
+    needs: publish
+    runs-on: ubuntu-24.04
+
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ["debian:12-slim", "debian:13-slim", "ubuntu:22.04", "ubuntu:24.04", "fedora:latest", "archlinux:latest"]
+
+    steps:
+      # The commands of the README, without a checkout and without a login.
+      - name: Download
+        run: |
+          base=https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG
+          name=kqcc-$TAG-x86_64-linux-gnu
+          mkdir download
+          cd download
+          curl -fLO --retry 5 "$base/$name.tar.gz"
+          curl -fLO --retry 5 "$base/$name.tar.gz.sha256"
+          sha256sum --check "$name.tar.gz.sha256"
+          tar -xzf "$name.tar.gz"
+          mv "$name" kqcc
+
+      - name: Install and compile
+        run: |
+          docker run --rm -i --network none -v "$PWD/download/kqcc:/release:ro" \
+              -e TAG "${{ matrix.system }}" sh -eu <<'END'
+          cd /tmp
+          install -Dm755 /release/kqcc /usr/local/bin/kqcc
+          test "$(kqcc --version)" = "kqcc ${TAG#v}"
+          kqcc /release/hello.c -o hello
+          test "$(./hello)" = "Hello from kqcc"
+          END
