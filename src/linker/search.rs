@@ -113,6 +113,32 @@ pub fn file(path: &str) -> Result<Found, String> {
     }
 }
 
+/// A library that another one needs, looked up as the loader does it. Each
+/// list of directories comes with what $ORIGIN stands for in it.
+pub fn needed<T>(
+    name: &str,
+    lists: &[(&[String], &Path)],
+    open: impl Fn(&Path) -> Option<T>,
+) -> Option<T> {
+    let open = |path: PathBuf| path.is_file().then(|| open(&path)).flatten();
+    if name.contains('/') {
+        return open(name.into());
+    }
+    let listed = lists.iter().flat_map(|(list, origin)| {
+        let dirs = list.iter().flat_map(|dirs| dirs.split(':'));
+        dirs.filter(|dir| !dir.is_empty()).map(move |dir| {
+            let rest = dir.strip_prefix("$ORIGIN");
+            match rest.or_else(|| dir.strip_prefix("${ORIGIN}")) {
+                Some(rest) => origin.join(rest.trim_start_matches('/')),
+                None => PathBuf::from(dir),
+            }
+        })
+    });
+    listed
+        .chain(SYSTEM.iter().map(PathBuf::from))
+        .find_map(|dir| open(dir.join(name)))
+}
+
 pub fn system_library(soname: &str) -> Option<PathBuf> {
     SYSTEM
         .iter()

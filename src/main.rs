@@ -252,6 +252,7 @@ fn build(opts: &Options) -> Result<(), String> {
             .map(|(name, product)| (name.as_str(), product.bytes()))
             .collect::<Vec<_>>();
         let mut map = String::new();
+        let mut warnings = Vec::new();
         let bytes = Metric::Link
             .time(|| {
                 if opts.link.relocatable {
@@ -259,9 +260,11 @@ fn build(opts: &Options) -> Result<(), String> {
                 }
                 let linked = linker::link(&objects, &opts.link, opts.map.is_some())?;
                 map = linked.map;
+                warnings = linked.warnings;
                 Ok(linked.bytes)
             })
             .map_err(|e| format!("kqcc: error: link failed: {e}"))?;
+        report(opts, warnings);
         let kind = if opts.link.relocatable {
             Output::Object
         } else {

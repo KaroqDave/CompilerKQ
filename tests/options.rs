@@ -1219,6 +1219,64 @@ fn libraries_kept_for_other_libraries() {
 }
 
 #[test]
+fn indirect_libraries_see_the_symbols_of_the_program() {
+    let dir = folder("indirect");
+    fs::create_dir_all(dir.join("deep")).unwrap();
+    let deep = "int hook(void) { return 1; } int callback(void);
+         int call(void) { return hook() * 10 + callback(); }";
+    library(&dir, "deep", deep, &["-o", "deep/libdeep.so"]);
+    let through = ["-Ldeep", "-ldeep"];
+    let middle = "int call(void); int middle(void) { return call(); }";
+    library(&dir, "middle", middle, &through);
+    let own = [&through[..], &["-Wl,-rpath,$ORIGIN/deep"]].concat();
+    library(&dir, "own", middle, &own);
+    let top = "int middle(void); int top(void) { return middle(); }";
+    library(&dir, "top", top, &["-L.", "-lown"]);
+    write(
+        &dir,
+        "main.c",
+        "#include <stdio.h>\nint CALL(void); int hook(void) { return 2; }
+         int callback(void) { return 3; }
+         int main(void) { printf(\"%d\\n\", CALL()); return 0; }\n",
+    );
+    let base = ["main.c", "-L.", "-Wl,-rpath,$ORIGIN"];
+    for args in [
+        &["-DCALL=middle", "-lmiddle", "-Wl,-rpath,$ORIGIN/deep"][..],
+        &["-DCALL=middle", "-lmiddle", "-Wl,-rpath-link,deep"],
+        &["-DCALL=middle", "-lown"],
+        &["-DCALL=top", "-ltop"],
+        // The program itself does not use the second library.
+        &["-DCALL=top", "-ltop", "-Wl,--as-needed", "-lown"],
+    ] {
+        for compiler in [KQCC, "gcc"] {
+            let out = succeed(compiler, &dir, &[&base[..], args].concat());
+            assert_eq!(text(&out.stderr), "", "{args:?}");
+            let out = Command::new(dir.join("a.out"))
+                .current_dir(&dir)
+                .env("LD_LIBRARY_PATH", ".:deep")
+                .output()
+                .unwrap();
+            assert_eq!(text(&out.stdout), "23\n", "{compiler} {args:?}");
+        }
+    }
+
+    // Like ld, warn about a library whose symbols are not known.
+    let args = [&base[..], &["-DCALL=middle", "-lmiddle"]].concat();
+    let message = "kqcc: warning: cannot find 'libdeep.so', which 'libmiddle.so' needs \
+                   (try -Wl,-rpath-link,<dir>)\n";
+    assert_eq!(text(&kqcc(&dir, &args).stderr), message);
+    let quiet = [&args[..], &["-w"]].concat();
+    assert_eq!(text(&kqcc(&dir, &quiet).stderr), "");
+    let found = Command::new(KQCC)
+        .current_dir(&dir)
+        .env("LD_LIBRARY_PATH", "deep")
+        .args(&args)
+        .output()
+        .unwrap();
+    assert!(found.status.success() && found.stderr.is_empty());
+}
+
+#[test]
 fn copied_objects_keep_the_alignment_of_the_library() {
     let dir = folder("alignment");
     write(

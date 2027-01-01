@@ -19,6 +19,8 @@ pub(super) struct Imports<'a> {
     // Whether to load each library even if the program does not use it.
     kept: Vec<bool>,
     libraries: Vec<Library>,
+    // What the loader adds for those, which can also use the program.
+    indirect: Vec<Library>,
     versions: Vec<Version>,
     // Copied objects, by library and location.
     copies: HashMap<(usize, Location), usize>,
@@ -180,17 +182,67 @@ impl<'a> Imports<'a> {
         Ok(false)
     }
 
+    // Read what the loader adds to the libraries of the program. It returns a
+    // warning for each one that it cannot find.
+    fn load_needed(&mut self, options: &Options) -> Vec<String> {
+        let mut warnings = Vec::new();
+        let environment: Vec<_> = std::env::var("LD_LIBRARY_PATH").into_iter().collect();
+        let direct = self.libraries.len();
+        let mut queue: Vec<_> = (0..direct).filter(|&i| self.kept[i]).collect();
+        let names = queue.iter().map(|&i| self.libraries[i].soname.clone());
+        let mut known = names.collect::<HashSet<_>>();
+        let mut next = 0;
+        while let Some(&index) = queue.get(next) {
+            next += 1;
+            let mut found = Vec::new();
+            let library = match index.checked_sub(direct) {
+                Some(index) => &self.indirect[index],
+                None => &self.libraries[index],
+            };
+            for name in &library.needed {
+                // Programs do not replace symbols of the loader itself.
+                if name.starts_with("ld-linux") || !known.insert(name.clone()) {
+                    continue;
+                }
+                if let Some(index) = self.libraries.iter().position(|l| l.soname == *name) {
+                    queue.push(index);
+                    continue;
+                }
+                let lists = [
+                    (&options.rpath_link[..], options.origin.as_path()),
+                    (&options.rpath, &options.origin),
+                    (&environment, Path::new("")),
+                    (&library.directories, &library.origin),
+                ];
+                let open = |path: &Path| Library::open(path, None, name, 0, &mut Vec::new()).ok();
+                if let Some(library) = search::needed(name, &lists, open) {
+                    queue.push(direct + self.indirect.len() + found.len());
+                    found.push(library);
+                } else {
+                    warnings.push(format!(
+                        "kqcc: warning: cannot find '{name}', which '{}' needs \
+                         (try -Wl,-rpath-link,<dir>)",
+                        library.soname
+                    ));
+                }
+            }
+            self.indirect.append(&mut found);
+        }
+        warnings
+    }
+
     /// Let libraries find the program's own symbols. A program that defines
     /// malloc or a callback replaces or completes what the libraries use.
     pub(super) fn export(
         &mut self,
         definitions: &HashMap<&'a str, Definition<'a>>,
-        everything: bool,
-    ) -> Result<(), String> {
+        options: &Options,
+    ) -> Result<Vec<String>, String> {
         self.keep_for_libraries(definitions)?;
+        let warnings = self.load_needed(options);
         for (&name, def) in definitions.iter().filter(|(_, def)| def.visible) {
-            let mut wanted = everything;
-            for library in &self.libraries {
+            let mut wanted = options.export_dynamic;
+            for library in self.libraries.iter().chain(&self.indirect) {
                 wanted = wanted || library.refers(name) || library.defines(name)?;
             }
             if wanted {
@@ -203,7 +255,7 @@ impl<'a> Imports<'a> {
             }
         }
         self.exports.sort_unstable_by_key(|(name, _)| *name);
-        Ok(())
+        Ok(warnings)
     }
 
     // The first library that exports a name wins, as it does at run time.

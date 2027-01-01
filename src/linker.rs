@@ -27,6 +27,10 @@ pub struct Options {
     pub undefined: Vec<String>,
     pub export_dynamic: bool,
     pub rpath: Vec<String>,
+    /// Where to look first for what shared libraries need.
+    pub rpath_link: Vec<String>,
+    /// The output's directory, which $ORIGIN stands for.
+    pub origin: PathBuf,
     /// Write DT_RPATH, which takes precedence over LD_LIBRARY_PATH.
     pub old_rpath: bool,
     /// Keep the first definition of a name instead of reporting the second.
@@ -179,6 +183,7 @@ struct Linker<'a> {
 
 pub struct Linked {
     pub bytes: Vec<u8>,
+    pub warnings: Vec<String>,
     /// Address, size, name and file of every symbol, if asked for.
     pub map: String,
 }
@@ -328,6 +333,7 @@ impl<'a> Linker<'a> {
                 ..fixup
             });
         }
+        let mut warnings = Vec::new();
         // The loader allocates thread-local storage, so it has to run.
         let start = if imports.is_empty()
             && thread.is_empty()
@@ -343,7 +349,7 @@ impl<'a> Linker<'a> {
                 return Err("invalid definition of '__libc_start_main'".into());
             }
             let start = start.address.value(0, 0);
-            imports.export(&self.definitions, options.export_dynamic)?;
+            warnings = imports.export(&self.definitions, options)?;
             Some(start)
         };
         let stubs = stubs..self.code.len();
@@ -412,7 +418,11 @@ impl<'a> Linker<'a> {
             &self.definitions,
             debug,
         )?;
-        Ok(Linked { bytes, map })
+        Ok(Linked {
+            bytes,
+            warnings,
+            map,
+        })
     }
 
     // `thread` is the address of the image for thread-local storage.

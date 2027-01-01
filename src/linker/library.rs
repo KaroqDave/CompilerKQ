@@ -4,7 +4,7 @@ use super::input::{SHT_STRTAB, check_header, half, long, name, slice, word};
 use crate::hash::HashMap;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const SHT_DYNAMIC: u32 = 6;
 const SHT_DYNSYM: u32 = 11;
@@ -37,6 +37,8 @@ pub(super) struct Library {
     /// where it looks for them first.
     pub needed: Vec<String>,
     pub directories: Vec<String>,
+    /// The directory of the file, which $ORIGIN stands for.
+    pub origin: PathBuf,
     // Names that the library expects from elsewhere, and whether it can
     // work without them.
     imported: HashMap<String, bool>,
@@ -136,6 +138,7 @@ impl Library {
             soname: soname.unwrap_or(name).to_owned(),
             needed: Vec::new(),
             directories: Vec::new(),
+            origin: path.parent().unwrap_or(Path::new("")).to_owned(),
             imported: HashMap::default(),
             symbols: elf.contents(table)?,
             strings: elf.strings(table)?,
@@ -144,7 +147,7 @@ impl Library {
             headers: Vec::new(),
             indices: HashMap::default(),
         };
-        // The libraries that kqcc knows by name only need each other.
+        // The libraries that kqcc knows by name only need libc.
         if soname.is_none() {
             elf.dynamic(&mut library)?;
         }

@@ -510,8 +510,7 @@ impl Parser {
         }
         match (option, value) {
             ("rpath" | "R", _) => self.link.rpath.push(value.to_owned()),
-            // Libraries needed by other libraries are found at run time.
-            ("rpath-link", _) => {}
+            ("rpath-link", _) => self.link.rpath_link.push(value.to_owned()),
             ("Map", _) => self.map = Some(PathBuf::from(value)),
             ("u" | "undefined", _) => self.link.undefined.push(value.to_owned()),
             ("L" | "library-path", _) => self.directories.push(PathBuf::from(value)),
@@ -707,6 +706,8 @@ impl Parser {
                 .collect::<Vec<_>>()
         };
         let group = |(inputs, libraries)| linker::Group { inputs, libraries };
+        let output = self.output.as_deref().and_then(Path::parent);
+        self.link.origin = output.unwrap_or(Path::new("")).to_owned();
         self.link.groups = place(&self.groups).into_iter().map(group).collect();
         let whole = place(&self.whole_archives).into_iter();
         self.link.whole_archives = whole.map(|(range, _)| range).collect();
