@@ -1940,6 +1940,14 @@ fn incremental_builds_follow_edits_to_gnu_extensions() {
             "typedef unsigned T; int f(long a, T *r) { return __builtin_add_overflow(a, 1, r); }",
         ),
         (
+            "enum a { A }; enum b { B }; typedef enum a T; int f(void) { return __builtin_types_compatible_p(T, enum b); }",
+            "enum a { A }; enum b { B }; typedef enum b T; int f(void) { return __builtin_types_compatible_p(T, enum b); }",
+        ),
+        (
+            "enum a { A }; enum b { B }; enum a x; int f(void) { return __builtin_types_compatible_p(typeof(x), enum b); }",
+            "enum a { A }; enum b { B }; unsigned x; int f(void) { return __builtin_types_compatible_p(typeof(x), enum b); }",
+        ),
+        (
             "typedef int T; int f(void) { return __builtin_types_compatible_p(T, int); }",
             "typedef long T; int f(void) { return __builtin_types_compatible_p(T, int); }",
         ),
@@ -3842,6 +3850,27 @@ union { int word; float real; } either;
             check_incremental_object(&dir, skipped);
             check_incremental_object(&dir, 7);
         }
+    }
+}
+
+// Whether two integer types can be different enums depends on enums that
+// the function never mentions.
+#[test]
+fn unrelated_enums_reach_cached_functions() {
+    let dir = incremental_dir("enum-identity");
+    let file = dir.join("input.c");
+    let body = "struct s { unsigned n; }; int f(struct s *a, struct s *b) {
+    return __builtin_types_compatible_p(typeof(a->n), typeof(b->n)); }";
+    for prefix in ["", "#define STREAM 1\n"] {
+        fs::write(&file, format!("{prefix}enum a {{ A }};\n{body}")).unwrap();
+        check_incremental_object(&dir, 0);
+        check_incremental_object(&dir, 0);
+        fs::write(
+            &file,
+            format!("{prefix}enum a {{ A }}; enum b {{ B }};\n{body}"),
+        )
+        .unwrap();
+        check_incremental_error(&dir);
     }
 }
 

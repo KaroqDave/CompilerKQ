@@ -70,6 +70,11 @@ pub struct Parser<'a, 'input> {
     forward_enums: Vec<usize>,
     // Where the last specifiers named such an enum.
     undefined_enum: Option<u32>,
+    // An enum has the type of its values, so remember apart from that which
+    // one the last specifiers named. Only variables of an enum have entries.
+    origin: specifiers::Origin,
+    enum_locals: Vec<(usize, specifiers::Origin)>,
+    enum_globals: HashMap<&'a str, specifiers::Origin>,
     variadic: bool,
     last_param: Option<&'a str>,
     internal: HashSet<&'a str>,
@@ -246,6 +251,9 @@ impl<'a, 'input> Parser<'a, 'input> {
             enum_specifier: false,
             forward_enums: Vec::new(),
             undefined_enum: None,
+            origin: specifiers::Origin::Plain,
+            enum_locals: Vec::new(),
+            enum_globals: HashMap::default(),
             variadic: false,
             last_param: None,
             internal: HashSet::default(),
@@ -415,6 +423,9 @@ impl<'a, 'input> Parser<'a, 'input> {
             self.lint_scope(scope.locals_len);
         }
         self.locals.truncate(scope.locals_len);
+        while matches!(self.enum_locals.last(), Some(e) if e.0 >= scope.locals_len) {
+            self.enum_locals.pop();
+        }
         self.truncate_tags(scope.tags_len);
         self.names.truncate(scope.names_len);
         self.frame_used = scope.frame_used;
@@ -470,6 +481,9 @@ impl<'a, 'input> Parser<'a, 'input> {
             return Err(
                 Error::at(name_tok.start, format!("redefinition of '{name}'")).previous(name),
             );
+        }
+        if self.origin != specifiers::Origin::Plain {
+            self.enum_locals.push((self.locals.len(), self.origin));
         }
         self.locals.push(Local {
             name,

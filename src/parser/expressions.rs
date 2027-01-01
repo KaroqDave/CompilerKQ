@@ -1281,7 +1281,7 @@ impl Parser<'_, '_> {
                         };
                         return self.node(ast, expr, ty, 0);
                     }
-                    Some(specifiers::Meaning::Alias(_)) => {
+                    Some(specifiers::Meaning::Alias(..)) => {
                         return Err(Error::at(
                             tok.start,
                             format!("expected an expression, found type name '{name}'"),

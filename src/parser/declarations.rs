@@ -1,6 +1,6 @@
 //! Type specifiers, declarators and the layout of local and static objects.
 
-use super::specifiers::Storage;
+use super::specifiers::{Origin, Storage};
 use super::*;
 use crate::codegen::{Cache, Cached};
 
@@ -167,6 +167,8 @@ impl<'a> Parser<'a, '_> {
                         if let Some(trace) = cache.as_deref().and_then(|c| c.trace.as_ref()) {
                             trace.borrow_mut().name(name);
                         }
+                        // Only aliases of basic types are replayed.
+                        self.origin = Origin::Plain;
                         self.add_typedef(token, ty)?;
                         for _ in 0..4 {
                             self.bump()?;
@@ -199,6 +201,7 @@ impl<'a> Parser<'a, '_> {
             let base = self.specifiers(ast, Some(&mut spec))?;
             let storage = spec.class;
             let undefined = self.undefined_enum;
+            let origin = self.origin;
             if storage.is_none()
                 && spec.function_specifier().is_none()
                 && !spec.thread
@@ -210,6 +213,8 @@ impl<'a> Parser<'a, '_> {
             let typedef = storage == Some(TokenKind::KwTypedef);
             let mut first = true;
             loop {
+                // An initializer can have named other types.
+                self.origin = origin;
                 let mut context = if first && !typedef {
                     Declarator::External(None)
                 } else {
@@ -232,6 +237,9 @@ impl<'a> Parser<'a, '_> {
                     self.file_name(token, storage == Some(TokenKind::KwStatic))?;
                     if self.lints.is_some() {
                         self.lint_file_scope(token, ty, &spec);
+                    }
+                    if origin != Origin::Plain {
+                        self.enum_globals.insert(self.text(token), origin);
                     }
                 }
                 if typedef {
@@ -340,6 +348,8 @@ impl<'a> Parser<'a, '_> {
         if self.tok.kind != Ident || self.text(self.tok) != "__attribute__" {
             return Ok(1);
         }
+        // The declaration still needs the origin of its own type.
+        let origin = self.origin;
         self.bump()?;
         self.expect(LParen, "'('")?;
         self.expect(LParen, "'('")?;
@@ -350,6 +360,7 @@ impl<'a> Parser<'a, '_> {
         let align = self.alignment_value(ast, max)?;
         self.expect(RParen, "')'")?;
         self.expect(RParen, "')'")?;
+        self.origin = origin;
         Ok(align)
     }
 
@@ -735,6 +746,7 @@ impl<'a> Parser<'a, '_> {
         context: &mut Declarator,
     ) -> Result<(Option<Token>, Ty), Error> {
         let base = self.declarators.parts.len();
+        let origin = self.origin;
         // Only a definition evaluates parameter bounds. Wait for the
         // complete declarator, including any surrounding parentheses.
         let name = if matches!(context, Declarator::External(_)) {
@@ -823,6 +835,8 @@ impl<'a> Parser<'a, '_> {
                 }
             };
         }
+        // Parameters and array bounds can name other types.
+        self.origin = origin;
         Ok((name, ty))
     }
 
@@ -1095,6 +1109,7 @@ impl<'a> Parser<'a, '_> {
         }
         let base = self.specifiers(ast, Some(&mut storage))?;
         let undefined = self.undefined_enum;
+        let origin = self.origin;
         let typedef = storage.class == Some(TokenKind::KwTypedef);
         let external = storage.class == Some(TokenKind::KwExtern);
         let persistent = storage.class == Some(TokenKind::KwStatic);
@@ -1115,6 +1130,7 @@ impl<'a> Parser<'a, '_> {
             return self.finish_declaration(ast, bottom, start);
         }
         loop {
+            self.origin = origin;
             let (token, ty) = self.derived(ast, base, &mut Declarator::Local)?;
             let token = token.ok_or_else(|| self.unexpected("a variable name"))?;
             if self.lints.is_some() {
@@ -1221,6 +1237,7 @@ impl<'a> Parser<'a, '_> {
         let value = self.convert(ast, ty, value, pos)?;
         let slot = self.new_slot(ty, pos)?;
         self.local_store(ast, slot, self.types[ty].width(), value.id);
+        self.origin = Origin::Unknown;
         self.add_local(token, slot, ty.with(quals))
     }
 

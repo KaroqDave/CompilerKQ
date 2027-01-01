@@ -36,9 +36,18 @@ impl Storage {
     }
 }
 
+/// Whether a type was written with an enum, apart from pointers and arrays
+/// around it. The enum is an entry of `tags`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Origin {
+    Plain,
+    Enum(usize),
+    Unknown,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Meaning {
-    Alias(Ty),
+    Alias(Ty, Origin),
     Enumerator(u64, Ty),
 }
 
@@ -71,7 +80,7 @@ impl<'a> Names<'a> {
 
     /// All names, or only those of types.
     pub(super) fn similar(&self, types: bool) -> impl Iterator<Item = &'a str> {
-        let of_type = move |b: &&Binding| !types || matches!(b.meaning, Meaning::Alias(_));
+        let of_type = move |b: &&Binding| !types || matches!(b.meaning, Meaning::Alias(..));
         self.bindings.iter().filter(of_type).map(|b| b.name)
     }
 
@@ -113,7 +122,7 @@ impl<'a> Parser<'a, '_> {
 
     fn alias(&self, name: &str) -> Option<Ty> {
         match self.visible_name(name)? {
-            Meaning::Alias(ty) => Some(ty),
+            Meaning::Alias(ty, _) => Some(ty),
             _ => None,
         }
     }
@@ -146,7 +155,7 @@ impl<'a> Parser<'a, '_> {
         }
         self.check_name(token)?;
         self.names
-            .insert(name, Meaning::Alias(ty), self.scopes.len());
+            .insert(name, Meaning::Alias(ty, self.origin), self.scopes.len());
         Ok(())
     }
 
@@ -218,6 +227,7 @@ impl<'a> Parser<'a, '_> {
         let mut base = None;
         let mut named = false;
         let mut enumeration = false;
+        let mut origin = Origin::Plain;
         let mut quals = Quals::NONE;
         let mut restrict = pos;
         let mut undefined = None;
@@ -262,6 +272,7 @@ impl<'a> Parser<'a, '_> {
                     self.expect(RParen, "')'")?;
                     self.depth -= 1;
                     base = Some(self.types.atomic(ty, start)?);
+                    origin = self.origin;
                     named = true;
                     continue;
                 }
@@ -295,9 +306,17 @@ impl<'a> Parser<'a, '_> {
                     self.expect(LParen, "'('")?;
                     let ty = self.maybe_evaluated(|parser| {
                         let ty = if parser.is_type_token() {
-                            parser.type_name(ast)?
+                            let ty = parser.type_name(ast)?;
+                            origin = parser.origin;
+                            ty
                         } else {
+                            let first = parser.tok;
+                            let single = first.kind == Ident && parser.peek_kind()? == RParen;
                             let expr = parser.expr(ast)?;
+                            origin = match single {
+                                true => parser.variable_origin(parser.text(first)),
+                                false => Origin::Unknown,
+                            };
                             if expr.bitfield.is_some() {
                                 return Err(Error::at(start, "typeof applied to a bit-field"));
                             }
@@ -323,6 +342,7 @@ impl<'a> Parser<'a, '_> {
                     base = Some(if enumeration {
                         let ty = self.parse_enum(ast)?;
                         undefined = self.undefined_enum;
+                        origin = self.origin;
                         ty
                     } else {
                         self.record(ast)?
@@ -332,10 +352,12 @@ impl<'a> Parser<'a, '_> {
                     continue;
                 }
                 Ident if base.is_none() && sign.is_none() && !short && longs == 0 => {
-                    let Some(ty) = self.alias(self.text(self.tok)) else {
+                    let Some(Meaning::Alias(ty, from)) = self.visible_name(self.text(self.tok))
+                    else {
                         break;
                     };
                     base = Some(ty);
+                    origin = from;
                     named = true;
                 }
                 Ident
@@ -355,6 +377,7 @@ impl<'a> Parser<'a, '_> {
             self.bump()?;
         }
         self.enum_specifier = enumeration;
+        self.origin = origin;
         self.undefined_enum = undefined;
         let mut ty = if sign.is_none() && !short && longs == 0 {
             base.ok_or_else(|| self.unexpected("a type"))?
@@ -449,10 +472,12 @@ impl<'a> Parser<'a, '_> {
                 }
                 if !definition {
                     self.undefined_enum = forward.map(|_| t.start);
+                    self.origin = Origin::Enum(index);
                     return Ok(ty);
                 }
             } else if !definition {
                 // GNU C: the type of most enums. Check it at the definition.
+                self.origin = Origin::Enum(self.tags.len());
                 self.forward_enums.push(self.tags.len());
                 self.tags.push((name, Ty::UINT));
                 self.undefined_enum = Some(t.start);
@@ -502,20 +527,58 @@ impl<'a> Parser<'a, '_> {
                 }
             }
         }
-        if let Some(t) = tag {
-            if let Some(index) = forward {
-                self.forward_enums.retain(|&i| i != index);
-                if ty != Ty::UINT {
-                    return Err(Error::at(
-                        t.start,
-                        "an enum used before its definition must have type unsigned int",
-                    ));
-                }
+        self.origin = Origin::Enum(forward.unwrap_or(self.tags.len()));
+        if let (Some(t), Some(index)) = (tag, forward) {
+            self.forward_enums.retain(|&i| i != index);
+            if ty != Ty::UINT {
+                return Err(Error::at(
+                    t.start,
+                    "an enum used before its definition must have type unsigned int",
+                ));
             }
-            self.tags.push((self.text(t), ty));
+        } else if tag.is_some() || self.tok.kind != Semi {
+            // Without a tag, only what follows can have this type. The entry
+            // tells it from other enums, and no name matches it.
+            self.tags.push((tag.map_or("", |t| self.text(t)), ty));
         }
         self.undefined_enum = None;
         Ok(ty)
+    }
+
+    fn variable_origin(&self, name: &str) -> Origin {
+        // An enumerator can have the type of its enum.
+        if self.visible_name(name).is_some() {
+            return Origin::Unknown;
+        }
+        let global = self.globals.contains_key(name);
+        let known = match self.locals.iter().rposition(|l| l.name == name) {
+            Some(index) => self.enum_locals.iter().rfind(|e| e.0 == index).map(|e| e.1),
+            None if global => self.enum_globals.get(name).copied(),
+            None => return Origin::Unknown,
+        };
+        known.unwrap_or(Origin::Plain)
+    }
+
+    /// How many enums in scope have this type, or an integer type that it is
+    /// derived from. None without such a type.
+    pub(super) fn enums_of(&self, ty: Ty) -> Option<usize> {
+        match self.types[ty].kind {
+            Kind::Scalar(_) => {
+                let ty = ty.unqualified();
+                matches!(ty, Ty::INT | Ty::UINT | Ty::LONG | Ty::ULONG)
+                    .then(|| self.tags.iter().filter(|tag| tag.1 == ty).count())
+            }
+            Kind::Pointer(inner)
+            | Kind::Array(inner, _)
+            | Kind::Vla(inner, _)
+            | Kind::Atomic(inner, _) => self.enums_of(inner),
+            Kind::Function(_) => {
+                let sig = self.types.signature(ty);
+                let params = sig.params.iter().map(|&param| self.enums_of(param));
+                params.fold(self.enums_of(sig.result), Option::max)
+            }
+            Kind::Struct(_) => None,
+        }
     }
 
     /// Only a pointer, a function or an extern object can use an enum that

@@ -1,6 +1,7 @@
 //! `__builtin_*` functions on numbers, types and control flow. The ones for
 //! variable arguments and member offsets are in `builtins`.
 
+use super::specifiers::Origin;
 use super::*;
 use crate::ast::Arithmetic;
 
@@ -181,13 +182,44 @@ impl Parser<'_, '_> {
 
     fn types_compatible(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         let a = self.type_name(ast)?;
+        let first = self.origin;
         self.expect(TokenKind::Comma, "','")?;
+        let pos = self.tok.start;
         let b = self.type_name(ast)?;
         self.expect(TokenKind::RParen, "')'")?;
         // Top-level qualifiers, including _Atomic, do not matter.
         let (a, b) = (self.types.plain(a), self.types.plain(b));
-        let same = self.types.composite(a, b).is_some();
+        let mut same = self.types.composite(a, b).is_some();
+        // gcc: an enum is compatible with its integer type, but not with
+        // another enum.
+        if same {
+            same = match (first, self.origin) {
+                // The origins say nothing about the types of parameters.
+                _ if self.types.function_base(a) => self.unrelated_enums(a, pos)?,
+                (Origin::Plain, _) | (_, Origin::Plain) => true,
+                (Origin::Enum(a), Origin::Enum(b)) => a == b,
+                _ => self.unrelated_enums(a, pos)?,
+            };
+        }
         self.node(ast, Expr::Int(same.into()), Ty::INT, 0)
+    }
+
+    /// Without knowing where two equal types come from, they are compatible
+    /// unless there are several enums to choose from.
+    fn unrelated_enums(&mut self, ty: Ty, pos: u32) -> Result<bool, Error> {
+        let enums = self.enums_of(ty);
+        if enums > Some(1) {
+            return Err(Error::at(
+                pos,
+                "cannot tell whether these types come from the same enum; name the enum or its integer type",
+            ));
+        }
+        // An enum that the function never mentions could change the answer,
+        // so the incremental cache must not reuse it.
+        if let (Some(_), Some(effects)) = (enums, &mut self.effects) {
+            effects.declares = true;
+        }
+        Ok(true)
     }
 
     /// Only the chosen operand counts, with its own type.

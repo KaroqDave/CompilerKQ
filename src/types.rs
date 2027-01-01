@@ -477,6 +477,18 @@ impl<'a> Types<'a> {
             || matches!(self[ty].kind, Kind::Struct(i) if self.records[i].read_only)
     }
 
+    /// Whether this is a function type, or one derived from it.
+    pub fn function_base(&self, mut ty: Ty) -> bool {
+        while let Kind::Pointer(inner)
+        | Kind::Array(inner, _)
+        | Kind::Vla(inner, _)
+        | Kind::Atomic(inner, _) = self[ty].kind
+        {
+            ty = inner;
+        }
+        matches!(self[ty].kind, Kind::Function(_))
+    }
+
     pub fn set_read_only(&mut self, ty: Ty) {
         let Kind::Struct(index) = self[ty].kind else {
             unreachable!()
