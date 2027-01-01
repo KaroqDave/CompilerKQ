@@ -3414,7 +3414,9 @@ Separate reviews of the changes since v0.1.0 covered caches, expressions,
 GNU C, diagnostics, the linker and the preprocessor. They reported 35
 problems, and all but two were real as described. The
 [changelog](CHANGELOG.md) lists the fixes under "Fixed". Independent
-tests of those fixes found three regressions, which were fixed too.
+tests of those fixes found five regressions, which were fixed too. The
+last two came after the timings above. Fixing them did not change the
+times of SQLite, the generated program or stdio by more than 0.3%.
 
 The complete test suite passes with stable Rust and 1.85. Objects of the
 three projects are the same as before the fixes. 4,000 cached builds

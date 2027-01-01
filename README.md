@@ -140,7 +140,8 @@ kqcc does not define `__GNUC__`, but accepts
 [these extensions](HISTORY.md#step-95-gnu-c-support):
 
 - Statement expressions, `typeof`, `__auto_type`, `a ?: b`, arithmetic on
-  `void *`, zero-length arrays and the alternate keyword spellings.
+  `void *`, zero-length arrays at the end of a struct and the alternate
+  keyword spellings.
 - Computed `goto`, case ranges (`case 1 ... 5:`) and designated ranges
   (`[0 ... 9] = 1`).
 - `__thread`, and the `__atomic` and `__sync` builtins on objects of 1 to 8
@@ -211,6 +212,8 @@ the same with kqcc, gcc and clang.
   errors. Automatic objects can be aligned to at most 16 bytes.
 - An anonymous member cannot start with a qualifier, as in
   `const struct { int a; };`.
+- `main` takes no parameters or `(int, char **)`. A third one for the
+  environment is an error.
 - Conversions that discard a qualifier are accepted without a warning.
 - `-g` does not describe types and variables, so gdb cannot print them.
 - Functions compiled by kqcc have no unwinding tables. `backtrace`, thread

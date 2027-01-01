@@ -171,9 +171,9 @@ All notable changes to this project are documented here. The format follows
   BusyBox in one invocation takes 8% and 14% less time.
 
 - Check unchanged headers by their metadata instead of rereading them,
-  and record each include search once. Unchanged Git, Redis and BusyBox
-  builds now take [85–89% less time](HISTORY.md#step-78-header-reads)
-  than clean builds. kqcc compares contents when metadata is not reliable.
+  and record each include search once. This is most of the
+  [gain on unchanged builds](HISTORY.md#step-78-header-reads). kqcc
+  compares contents when metadata is not reliable.
 
 - Remove the persistent system header cache and the stored header copies.
   Both cost more time than they saved. Cache directories shrink by
