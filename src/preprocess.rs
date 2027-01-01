@@ -739,7 +739,7 @@ impl<'a> Preprocessor<'a> {
     }
 
     /// Only byte alignment has a counterpart in the parser.
-    fn pack(&mut self, text: &str, loc: Loc, raw: bool) -> Result<(), Failure> {
+    fn pack(&mut self, text: &str, loc: Loc) -> Result<(), Failure> {
         let packed = &mut self.output.packed;
         let args: String = text.split_whitespace().collect();
         match args.as_str() {
@@ -760,13 +760,6 @@ impl<'a> Preprocessor<'a> {
                 ));
             }
         }
-        if raw {
-            let out = &mut self.output;
-            if out.last_line.take().is_some() {
-                out.bytes.push(b'\n');
-            }
-            out.bytes.extend(format!("#pragma pack{args}\n").bytes());
-        }
         Ok(())
     }
 
@@ -785,8 +778,41 @@ impl<'a> Preprocessor<'a> {
                 let path = PathBuf::from(&self.files[loc.file as usize].name);
                 self.once.insert(self.once_path(&path));
             }
-            "pack" => self.pack(&text["pack".len()..], loc, raw)?,
-            "ms_struct" | "scalar_storage_order" => {
+            "push_macro" | "pop_macro" => {
+                let macro_name = text[name.len()..]
+                    .trim_start()
+                    .strip_prefix('(')
+                    .and_then(|s| s.trim_start().strip_prefix('"')?.split_once('"'))
+                    .filter(|(_, rest)| rest.trim_start().starts_with(')'))
+                    .map(|(name, _)| name)
+                    .ok_or_else(|| {
+                        Failure::at(loc, format!("expected a macro name in quotes after {name}"))
+                    })?;
+                if name == "push_macro" {
+                    self.macros.save(macro_name);
+                } else {
+                    self.macros.restore_saved(macro_name);
+                }
+            }
+            // The next compiler applies the others or rejects them. Like gcc,
+            // leave out what only matters before macro expansion.
+            _ if raw => {
+                let rest = text[name.len()..].trim_start();
+                let done = name == "GCC"
+                    && matches!(
+                        tokens::first_word(rest),
+                        "poison" | "system_header" | "dependency"
+                    );
+                if !done && !text.is_empty() {
+                    let out = &mut self.output;
+                    if out.last_line.take().is_some() {
+                        out.bytes.push(b'\n');
+                    }
+                    out.bytes.extend(format!("#pragma {text}\n").bytes());
+                }
+            }
+            "pack" => self.pack(&text["pack".len()..], loc)?,
+            "ms_struct" | "scalar_storage_order" | "weak" | "redefine_extname" => {
                 return Err(Failure::at(loc, format!("#pragma {name} is not supported")));
             }
             _ => {}
@@ -913,7 +939,12 @@ impl<'a> Preprocessor<'a> {
                 if open.kind != TokenKind::LParen || close.kind != TokenKind::RParen {
                     return Err(invalid());
                 }
-                self.pragma(value, token.loc, raw)?;
+                if value.contains('\\') {
+                    let value = value.replace("\\\"", "\"").replace("\\\\", "\\");
+                    self.pragma(&value, token.loc, raw)?;
+                } else {
+                    self.pragma(value, token.loc, raw)?;
+                }
             } else if frame.system && !raw {
                 self.headers.feed(token, &mut self.output)?;
             } else {

@@ -340,6 +340,52 @@ fn include_directories_follow_the_order_of_gcc() {
     );
 }
 
+/// Another compiler may read the output of -E.
+#[test]
+fn preprocessed_text_keeps_pragmas() {
+    let dir = folder("pragmas");
+    write(
+        &dir,
+        "input.c",
+        r#"#pragma omp parallel for num_threads(N)
+#define N 4
+#pragma omp parallel for num_threads(N)
+#pragma weak f
+_Pragma("GCC optimize(\"O0\")") int a; _Pragma("weak g") int b;
+#pragma push_macro("N")
+#undef N
+#define N 5
+#pragma pack(push, 2)
+#pragma STDC FP_CONTRACT ON
+#pragma pop_macro("N")
+#define P(x) _Pragma(#x) x
+P(message("a \n"))
+#pragma ms_struct on
+#pragma GCC poison unused_name
+#define F(x) x + x
+int z = F(N _Pragma("some \\ text") );
+#if 0
+#pragma skipped
+#endif
+#pragma GCC visibility push(hidden)
+#include "once.h"
+#include "once.h"
+int f(void);
+"#,
+    );
+    write(&dir, "once.h", "#pragma once\n#pragma GCC visibility pop\n");
+    let lines = |program| {
+        let out = succeed(program, &dir, &["-E", "-P", "input.c"]);
+        let squeeze = |line: &str| line.split_whitespace().collect::<String>();
+        let lines = text(&out.stdout).lines().map(squeeze).collect::<Vec<_>>();
+        lines
+            .into_iter()
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines(KQCC), lines("gcc"));
+}
+
 #[test]
 fn installed_headers_are_filtered_and_other_system_headers_are_not() {
     let dir = folder("isystem");

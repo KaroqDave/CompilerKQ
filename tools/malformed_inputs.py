@@ -82,6 +82,7 @@ TOKENS = [
     b"__REDIRECT(", b"__REDIRECT_NTH(", b'__asm__("readdir64")', b"struct rlimit",
     b"#if", b"#ifdef", b"#ifndef", b"#elif", b"#else", b"#endif", b"defined", b"#error",
     b"#warning Don't", b"#pragma pack(1)", b'_Pragma("pack")', b"(void *)0", b"extern inline",
+    b'\n#pragma push_macro("A")\n', b'\n#pragma pop_macro("A")\n', b"#pragma weak", b"__has_include(", b"\\ \n",
     b"#line", b"#pragma once", b"_Pragma", b"##", b"__VA_ARGS__", b"__LINE__", b"__FILE__",
     b"\\\n", b"...", b"extern", b"%:", b"F(", b"#define A B\n#define B A\n",
     b"??=", b"??/", b"??'", b"??(", b"??)", b"??!", b"??<", b"??>", b"??-",

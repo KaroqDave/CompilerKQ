@@ -20,6 +20,14 @@ pub(super) struct Macros {
     predefined: Option<usize>,
     empty: Hidden,
     undefined_builtins: HashSet<String>,
+    saved: HashMap<String, Vec<Saved>>,
+}
+
+// What #pragma push_macro keeps, and whether a built-in macro of that name
+// was undefined.
+struct Saved {
+    definition: Option<(usize, Arc<Definition>)>,
+    undefined: bool,
 }
 
 pub(super) struct Definition {
@@ -230,6 +238,34 @@ impl Macros {
         self.definitions.remove(name.as_bytes());
         if self.builtin(name) {
             self.undefined_builtins.insert(name.to_owned());
+        }
+    }
+
+    pub(super) fn save(&mut self, name: &str) {
+        let definition = self.definitions.get(name.as_bytes()).cloned();
+        let undefined = self.undefined_builtins.contains(name);
+        self.saved.entry(name.to_owned()).or_default().push(Saved {
+            definition,
+            undefined,
+        });
+    }
+
+    /// Without a saved state this does nothing, as in gcc.
+    pub(super) fn restore_saved(&mut self, name: &str) {
+        let Some(saved) = self.saved.get_mut(name).and_then(Vec::pop) else {
+            return;
+        };
+        // Keep the ID: a _Pragma can come from a replacement that has hidden
+        // this name from its remaining tokens.
+        if let Some(definition) = saved.definition {
+            self.definitions.insert(Spelling::from(name), definition);
+        } else {
+            self.definitions.remove(name.as_bytes());
+        }
+        if saved.undefined {
+            self.undefined_builtins.insert(name.to_owned());
+        } else {
+            self.undefined_builtins.remove(name);
         }
     }
 
