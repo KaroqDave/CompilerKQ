@@ -921,6 +921,31 @@ fn libraries_come_from_directories_in_order() {
 }
 
 #[test]
+fn outputs_never_replace_a_shared_library() {
+    let dir = folder("library-output");
+    write(&dir, "foo.c", "int foo(void) { return 7; }");
+    write(
+        &dir,
+        "main.c",
+        "int foo(void); int main(void) { return foo(); }",
+    );
+    succeed(
+        "gcc",
+        &dir,
+        &["-shared", "-fPIC", "foo.c", "-o", "libfoo.so"],
+    );
+    let library = fs::read(dir.join("libfoo.so")).unwrap();
+    for args in [
+        &["main.c", "./libfoo.so", "-o", "libfoo.so"][..],
+        &["main.c", "-L.", "-lfoo", "-o", "libfoo.so"],
+        &["main.c", "-L.", "-lfoo", "-o", "x", "-Wl,-Map,libfoo.so"],
+    ] {
+        refuse(&dir, args, 1, "input and output are the same file");
+        assert_eq!(fs::read(dir.join("libfoo.so")).unwrap(), library);
+    }
+}
+
+#[test]
 fn archives_provide_what_shared_libraries_need() {
     let dir = folder("needs");
     write(

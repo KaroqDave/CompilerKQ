@@ -154,7 +154,13 @@ fn build(opts: &Options) -> Result<(), String> {
         || opts.inputs.iter().all(|input| fs::metadata(input).is_ok());
     let compiled = compile_all(opts, cache_enabled)?;
     // Workers record the identity of each open input, including headers.
-    let inputs = std::mem::take(&mut *opts.pp.inputs.lock().unwrap());
+    let mut inputs = std::mem::take(&mut *opts.pp.inputs.lock().unwrap());
+    // The linker reads shared libraries later and only in part.
+    for library in &opts.link.libraries {
+        if let Ok(info) = fs::metadata(&library.path) {
+            inputs.insert((info.dev(), info.ino()));
+        }
+    }
     let mut products = Vec::with_capacity(compiled.len());
     let (mut counts, mut grew) = ((0, 0), false);
     for Compiled {
