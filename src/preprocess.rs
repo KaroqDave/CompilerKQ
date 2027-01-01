@@ -178,9 +178,13 @@ impl Output {
             text => text,
         };
         if raw {
-            if let Some(line) = self.last_line.replace(loc.line) {
-                self.bytes.push(if line == loc.line { b' ' } else { b'\n' });
+            // Arguments of a macro can be on later lines than its other
+            // tokens. Going back to those does not start a line.
+            let last = self.last_line.unwrap_or(loc.line);
+            if self.last_line.is_some() {
+                self.bytes.push(if loc.line > last { b'\n' } else { b' ' });
             }
+            self.last_line = Some(last.max(loc.line));
         } else {
             self.mark(loc);
             // Keywords remain eligible macro names until expansion ends.

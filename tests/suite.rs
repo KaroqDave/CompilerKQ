@@ -160,6 +160,26 @@ fn bad_programs_are_rejected() {
 }
 
 #[test]
+fn preprocessed_macro_calls_keep_their_tokens_together() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("preprocess-lines");
+    fs::create_dir_all(&dir).unwrap();
+    let source = "#define OPTION(name, base, n) name = base + n
+enum {
+    OPTION(FIRST, 1, 2),
+    OPTION(SECOND,
+           10000,
+           3),
+    LAST
+};
+";
+    fs::write(dir.join("input.c"), source).unwrap();
+    let out = driver(&dir, &["-E", "input.c"]);
+    // Only an argument on a later line starts a new one.
+    let expected = "enum {\nFIRST = 1 + 2 ,\nSECOND =\n10000 +\n3 ,\nLAST\n} ;\n";
+    assert_eq!(text(&out.stdout), expected);
+}
+
+#[test]
 fn preprocessing_options_and_include_paths() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("preprocessing");
     fs::create_dir_all(dir.join("inc")).unwrap();
