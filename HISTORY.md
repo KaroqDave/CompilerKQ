@@ -2466,7 +2466,7 @@ comparison and shared-header rebuild times for Git and BusyBox.
 After review, tag the tested commit, follow the
 [packaging procedure](#step-74-tagged-release-builds) and verify that
 the archive's `BUILDINFO` matches the tag. Publish the archive and
-checksum together. Test the [installation commands](README.md#install-v010)
+checksum together. Test the [installation commands](https://github.com/KaroqDave/CompilerKQ/blob/v0.1.0/README.md#install-v010)
 with the downloaded files.
 
 #### Step 76 release baselines

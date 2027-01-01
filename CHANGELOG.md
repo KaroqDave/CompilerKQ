@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.2.0 - 2027-01-01
 
 ### Added
 
@@ -260,7 +260,7 @@ Found in a review before the release. Each has a regression test.
 ### Changed
 
 - Publish [kqcc v0.1.0](https://github.com/KaroqDave/CompilerKQ/releases/tag/v0.1.0)
-  for x86-64 Linux. See the [installation instructions](README.md#install-v010),
+  for x86-64 Linux. See the [installation instructions](https://github.com/KaroqDave/CompilerKQ/blob/v0.1.0/README.md#install-v010),
   [known limitations](README.md#known-limitations) and
   [verification results](HISTORY.md#step-75-release-verification).
 

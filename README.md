@@ -13,7 +13,7 @@ is to compile as fast as possible; making the compiled program fast is left to
 gcc and clang.
 
 > [!NOTE]
-> **[Install v0.1.0](#install-v010)** on x86-64 Linux, or
+> **[Install v0.2.0](#install-v020)** on x86-64 Linux, or
 > [build the current version](#build). kqcc compiles most of C11 and many
 > GNU extensions, enough for Git, Redis and CPython. See
 > [what works today](#what-works-today) and the
@@ -227,7 +227,7 @@ the same with kqcc, gcc and clang.
 ## Requirements
 
 - x86-64 Linux. kqcc itself and the programs it produces run nowhere else.
-- The prebuilt v0.1.0 needs glibc 2.34 or newer and `libgcc_s.so.1`.
+- The prebuilt compiler is static and needs no libraries.
   Building from source needs [Rust](https://www.rust-lang.org/tools/install)
   1.85 or newer.
 - System includes use the installed glibc and gcc development headers.
@@ -239,16 +239,16 @@ the same with kqcc, gcc and clang.
   newer, zlib and glibc resolver development files, gcc, GNU `ar`,
   GNU `timeout` and `sh`.
 
-## Install v0.1.0
+## Install v0.2.0
 
 Download the archive and checksum from the
-[GitHub release](https://github.com/KaroqDave/CompilerKQ/releases/tag/v0.1.0).
+[GitHub release](https://github.com/KaroqDave/CompilerKQ/releases/tag/v0.2.0).
 Run these commands in a fresh directory. The supplied example works
 without development headers.
 
 ```sh
-base=https://github.com/KaroqDave/CompilerKQ/releases/download/v0.1.0
-name=kqcc-v0.1.0-x86_64-linux-gnu
+base=https://github.com/KaroqDave/CompilerKQ/releases/download/v0.2.0
+name=kqcc-v0.2.0-x86_64-linux-gnu
 curl -fLO "$base/$name.tar.gz" &&
 curl -fLO "$base/$name.tar.gz.sha256" &&
 sha256sum --check "$name.tar.gz.sha256" &&
@@ -260,18 +260,18 @@ kqcc "$name/hello.c" -o hello &&
 ./hello
 ```
 
-Expect `kqcc 0.1.0` and `Hello from kqcc`. Keep `$HOME/.local/bin`
+Expect `kqcc 0.2.0` and `Hello from kqcc`. Keep `$HOME/.local/bin`
 on your shell's `PATH` for future sessions.
 
 ## Build
 
-To build v0.1.0 from source, check out its tag. Without the `git checkout`
+To build v0.2.0 from source, check out its tag. Without the `git checkout`
 line you get the current version.
 
 ```sh
 git clone https://github.com/KaroqDave/CompilerKQ.git
 cd CompilerKQ
-git checkout v0.1.0
+git checkout v0.2.0
 cargo build --release --locked
 ```
 
