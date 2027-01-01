@@ -677,6 +677,7 @@ impl<'a> Parser<'a, '_> {
         let mut read_only = false;
         let mut align = 1;
         while !self.eat(RBrace)? {
+            while self.eat(KwExtension)? {}
             if self.tok.kind == KwStaticAssert {
                 self.static_assert(ast)?;
                 continue;
