@@ -194,9 +194,9 @@ impl Parser<'_, '_> {
         // another enum.
         if same {
             same = match (first, self.origin) {
-                // The origins say nothing about the types of parameters.
-                _ if self.types.function_base(a) => self.unrelated_enums(a, pos)?,
                 (Origin::Plain, _) | (_, Origin::Plain) => true,
+                // The origins do not tell which parameters have an enum.
+                _ if self.types.function_base(a) => self.unrelated_enums(a, pos)?,
                 (Origin::Enum(a), Origin::Enum(b)) => a == b,
                 _ => self.unrelated_enums(a, pos)?,
             };

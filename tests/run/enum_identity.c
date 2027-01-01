@@ -22,6 +22,8 @@ static unsigned count, total;
 static First first;
 static enum { LEFT } left;
 static enum { RIGHT } right;
+static unsigned (*count_all)(unsigned), (*total_all)(unsigned);
+typedef void (*Callback)(enum shape);
 struct item { unsigned size; int depth; } item;
 
 static void parameters(enum color a, unsigned (*call)(enum shape), enum shape b[sizeof(enum color)], unsigned c) {
@@ -56,6 +58,8 @@ int main(void) {
     same(type(count), type(total)), same(type(u), type(c)), same(type(u), enum shape);
     same(type(item.size), uint32_t), same(type(item.depth), int), same(type(&item.size), unsigned *);
     same(type(u + 1), unsigned), same(type(RED), int), same(void (*)(unsigned char), void (*)(char));
+    same(unsigned (*)(unsigned, int), unsigned (*)(unsigned, int)), same(type(count_all), type(total_all));
+    same(type(count_all), unsigned (*)(enum color)), same(Callback, void (*)(unsigned));
     puts("");
     {
         enum color { INNER };

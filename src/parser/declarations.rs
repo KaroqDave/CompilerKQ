@@ -238,8 +238,8 @@ impl<'a> Parser<'a, '_> {
                     if self.lints.is_some() {
                         self.lint_file_scope(token, ty, &spec);
                     }
-                    if origin != Origin::Plain {
-                        self.enum_globals.insert(self.text(token), origin);
+                    if self.origin != Origin::Plain {
+                        self.enum_globals.insert(self.text(token), self.origin);
                     }
                 }
                 if typedef {
@@ -747,6 +747,7 @@ impl<'a> Parser<'a, '_> {
     ) -> Result<(Option<Token>, Ty), Error> {
         let base = self.declarators.parts.len();
         let origin = self.origin;
+        let enums = self.enum_parameters;
         // Only a definition evaluates parameter bounds. Wait for the
         // complete declarator, including any surrounding parentheses.
         let name = if matches!(context, Declarator::External(_)) {
@@ -836,7 +837,10 @@ impl<'a> Parser<'a, '_> {
             };
         }
         // Parameters and array bounds can name other types.
-        self.origin = origin;
+        self.origin = match origin {
+            Origin::Plain if self.enum_parameters != enums => Origin::Unknown,
+            _ => origin,
+        };
         Ok((name, ty))
     }
 
@@ -881,6 +885,9 @@ impl<'a> Parser<'a, '_> {
                 let base = self.specifier(ast)?;
                 let mut parameter = Declarator::Parameter(None, Quals::NONE);
                 let (param, ty) = self.derived(ast, base, &mut parameter)?;
+                if self.origin != Origin::Plain {
+                    self.enum_parameters += 1;
+                }
                 let Declarator::Parameter(star, quals) = parameter else {
                     unreachable!()
                 };
