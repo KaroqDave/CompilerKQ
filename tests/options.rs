@@ -381,6 +381,14 @@ fn include_next_continues_after_the_search_directory() {
         for dirs in [
             &["-Ia", "-Ib", "-Ic", "-Iend"][..],
             &["-Ib", "-Ia", "-Ib", "-Ia", "-Iend"],
+            &[
+                "-Ia",
+                "-I./a",
+                "-Ib",
+                "-I",
+                absolute.parent().unwrap().to_str().unwrap(),
+                "-Iend",
+            ],
             &["-iquote", "b", "-Ia", "-isystem", "c", "-idirafter", "end"],
         ] {
             let args = [&["-w"], dirs, &[source]].concat();

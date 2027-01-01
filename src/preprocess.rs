@@ -1422,11 +1422,12 @@ impl Search<'_> {
         let mut look = |dir: &Path, origin| {
             position += 1;
             if next {
-                // gcc drops a repeated directory from its list. Searching it
-                // again would find the including header.
-                let repeated = passed.iter().any(|known| known == dir);
+                // gcc drops a repeated directory from its list, whatever its
+                // spelling. Searching it again would find the including header.
+                let id = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
+                let repeated = passed.contains(&id);
                 if position > first {
-                    passed.push(dir.to_owned());
+                    passed.push(id);
                 }
                 if repeated {
                     return None;
