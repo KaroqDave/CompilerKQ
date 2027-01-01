@@ -273,6 +273,11 @@ impl<'a> Linker<'a> {
                     {
                         return Err(format!("conflicting symbol types for '{name}'"));
                     }
+                    if fixup.kind != Relocation::Plt32 && imports.protected(name) {
+                        return Err(format!(
+                            "unsupported address of protected function '{name}'"
+                        ));
+                    }
                     def.address
                 }
             };

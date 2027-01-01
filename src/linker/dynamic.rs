@@ -5,7 +5,7 @@ use super::library::{Export, Library, Location, Version};
 use super::{
     Address, Definition, Fixup, Linker, ObjectName, Options, Relocation, Shared, Target, search,
 };
-use crate::hash::HashMap;
+use crate::hash::{HashMap, HashSet};
 use crate::{codegen, object};
 use std::ops::Range;
 use std::path::Path;
@@ -21,6 +21,8 @@ pub(super) struct Imports<'a> {
     versions: Vec<Version>,
     // Copied objects, by library and location.
     copies: HashMap<(usize, Location), usize>,
+    // Functions that their library calls and compares without the loader.
+    protected: HashSet<&'a str>,
     entries: Vec<Import>,
     exports: Vec<(&'a str, Exported)>,
 }
@@ -115,6 +117,12 @@ impl<'a> Imports<'a> {
         Ok(self.find(name)?.is_some())
     }
 
+    /// Whether an imported function has another address in its library than
+    /// the program's stub.
+    pub(super) fn protected(&self, name: &str) -> bool {
+        self.protected.contains(name)
+    }
+
     /// Whether a library read so far cannot do without the name.
     pub(super) fn needs(&self, name: &str) -> bool {
         self.libraries.iter().any(|library| library.needs(name))
@@ -163,6 +171,13 @@ impl<'a> Imports<'a> {
             .find(symbol)?
             .ok_or_else(|| format!("undefined reference to '{name}'"))?;
         self.kept[library] = true;
+        if export.protected {
+            // The library would keep using its original of a copied object.
+            if export.object.is_some() {
+                return Err(format!("unsupported import of protected object '{name}'"));
+            }
+            self.protected.insert(name);
+        }
         let (address, kind) = if let Some(location) = export.object {
             let slot = self.copy_object(linker, (library, location), symbol)?;
             (Address::Data(slot), 1)
@@ -176,10 +191,16 @@ impl<'a> Imports<'a> {
                 kind: Relocation::Pc32,
                 addend: -4,
             });
+            // The loader warns about an address for a protected function.
+            let canonical = if wrapper || export.protected {
+                0
+            } else {
+                stub.value(0, 0)
+            };
             self.entries.push(Import {
                 name: symbol.to_owned(),
                 slot,
-                binding: Binding::Function(if wrapper { 0 } else { stub.value(0, 0) }),
+                binding: Binding::Function(canonical),
                 size: 0,
                 version: export.version,
             });
@@ -218,7 +239,7 @@ impl<'a> Imports<'a> {
             let Some((owner, export)) = self.find(name)? else {
                 continue;
             };
-            if owner != object.0 || export.symbol != index {
+            if owner != object.0 || export.symbol != index || export.protected {
                 continue;
             }
             // A single copy can only represent aliases of the same size.

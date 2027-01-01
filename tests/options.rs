@@ -1125,6 +1125,54 @@ fn shared_libraries_see_the_symbols_of_the_program() {
 }
 
 #[test]
+fn protected_symbols_of_shared_libraries() {
+    let dir = folder("protected");
+    write(
+        &dir,
+        "lib.c",
+        "__attribute__((visibility(\"protected\"))) int f(void) { return 1; }
+         __attribute__((visibility(\"protected\"))) int object = 3;",
+    );
+    write(&dir, "other.c", "int f(void) { return 2; }\n");
+    write(
+        &dir,
+        "main.c",
+        "#include <stdio.h>\nint f(void);\nint main(void) { printf(\"%d\\n\", f()); return 0; }\n",
+    );
+    let library = ["-shared", "-fPIC", "lib.c", "-o", "libone.so"];
+    succeed("gcc", &dir, &library);
+    kqcc(&dir, &["-c", "other.c"]);
+    succeed("ar", &dir, &["rcs", "libother.a", "other.o"]);
+    for files in [&["libone.so"][..], &["libone.so", "libother.a"]] {
+        let args = [&["main.c", "-Wl,-rpath,$ORIGIN"], files].concat();
+        kqcc(&dir, &args);
+        let out = run("./a.out", &dir, &[]);
+        assert_eq!((&out.stdout[..], &out.stderr[..]), (&b"1\n"[..], &b""[..]));
+        succeed("gcc", &dir, &[&args[..], &["-no-pie"]].concat());
+        assert_eq!(program(&dir, "a.out"), "1\n");
+    }
+    // The library and the program would disagree. ld also rejects the first
+    // two and leaves the pointer in the last one to the loader.
+    for (source, message) in [
+        (
+            "extern int object; int main(void) { return object; }",
+            "unsupported import of protected object 'object'",
+        ),
+        (
+            "int f(void); int main(void) { int (*p)(void) = f; return f() - p(); }",
+            "unsupported address of protected function 'f'",
+        ),
+        (
+            "int f(void); int (*p)(void) = f; int main(void) { return f() - p(); }",
+            "unsupported address of protected function 'f'",
+        ),
+    ] {
+        write(&dir, "bad.c", source);
+        refuse(&dir, &["bad.c", "libone.so"], 1, message);
+    }
+}
+
+#[test]
 fn relocatable_links_keep_sections_and_resolve_names() {
     let dir = folder("relocatable");
     write(

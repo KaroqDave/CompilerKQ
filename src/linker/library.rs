@@ -26,6 +26,8 @@ pub(super) type Location = (u16, u64);
 pub(super) struct Export {
     pub symbol: usize,
     pub object: Option<Location>,
+    /// The library always uses its own definition.
+    pub protected: bool,
     pub version: u16,
 }
 
@@ -266,9 +268,10 @@ impl Library {
     // only accept the default version.
     fn export(&self, index: usize, symbol: &str) -> Result<Option<Export>, String> {
         let sym = self.symbol(index)?;
+        let visibility = sym[5] & 3;
         if half(sym, 6) == 0
             || !matches!(sym[4] >> 4, 1 | 2)
-            || sym[5] & 3 != 0
+            || matches!(visibility, 1 | 2)
             || name(&self.strings, word(sym, 0))? != symbol
         {
             return Ok(None);
@@ -289,6 +292,7 @@ impl Library {
         Ok(version.map(|version| Export {
             symbol: index,
             object,
+            protected: visibility == 3,
             version,
         }))
     }
