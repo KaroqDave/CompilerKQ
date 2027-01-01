@@ -126,7 +126,7 @@ impl<'a> Parser<'a, '_> {
                 return Ok(None);
             }
             if let Some(cache) = cache.as_deref_mut() {
-                cache.declaration(&self.lexer, self.tok);
+                cache.declaration(&mut self.lexer, self.tok);
             }
             // A replay still goes through the current scope. A pre-existing
             // binding needs the usual redeclaration checks and diagnostics.

@@ -399,7 +399,7 @@ impl<'a> Cache<'a> {
         })
     }
 
-    pub fn declaration(&mut self, lexer: &Lexer, token: Token) {
+    pub fn declaration(&mut self, lexer: &mut Lexer, token: Token) {
         if let Some(trace) = &self.trace {
             trace.borrow_mut().declaration(token.start);
         }
@@ -630,8 +630,10 @@ impl<'a> Cache<'a> {
                 entry.append(&mut self.pending, name);
             }
         }
-        let update = self.pending.len() + self.declarations.len() < self.base.len() / 2
-            && self.snapshot.entries.values().any(|entry| entry.used);
+        let same = self.declarations == self.snapshot.declarations;
+        let size = self.pending.len() + if same { 0 } else { self.declarations.len() };
+        let update =
+            size < self.base.len() / 2 && self.snapshot.entries.values().any(|entry| entry.used);
         if !update {
             for (name, entry) in self.snapshot.entries {
                 if entry.used {
@@ -640,7 +642,7 @@ impl<'a> Cache<'a> {
             }
         }
         let mut len = self.declarations.len() as u64;
-        if update && self.declarations == self.snapshot.declarations {
+        if update && same {
             len = SAME;
         } else {
             self.pending.extend_from_slice(&self.declarations);

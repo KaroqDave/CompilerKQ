@@ -68,11 +68,22 @@ pub struct Stream<'a> {
 #[derive(Default)]
 struct History {
     encoded: Vec<u8>,
+    // Tokens of the current batch that the parser read since this one
+    // still need encoding. None while a comparison reads ahead.
+    pending: Option<usize>,
     replay: Vec<Token>,
 }
 
 // Punctuation and supported keywords have one canonical spelling. For
 // the others keep the boundaries as well as the bytes (e.g. + + vs ++).
+fn encode(out: &mut Vec<u8>, token: Token, spelling: &[u8]) {
+    out.push(token.kind as u8);
+    if variable_spelling(token.kind) {
+        out.extend(token.len.to_le_bytes());
+        out.extend_from_slice(spelling);
+    }
+}
+
 fn variable_spelling(kind: TokenKind) -> bool {
     use TokenKind::*;
     matches!(
@@ -126,24 +137,33 @@ impl<'a> Stream<'a> {
         let Some(history) = &mut self.history else {
             return self.next(advance);
         };
-        let token = if let Some(&token) = history.replay.last() {
-            if advance {
-                history.replay.pop();
-            }
-            token
-        } else {
-            self.next(advance)?
+        let Some(&token) = history.replay.last() else {
+            return self.next(advance);
         };
-        if advance && token.kind != TokenKind::Eof {
-            let bytes = variable_spelling(token.kind).then(|| self.bytes(token));
-            let out = &mut self.history.as_mut().unwrap().encoded;
-            out.push(token.kind as u8);
-            if let Some(bytes) = bytes {
-                out.extend(token.len.to_le_bytes());
-                out.extend_from_slice(bytes);
-            }
+        if advance {
+            history.replay.pop();
+            let bytes = self.bytes(token);
+            encode(&mut self.history.as_mut().unwrap().encoded, token, bytes);
         }
         Ok(token)
+    }
+
+    // Encode the tokens that the parser has read, in one go.
+    fn encode_pending(&mut self) {
+        let Some(history) = &mut self.history else {
+            return;
+        };
+        let Some(start) = history.pending.replace(self.pos) else {
+            history.pending = None;
+            return;
+        };
+        let Some(&(base, bytes)) = self.chunks.last() else {
+            return;
+        };
+        for &token in &self.pp.output.tokens[start..self.pos] {
+            let spelling = &bytes[(token.start - base) as usize..][..token.len as usize];
+            encode(&mut history.encoded, token, spelling);
+        }
     }
 
     fn next(&mut self, advance: bool) -> Result<Token, Error> {
@@ -158,10 +178,14 @@ impl<'a> Stream<'a> {
     }
 
     pub fn record(&mut self) {
-        self.history = Some(History::default());
+        self.history = Some(History {
+            pending: Some(self.pos),
+            ..History::default()
+        });
     }
 
-    pub fn declaration_start(&self, token: Token) -> usize {
+    pub fn declaration_start(&mut self, token: Token) -> usize {
+        self.encode_pending();
         let len = if variable_spelling(token.kind) {
             5 + token.len as usize
         } else {
@@ -171,13 +195,22 @@ impl<'a> Stream<'a> {
     }
 
     pub fn save_tokens(&mut self, out: &mut Vec<u8>) {
+        self.encode_pending();
         let history = self.history.as_mut().unwrap();
         debug_assert!(history.replay.is_empty());
         out.extend_from_slice(&history.encoded);
         history.encoded.clear();
     }
 
-    pub fn skip_tokens(&mut self, mut body: &[u8]) -> Result<bool, Error> {
+    pub fn skip_tokens(&mut self, body: &[u8]) -> Result<bool, Error> {
+        self.encode_pending();
+        self.history.as_mut().unwrap().pending = None;
+        let result = self.compare_tokens(body);
+        self.history.as_mut().unwrap().pending = Some(self.pos);
+        result
+    }
+
+    fn compare_tokens(&mut self, mut body: &[u8]) -> Result<bool, Error> {
         while let Some((&kind, rest)) = body.split_first() {
             let token = self.next(true)?;
             if token.kind != TokenKind::Eof {
@@ -232,9 +265,13 @@ impl<'a> Stream<'a> {
     }
 
     fn refill(&mut self) -> Result<(), Error> {
+        self.encode_pending();
         self.pp.output.aliases.clear();
         self.pp.output.tokens.clear();
         self.pos = 0;
+        if let Some(history) = &mut self.history {
+            history.pending = history.pending.and(Some(0));
+        }
         // A failure later in a batch must not mask a parser diagnostic on
         // an earlier token. Report it only if the parser asks for more.
         if let Some(e) = self.failure.take() {

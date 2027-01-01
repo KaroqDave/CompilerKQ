@@ -193,8 +193,8 @@ impl<'a, 'input> Lexer<'a, 'input> {
         }
     }
 
-    pub fn declaration_start(&self, token: Token, base: usize) -> usize {
-        match &self.input {
+    pub fn declaration_start(&mut self, token: Token, base: usize) -> usize {
+        match &mut self.input {
             Input::Source => token.start as usize - base,
             Input::Stream(stream) => stream.declaration_start(token),
             Input::Declaration(..) => unreachable!(),
