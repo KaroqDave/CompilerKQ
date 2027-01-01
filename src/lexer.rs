@@ -723,7 +723,8 @@ fn keyword(word: &[u8]) -> Option<TokenKind> {
         b"_Thread_local" | b"__thread" => KwThread,
         b"__auto_type" => KwAutoType,
         b"__extension__" => KwExtension,
-        b"_Alignas" | b"_Complex" | b"_Imaginary" => KwOther,
+        b"_Alignas" | b"_Complex" | b"_Imaginary" | b"__int128" | b"__int128_t"
+        | b"__uint128_t" => KwOther,
         _ => return None,
     })
 }

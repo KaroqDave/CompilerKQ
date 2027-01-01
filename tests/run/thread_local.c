@@ -12,6 +12,8 @@ static int bump(void) { return ++counter; }
 __thread int counter = 40;
 _Thread_local int tentative;
 __thread int tentative;
+extern __thread int modelled __attribute__((tls_model("initial-exec")));
+__thread int __attribute__((__tls_model__("initial-exec"))) modelled = 1;
 static __thread struct pair pair = {'p', sizeof pair, "pair", &shared};
 static __thread const char *names[] = {"zero", "one", [3] = "three"};
 static _Thread_local char text[] = "thread";
@@ -69,5 +71,5 @@ int main(void) {
         if (theirs == mine || counter != 40) return 2;
     }
     run(ids);
-    return *mine + shared;
+    return *mine + shared + modelled;
 }

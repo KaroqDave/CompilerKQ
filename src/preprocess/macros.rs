@@ -871,6 +871,16 @@ fn ignorable_attributes(tokens: &[Token]) -> bool {
             {
                 need_name = false;
             }
+            // Thread-local objects always use the initial-exec model.
+            TokenKind::Ident
+                if need_name
+                    && matches!(token.text.as_ref(), "tls_model" | "__tls_model__")
+                    && list
+                        .get(i + 2)
+                        .is_some_and(|t| t.text.as_ref() == "\"initial-exec\"") =>
+            {
+                need_name = false;
+            }
             TokenKind::Ident if need_name && attribute_hint(&token.text) => need_name = false,
             _ => return false,
         }
