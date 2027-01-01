@@ -456,6 +456,10 @@ peak memory and cache size, including the cost on a clean build.
 - [x] **95. Extend GNU C support.** Reduce real build failures to small
       test cases and implement the extensions that unblock those builds.
       [Results](#step-95-gnu-c-support).
+- [x] **96. Test upstream Makefiles.** Try curl, nginx, Git, Redis,
+      BusyBox and CPython. Record build and test results, required
+      adjustments and remaining blockers for each project.
+      [Results](#step-96-upstream-makefiles).
 
 ## Measurements and results
 
@@ -3072,6 +3076,75 @@ Redis, and the review fixes added nothing measurable. Two builds of the
 same sources differed by up to 2.6 percent, so smaller differences mean
 little. The supplied k-88a binary was about 2 to 3 percent faster, and
 the base commit already showed about 2 percent of that.
+
+#### Step 96 upstream makefiles
+
+kqcc builds all six projects with their own makefiles and `make -j8`,
+without changes to their sources. Git and nginx need no kqcc-specific
+option. All programs are linked by kqcc.
+
+| Project | Adjustments for kqcc |
+| --- | --- |
+| Git 2.49.0 | none |
+| nginx 1.26.2 | none |
+| curl 8.11.1 | `--disable-shared` |
+| BusyBox 1.37.0 | `CONFIG_SHA1_HWACCEL`, `CONFIG_SHA256_HWACCEL` and `CONFIG_TC` off |
+| Redis 7.2.7 | `CC="kqcc -std=gnu11" CFLAGS=-fno-pic MALLOC=libc` |
+| CPython 3.13.1 | see below |
+
+The machine has no development files for OpenSSL, libcurl, expat, PCRE
+and libpsl. The features that need them were turned off for both
+compilers: `NO_OPENSSL=1 NO_CURL=1 NO_EXPAT=1 NO_GETTEXT=1 NO_TCLTK=1`
+for Git, `--without-ssl --without-libpsl` for curl and
+`--without-http_rewrite_module` for nginx. CPython was built with
+
+```sh
+./configure MODULE_BUILDTYPE=static --disable-test-modules \
+  CC="kqcc -std=gnu11 -fno-pic -D_Py_USE_GCC_BUILTIN_ATOMICS=1"
+make -j8 CCSHARED= EXTRA_CFLAGS="-D_GNU_SOURCE=1 -include string.h"
+```
+
+The same sources were also built with gcc 13.3, and both builds ran the
+same tests:
+
+| Project | Tests | kqcc | gcc |
+| --- | --- | --- | --- |
+| Git | complete suite, 1,022 files | 30,746 passed | 30,746 passed |
+| curl | 1,304 tests that could run | 1 failed | 1 failed |
+| CPython | 470 files, about 38,000 tests | 5 files failed | 3 files failed |
+| BusyBox | its test suite | 951 passed, 1 failed | 951 passed, 1 failed |
+| Redis | scripted commands, Lua, restart from its log, `redis-benchmark` | same output | same output |
+| nginx | static, compressed, proxied and partial responses, 400 in parallel | same output | same output |
+
+curl fails test 1542 with both compilers, and CPython fails `test_class`,
+`test_compile` and `test_posix` with both. The two further CPython files
+test its gdb extension, which needs the types and variables that `-g`
+does not describe yet. Redis's own suite needs Tcl, which was not
+installed, and the separate nginx test suite was not used.
+
+The first attempts found gaps that are closed now:
+
+- redis-cli did not link, because unused `static inline` functions stayed
+  in the objects and called functions from files that are not part of it.
+- curl passes an `int *` where an `unsigned int *` is expected. gcc only
+  warns about that.
+- BusyBox runs `strip` on its programs, which needs section headers.
+- A curl test reads `-E` output line by line and failed on lines that
+  broke inside a macro call.
+
+What still needs an adjustment:
+
+- Shared libraries and `-fPIC` are not supported. This is why curl, Redis
+  and CPython need an option.
+- jemalloc's configure script needs inline assembly and its source weak
+  symbols, so Redis uses the allocator of the C library.
+- BusyBox's SHA acceleration calls assembly code whose declarations
+  depend on `__GNUC__`. Its `tc` does not compile with the kernel headers
+  of this machine, with gcc either.
+- The default `-std=c11` hides functions such as `mkstemp`, which gcc's
+  default `gnu17` declares.
+- CPython finds its atomic operations and includes `string.h` in one file
+  only under `__GNUC__`, which kqcc does not define.
 
 #### Step 17 benchmarks
 

@@ -39,12 +39,6 @@ flags and source changes each one still needs.
       the generated program in both runs. Stay ahead of gcc and clang
       at `-O0` on all five inputs and verify every program.
 
-### Everyday development
-
-- [ ] **96. Test upstream Makefiles.** Try curl, nginx, Git, Redis,
-      BusyBox and CPython. Record build and test results, required
-      adjustments and remaining blockers for each project.
-
 ### Reliability and release
 
 - [ ] **97. Expand differential testing.** Compare 10,000 generated

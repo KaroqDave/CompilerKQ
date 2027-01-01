@@ -120,6 +120,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Build Git, nginx, curl, BusyBox, Redis and CPython with their
+  [own makefiles](HISTORY.md#step-96-upstream-makefiles) and no source
+  changes. Git's complete test suite passes.
+
+- Keep the tokens of a macro call together in `-E` output.
+
 - Write section headers in linked executables, so that `strip`, `objdump`
   and similar tools accept them.
 
