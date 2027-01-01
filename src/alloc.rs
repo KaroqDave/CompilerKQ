@@ -5,6 +5,10 @@
 //! Each thread owns its chunk and its lists of free blocks. A block can be
 //! freed on another thread and then stays there. The chunks last as long
 //! as the process.
+//!
+//! Large blocks get a mapping of their own with room to grow in place and
+//! huge pages if the kernel has them. Filling 7 MB of source text and 10 MB
+//! of machine code takes thousands of page faults otherwise.
 use crate::linux;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -18,6 +22,36 @@ const CLASSES: usize = FINE / ALIGN + 4 * (MAX / FINE).ilog2() as usize;
 // Mapping fills a chunk with zeros, so a large one would waste more time
 // on a small input than the calls it saves on a big one.
 const CHUNK: usize = 128 << 10;
+// A thread that has used this many is working on a big input.
+const CHUNKS: usize = 8;
+
+// With 1 MiB, big files and builds with a cache were slower.
+const LARGE: usize = 1 << 18;
+const HUGE: usize = 1 << 30;
+
+// The bytes mapped for a large block: a power of four times 4 MiB.
+fn region(size: usize) -> Option<usize> {
+    if !(LARGE..=HUGE).contains(&size) {
+        return None;
+    }
+    let power = (size - 1).ilog2().max(21) + 1;
+    Some(1 << (power + power % 2))
+}
+
+// Other blocks of more than MAX bytes come from the system allocator.
+unsafe fn alloc_big(layout: Layout) -> *mut u8 {
+    match region(layout.size()) {
+        Some(bytes) if layout.align() <= linux::HUGE_PAGE => linux::map_huge(bytes),
+        _ => unsafe { System.alloc(layout) },
+    }
+}
+
+unsafe fn dealloc_big(block: *mut u8, layout: Layout) {
+    match region(layout.size()) {
+        Some(bytes) if layout.align() <= linux::HUGE_PAGE => linux::unmap(block, bytes),
+        _ => unsafe { System.dealloc(block, layout) },
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Class {
@@ -46,6 +80,7 @@ struct Local {
     free: [Cell<*mut u8>; CLASSES],
     next: Cell<*mut u8>,
     left: Cell<usize>,
+    chunks: Cell<usize>,
 }
 
 thread_local! {
@@ -54,6 +89,7 @@ thread_local! {
             free: [const { Cell::new(null_mut()) }; CLASSES],
             next: Cell::new(null_mut()),
             left: Cell::new(0),
+            chunks: Cell::new(0),
         }
     };
 }
@@ -85,12 +121,17 @@ impl Local {
 
     #[cold]
     fn grow(&self) -> bool {
-        let chunk = linux::map_pages(CHUNK);
+        let (chunk, size) = if self.chunks.get() < CHUNKS {
+            (linux::map_pages(CHUNK), CHUNK)
+        } else {
+            (linux::map_huge(linux::HUGE_PAGE), linux::HUGE_PAGE)
+        };
         if chunk.is_null() {
             return false;
         }
+        self.chunks.set(self.chunks.get() + 1);
         self.next.set(chunk);
-        self.left.set(CHUNK);
+        self.left.set(size);
         true
     }
 
@@ -125,13 +166,17 @@ unsafe impl GlobalAlloc for Chunks {
         if small(layout) {
             LOCAL.with(|local| local.take(class(layout.size())))
         } else {
-            unsafe { System.alloc(layout) }
+            unsafe { alloc_big(layout) }
         }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         if !small(layout) {
-            return unsafe { System.alloc_zeroed(layout) };
+            // New mappings are zero already.
+            return match region(layout.size()) {
+                Some(_) => unsafe { alloc_big(layout) },
+                None => unsafe { System.alloc_zeroed(layout) },
+            };
         }
         let block = unsafe { self.alloc(layout) };
         if !block.is_null() {
@@ -144,7 +189,11 @@ unsafe impl GlobalAlloc for Chunks {
         // SAFETY: The caller promises that this is a valid layout.
         let new = unsafe { Layout::from_size_align_unchecked(size, layout.align()) };
         match (small(layout), small(new)) {
-            (false, false) => return unsafe { System.realloc(block, layout, size) },
+            (false, false) => match (region(layout.size()), region(size)) {
+                (None, None) => return unsafe { System.realloc(block, layout, size) },
+                (from, to) if from == to && layout.align() <= linux::HUGE_PAGE => return block,
+                _ => {}
+            },
             (true, true) => {
                 let (from, to) = (class(layout.size()), class(size));
                 if from.index == to.index || LOCAL.with(|local| local.extend(block, from, to)) {
@@ -168,7 +217,7 @@ unsafe impl GlobalAlloc for Chunks {
         if small(layout) {
             LOCAL.with(|local| local.put(block, class(layout.size())));
         } else {
-            unsafe { System.dealloc(block, layout) }
+            unsafe { dealloc_big(block, layout) }
         }
     }
 }
@@ -189,6 +238,33 @@ fn classes_fit_every_size() {
     }
     assert_eq!(last.index, CLASSES - 1);
     assert_eq!(last.size, MAX);
+}
+
+#[test]
+fn large_blocks_grow_in_place() {
+    for (size, bytes) in [
+        (LARGE - 1, None),
+        (LARGE, Some(4 << 20)),
+        (4 << 20, Some(4 << 20)),
+        ((4 << 20) + 1, Some(16 << 20)),
+        ((16 << 20) + 1, Some(64 << 20)),
+        (HUGE, Some(HUGE)),
+        (HUGE + 1, None),
+    ] {
+        assert_eq!(region(size), bytes, "{size}");
+    }
+    let mut block = Vec::<u8>::with_capacity(5 << 20);
+    let start = block.as_ptr();
+    assert!(start.addr() % linux::HUGE_PAGE == 0);
+    block.resize(5 << 20, 1);
+    block.reserve_exact(9 << 20);
+    assert_eq!(block.as_ptr(), start);
+    block.resize(20 << 20, 1);
+    assert!(block.iter().all(|&b| b == 1));
+    block.truncate(LARGE / 2);
+    block.shrink_to_fit();
+    assert!(block.len() == LARGE / 2 && block.iter().all(|&b| b == 1));
+    assert!(vec![0u8; 3 << 20].iter().all(|&b| b == 0));
 }
 
 #[test]

@@ -24,6 +24,8 @@ unsafe extern "C" {
         file: c_int,
         offset: i64,
     ) -> *mut u8;
+    fn munmap(start: *mut u8, size: usize) -> c_int;
+    fn madvise(start: *mut u8, size: usize, advice: c_int) -> c_int;
     fn linkat(
         old: c_int,
         from: *const c_char,
@@ -75,16 +77,20 @@ pub fn local_filesystem(file: &File) -> bool {
 
 /// Map zeroed memory and all of its pages, or return null.
 pub fn map_pages(size: usize) -> *mut u8 {
+    const MAP_POPULATE: c_int = 0x8000;
+    map(size, MAP_POPULATE)
+}
+
+fn map(size: usize, flags: c_int) -> *mut u8 {
     const PROT_READ_WRITE: c_int = 1 | 2;
     const MAP_PRIVATE_ANONYMOUS: c_int = 0x02 | 0x20;
-    const MAP_POPULATE: c_int = 0x8000;
     // SAFETY: A new anonymous mapping cannot overlap anything in use.
     let start = unsafe {
         mmap(
             std::ptr::null_mut(),
             size,
             PROT_READ_WRITE,
-            MAP_PRIVATE_ANONYMOUS | MAP_POPULATE,
+            MAP_PRIVATE_ANONYMOUS | flags,
             -1,
             0,
         )
@@ -94,6 +100,43 @@ pub fn map_pages(size: usize) -> *mut u8 {
     } else {
         start
     }
+}
+
+pub const HUGE_PAGE: usize = 2 << 20;
+
+/// Map zeroed memory that the kernel may back with huge pages, or return
+/// null. `size` is a multiple of `HUGE_PAGE`. Untouched pages cost nothing.
+pub fn map_huge(size: usize) -> *mut u8 {
+    const MAP_NORESERVE: c_int = 0x4000;
+    const MADV_HUGEPAGE: c_int = 14;
+    let mut start = map(size, MAP_NORESERVE);
+    let skip = start.align_offset(HUGE_PAGE);
+    if skip != 0 {
+        // Newer kernels align such mappings. Cut one out of a larger
+        // mapping for the others.
+        unmap(start, size);
+        let whole = map(size + HUGE_PAGE, MAP_NORESERVE);
+        if whole.is_null() {
+            return whole;
+        }
+        let skip = whole.align_offset(HUGE_PAGE);
+        start = whole.wrapping_add(skip);
+        if skip != 0 {
+            unmap(whole, skip);
+        }
+        unmap(start.wrapping_add(size), HUGE_PAGE - skip);
+    }
+    if !start.is_null() {
+        // SAFETY: The range was just mapped. Ordinary pages do as well if
+        // the kernel declines.
+        unsafe { madvise(start, size, MADV_HUGEPAGE) };
+    }
+    start
+}
+
+pub fn unmap(start: *mut u8, size: usize) {
+    // SAFETY: Callers pass a range that they mapped and no longer use.
+    unsafe { munmap(start, size) };
 }
 
 pub const O_TMPFILE: c_int = 0o20200000;

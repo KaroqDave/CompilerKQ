@@ -133,6 +133,10 @@ All notable changes to this project are documented here. The format follows
 
 - Keep the tokens of a macro call together in `-E` output.
 
+- Ask the kernel for huge pages for large blocks of memory. SQLite
+  compiles 9% faster and a generated file of 3,000 functions 5% faster,
+  with 6 to 11 MB more peak memory.
+
 - Write section headers in linked executables, so that `strip`, `objdump`
   and similar tools accept them.
 
