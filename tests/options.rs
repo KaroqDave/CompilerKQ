@@ -1056,6 +1056,39 @@ fn shared_libraries_see_the_symbols_of_the_program() {
         assert_eq!(program(&dir, "a.out"), expected, "{args:?}");
     }
 
+    // A library without exports still uses the program and its archives.
+    write(
+        &dir,
+        "hook.c",
+        "int callback(void); int member(void);
+         __attribute__((constructor)) static void init(void) { callback(); member(); }",
+    );
+    write(
+        &dir,
+        "member.c",
+        "#include <stdio.h>\nint member(void) { return puts(\"member\"); }",
+    );
+    write(
+        &dir,
+        "called.c",
+        "#include <stdio.h>\nint callback(void) { return puts(\"called\"); }
+         int main(void) { return 0; }",
+    );
+    let hook = ["-shared", "-fPIC", "hook.c", "-o", "libhook.so"];
+    succeed("gcc", &dir, &hook);
+    kqcc(&dir, &["-c", "member.c"]);
+    succeed("ar", &dir, &["rcs", "libmember.a", "member.o"]);
+    kqcc(
+        &dir,
+        &[
+            "called.c",
+            "-Wl,-rpath,$ORIGIN",
+            "libhook.so",
+            "libmember.a",
+        ],
+    );
+    assert_eq!(program(&dir, "a.out"), "called\nmember\n");
+
     // libc calls the program's allocator, as it does after linking with gcc.
     write(
         &dir,

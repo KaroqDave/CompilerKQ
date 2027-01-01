@@ -168,10 +168,15 @@ impl Library {
 
     // The hash table leaves out undefined symbols and lists them first.
     fn imports(&self) -> Result<HashMap<String, bool>, String> {
-        let end = match &self.hash {
-            Some(hash) => word(slice(hash, 4, 4)?, 0) as usize * SYMBOL,
-            None => self.symbols.len(),
-        };
+        let mut end = self.symbols.len();
+        if let Some(hash) = &self.hash {
+            let (count, words) = (word(slice(hash, 0, 4)?, 0), word(slice(hash, 8, 4)?, 0));
+            let buckets = slice(hash, 16 + u64::from(words) * 8, u64::from(count) * 4)?;
+            // Without any definitions, GNU ld does not count the others.
+            if buckets.iter().any(|&b| b != 0) {
+                end = word(slice(hash, 4, 4)?, 0) as usize * SYMBOL;
+            }
+        }
         let mut names = HashMap::default();
         for sym in self.symbols[..end.min(self.symbols.len())].chunks_exact(SYMBOL) {
             if matches!(sym[4] >> 4, 1 | 2) && half(sym, 6) == 0 {
