@@ -498,8 +498,13 @@ impl<'t> Walk<'t, '_, '_> {
         let mut typed = false;
         loop {
             self.attributes()?;
-            if self.at(&[KwConst, KwVolatile, KwRestrict]) {
+            if self.at(&[KwConst, KwVolatile, KwRestrict, KwExtension]) {
                 self.next();
+            } else if self.eat(KwAtomic) {
+                if self.at(&[LParen]) {
+                    typed = true;
+                    self.group(false)?;
+                }
             } else if self.at(&[KwExtern, KwTypedef, KwInline, KwNoreturn]) {
                 if place == Place::Member {
                     return None;
@@ -607,7 +612,7 @@ impl<'t> Walk<'t, '_, '_> {
     // An unnamed bit-field has no name. Everything else must have one.
     fn declarator(&mut self) -> Option<Option<&'t [u8]>> {
         use TokenKind::*;
-        while self.at(&[Star, KwConst, KwVolatile, KwRestrict]) {
+        while self.at(&[Star, KwConst, KwVolatile, KwRestrict, KwAtomic]) {
             self.next();
         }
         let name = if self.at(&[Ident]) {

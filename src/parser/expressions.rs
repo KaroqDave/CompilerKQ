@@ -36,7 +36,7 @@ impl Parser<'_, '_> {
         pos: u32,
     ) -> Result<ParsedExpr, Error> {
         self.scalar(value.ty, pos)?;
-        if value.ty.floating() {
+        if self.types.plain(value.ty).floating() {
             self.cast(ast, Ty::BOOL, value)
         } else {
             Ok(value)
@@ -57,6 +57,7 @@ impl Parser<'_, '_> {
         value: ParsedExpr,
         pos: u32,
     ) -> Result<ParsedExpr, Error> {
+        let ty = self.types.plain(ty);
         let source = self.types.decay(value.ty);
         if source == ty
             || (source.arithmetic() && ty.arithmetic())
@@ -159,6 +160,11 @@ impl Parser<'_, '_> {
             }
             self.bump()?;
             let mut right = self.assignment(ast)?;
+            right.ty = self.types.decay(right.ty);
+            if matches!(self.types[left.ty].kind, Kind::Atomic(..)) {
+                self.depth -= 1;
+                return self.atomic_assignment(ast, left, op, right, pos);
+            }
             let expr = if let Some(op) = op {
                 let (op, common) = match self.types[left.ty].kind {
                     Kind::Pointer(element) if right.ty.integer() => {
@@ -201,7 +207,7 @@ impl Parser<'_, '_> {
         if !self.eat(TokenKind::Question)? {
             return Ok(cond);
         }
-        let (cond, then) = if self.tok.kind == TokenKind::Colon {
+        let (cond, mut then) = if self.tok.kind == TokenKind::Colon {
             // GNU a ?: b tests a before the usual conversions. Save the
             // original value so a call or volatile load happens just once.
             self.scalar(cond.ty, pos)?;
@@ -229,10 +235,11 @@ impl Parser<'_, '_> {
         };
         self.expect(TokenKind::Colon, "':'")?;
         self.enter()?;
-        let other = self.conditional(ast)?;
+        let mut other = self.conditional(ast)?;
         self.depth -= 1;
         let a = self.types.decay(then.ty);
         let b = self.types.decay(other.ty);
+        (then.ty, other.ty) = (a, b);
         let (ty, field) = if a.arithmetic() && b.arithmetic() {
             then.usual(other)
         } else if a == b || matches!(self.types[a].kind, Kind::Pointer(_)) && other.is_null(ast) {
@@ -338,7 +345,7 @@ impl Parser<'_, '_> {
         })
     }
 
-    fn pointer_offset(
+    pub(super) fn pointer_offset(
         &mut self,
         ast: &mut Ast,
         element: Ty,
@@ -405,6 +412,10 @@ impl Parser<'_, '_> {
         }
         left.ty = self.types.decay(left.ty);
         right.ty = self.types.decay(right.ty);
+        if left.ty.arithmetic() && right.ty.arithmetic() {
+            // At least one of the operands was an atomic object.
+            return self.operation(ast, op, left, right, pos);
+        }
         if op == Add && left.ty.integer() && matches!(self.types[right.ty].kind, Kind::Pointer(_)) {
             std::mem::swap(&mut left, &mut right);
         }
@@ -540,30 +551,56 @@ impl Parser<'_, '_> {
         self.enter_at(pos)?;
         self.push_scope();
         let outer = std::mem::replace(&mut self.in_stmt_expr, true);
+        // A loop or switch inside may be left, but not one around it.
+        let loops = std::mem::take(&mut self.loop_depth);
+        let switch = self.switch.take();
         let bottom = self.pending_stmts.len();
         let value = loop {
-            let item = if self.starts_type() {
+            self.eat(KwExtension)?;
+            let item = if self.tok.kind == RBrace {
+                break self.node(ast, Expr::Int(0), Ty::VOID, 0)?;
+            } else if self.starts_type() {
                 self.declaration(ast)?
-            } else if matches!(self.tok.kind, KwIf | LBrace | Semi) {
+            } else if matches!(
+                self.tok.kind,
+                KwIf | KwWhile
+                    | KwDo
+                    | KwFor
+                    | KwSwitch
+                    | KwCase
+                    | KwDefault
+                    | KwBreak
+                    | KwContinue
+                    | KwGoto
+                    | KwReturn
+                    | LBrace
+                    | Semi
+            ) {
                 self.stmt(ast)?
             } else {
                 let result_pos = self.tok.start;
                 let value = self.expr(ast)?;
                 self.expect(Semi, "';'")?;
                 if self.tok.kind == RBrace {
-                    if !value.ty.integer() || value.bitfield.is_some() {
+                    // A record could outlive its slot in the inner scope.
+                    let ty = self.types.decay(value.ty);
+                    if value.bitfield.is_some()
+                        || !matches!(self.types[ty].kind, Kind::Scalar(_) | Kind::Pointer(_))
+                    {
                         return Err(Error::at(
                             result_pos,
-                            "expected a non-bit-field integer result in statement expression",
+                            "expected a scalar or void result in statement expression",
                         ));
                     }
-                    break value;
+                    break self.cast(ast, ty, value)?;
                 }
                 ast.add_stmt(Stmt::Expr(value.id))
             };
             self.pending_stmts.push(item);
         };
         self.in_stmt_expr = outer;
+        self.loop_depth = loops;
+        self.switch = switch;
         self.depth -= 1;
         self.expect(RBrace, "'}'")?;
         self.expect(RParen, "')'")?;
@@ -701,8 +738,11 @@ impl Parser<'_, '_> {
             }
             return self.cast(ast, ty, pointer);
         }
-        let operand = self.unary(ast)?;
+        let mut operand = self.unary(ast)?;
         self.depth -= 1;
+        if !matches!(tok.kind, Amp | PlusPlus | MinusMinus) {
+            operand.ty = self.types.plain(operand.ty);
+        }
         let op = match tok.kind {
             Amp => {
                 let ty = self.types.pointer(operand.ty);
@@ -839,12 +879,15 @@ impl Parser<'_, '_> {
     }
 
     fn increment(
-        &self,
+        &mut self,
         ast: &mut Ast,
         operand: ParsedExpr,
         op: Token,
         postfix: bool,
     ) -> Result<ParsedExpr, Error> {
+        if matches!(self.types[operand.ty].kind, Kind::Atomic(..)) && operand.place() {
+            return self.atomic_increment(ast, operand, op, postfix);
+        }
         if !operand.place()
             || !(operand.ty.arithmetic() || matches!(self.types[operand.ty].kind, Kind::Pointer(_)))
         {
@@ -927,6 +970,14 @@ impl Parser<'_, '_> {
                 let ty = self.types.array(Ty::CHAR, Some(len), tok.start)?;
                 let mut value = self.node(ast, Expr::Global(data, Width::Block(len)), ty, 0)?;
                 value.form = Form::String;
+                Ok(value)
+            }
+            // GNU C: this only silences warnings about the expression.
+            TokenKind::KwExtension => {
+                self.enter()?;
+                self.bump()?;
+                let value = self.unary(ast)?;
+                self.depth -= 1;
                 Ok(value)
             }
             TokenKind::KwGeneric => {
@@ -1108,6 +1159,10 @@ impl Parser<'_, '_> {
         };
         let ty = match self.types[callee.ty].kind {
             Kind::Pointer(target) => target,
+            Kind::Atomic(plain, _) => match self.types[plain].kind {
+                Kind::Pointer(target) => target,
+                _ => plain,
+            },
             _ => callee.ty,
         };
         if !matches!(self.types[ty].kind, Kind::Function(_)) {
@@ -1132,6 +1187,7 @@ impl Parser<'_, '_> {
                 if let Some(&param) = self.types.signature(ty).params.get(n) {
                     arg = self.convert(ast, param, arg, pos)?;
                 } else if variadic {
+                    arg.ty = self.types.decay(arg.ty);
                     if arg.ty == Ty::VOID {
                         return Err(Error::at(pos, "expected a value for variadic argument"));
                     }
@@ -1140,7 +1196,7 @@ impl Parser<'_, '_> {
                     } else if arg.ty.integer() {
                         arg.promoted()
                     } else {
-                        self.types.decay(arg.ty)
+                        arg.ty
                     };
                     arg = self.cast(ast, promoted, arg)?;
                 }

@@ -465,6 +465,10 @@ impl<'a> Preprocessor<'a> {
             "__REDIRECT(name, proto, alias) name proto __asm__ (#alias)",
             "__REDIRECT_NTH __REDIRECT",
             "__REDIRECT_NTHNL __REDIRECT",
+            // Undefined, all three would be zero and compare equal.
+            "__BYTE_ORDER__ 1234",
+            "__ORDER_LITTLE_ENDIAN__ 1234",
+            "__ORDER_BIG_ENDIAN__ 4321",
             "__SIZEOF_POINTER__ 8",
             "__SIZEOF_INT__ 4",
             "__SIZEOF_LONG__ 8",
@@ -537,6 +541,51 @@ impl<'a> Preprocessor<'a> {
                 self.macros.undef(arg);
             } else {
                 return Err(Failure::at(loc, "expected a macro name after -U"));
+            }
+        }
+        Ok(())
+    }
+
+    // gcc predefines these too, but they would slow down every other file.
+    fn atomic_types(&mut self, loc: Loc) -> Result<(), Failure> {
+        for def in [
+            "__CHAR16_TYPE__ short unsigned int",
+            "__CHAR32_TYPE__ unsigned int",
+            "__INT_LEAST8_TYPE__ signed char",
+            "__INT_LEAST16_TYPE__ short int",
+            "__INT_LEAST32_TYPE__ int",
+            "__INT_LEAST64_TYPE__ long int",
+            "__UINT_LEAST8_TYPE__ unsigned char",
+            "__UINT_LEAST16_TYPE__ short unsigned int",
+            "__UINT_LEAST32_TYPE__ unsigned int",
+            "__UINT_LEAST64_TYPE__ long unsigned int",
+            "__INT_FAST8_TYPE__ signed char",
+            "__INT_FAST16_TYPE__ long int",
+            "__INT_FAST32_TYPE__ long int",
+            "__INT_FAST64_TYPE__ long int",
+            "__UINT_FAST8_TYPE__ unsigned char",
+            "__UINT_FAST16_TYPE__ long unsigned int",
+            "__UINT_FAST32_TYPE__ long unsigned int",
+            "__UINT_FAST64_TYPE__ long unsigned int",
+            "__INTPTR_TYPE__ long int",
+            "__UINTPTR_TYPE__ long unsigned int",
+            "__INTMAX_TYPE__ long int",
+            "__UINTMAX_TYPE__ long unsigned int",
+            "__GCC_ATOMIC_BOOL_LOCK_FREE 2",
+            "__GCC_ATOMIC_CHAR_LOCK_FREE 2",
+            "__GCC_ATOMIC_CHAR16_T_LOCK_FREE 2",
+            "__GCC_ATOMIC_CHAR32_T_LOCK_FREE 2",
+            "__GCC_ATOMIC_WCHAR_T_LOCK_FREE 2",
+            "__GCC_ATOMIC_SHORT_LOCK_FREE 2",
+            "__GCC_ATOMIC_INT_LOCK_FREE 2",
+            "__GCC_ATOMIC_LONG_LOCK_FREE 2",
+            "__GCC_ATOMIC_LLONG_LOCK_FREE 2",
+            "__GCC_ATOMIC_POINTER_LOCK_FREE 2",
+            "__GCC_ATOMIC_TEST_AND_SET_TRUEVAL 1",
+        ] {
+            let tokens = tokenize(def, loc)?;
+            if !self.macros.defined(&tokens[0].text) {
+                self.macros.define(&tokens, loc, true)?;
             }
         }
         Ok(())
@@ -858,6 +907,9 @@ impl<'a> Preprocessor<'a> {
                 }
                 if !self.once.is_empty() && self.once.contains(&self.once_path(&target)) {
                     return Ok(None);
+                }
+                if installed && name == "stdatomic.h" {
+                    self.atomic_types(loc)?;
                 }
                 if self.stack.len() >= 128 {
                     return Err(Failure::at(loc, "include nesting exceeds 128 files"));

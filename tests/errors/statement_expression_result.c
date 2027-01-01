@@ -1,5 +1,5 @@
-// expect-error: 4:9: error: expected a non-bit-field integer result in statement expression
-int main(void) {
-    return ({ unsigned long bit = 2;
-        (double)bit; });
+// expect-error: 4:18: error: expected a scalar or void result in statement expression
+struct pair { int a, b; };
+int f(struct pair p) {
+    return ({ p; p; }).a;
 }

@@ -1744,6 +1744,64 @@ fn incremental_parsing_validates_declarations_and_replays_references() {
     check_incremental_object(&dir, 3);
 }
 
+// A cached build must agree with a clean one after each edit, whether the
+// edit changes an extension or only moves the functions that use it.
+#[test]
+fn incremental_builds_follow_edits_to_gnu_extensions() {
+    let dir = incremental_dir("incremental-extensions");
+    let input = dir.join("input.c");
+    let rest = "int unrelated(int n) { return n + 1; }\n";
+    for (before, after) in [
+        (
+            "int n; int f(void) { return n += 2; }",
+            "_Atomic int n; int f(void) { return n += 2; }",
+        ),
+        (
+            "struct s { int *p; }; int f(struct s *s) { return *s->p++; }",
+            "struct s { int *_Atomic p; }; int f(struct s *s) { return *s->p++; }",
+        ),
+        (
+            "void f(int *p) { __atomic_store_n(p, 1, 3); }",
+            "void f(int *p) { __atomic_store_n(p, 1, 5); }",
+        ),
+        (
+            "short n; int f(void) { return __sync_fetch_and_or(&n, 1); }",
+            "int n; int f(void) { return __sync_fetch_and_or(&n, 1); }",
+        ),
+        (
+            "int g(void); long f(void) { __auto_type x = g(); return ({ x; }); }",
+            "char g(void); long f(void) { __auto_type x = g(); return ({ x; }); }",
+        ),
+    ] {
+        for source in [
+            format!("{before}\n{rest}"),
+            format!("{after}\n{rest}"),
+            format!("\nstatic int shift = 1;\n{after}\n{rest}"),
+            format!("{before}\n{rest}"),
+        ] {
+            fs::write(&input, &source).unwrap();
+            let clean = driver(&dir, &["-c", "input.c", "-o", "clean.o"]);
+            assert!(clean.status.success(), "{source}{}", text(&clean.stderr));
+            let args = [
+                "--incremental",
+                "cache",
+                "--verify-objects",
+                "-c",
+                "input.c",
+            ];
+            for _ in 0..2 {
+                let cached = driver(&dir, &args);
+                assert!(cached.status.success(), "{source}{}", text(&cached.stderr));
+                assert_eq!(
+                    fs::read(dir.join("input.o")).unwrap(),
+                    fs::read(dir.join("clean.o")).unwrap(),
+                    "{source}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn incremental_parsing_keeps_static_function_diagnostics() {
     let dir = incremental_dir("incremental-static");

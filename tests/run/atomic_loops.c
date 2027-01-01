@@ -6,6 +6,8 @@ static int lock, guarded;
 static unsigned char bits[3];
 static unsigned long toggled;
 static unsigned short total;
+static _Atomic unsigned long shared;
+static _Atomic unsigned char mask;
 
 static void *worker(void *arg) {
     int me = *(int *)arg;
@@ -14,6 +16,9 @@ static void *worker(void *arg) {
         if (!(__atomic_fetch_and(&bits[1], ~(1 << me), __ATOMIC_RELAXED) >> me & 1)) return arg;
         __atomic_xor_fetch(&toggled, 1ul << (me * 16 + i % 16), __ATOMIC_RELAXED);
         __sync_fetch_and_add(&total, 1);
+        shared += i % 2 ? 3 : -1;
+        shared++;
+        mask ^= 1 << me;
         while (!__sync_bool_compare_and_swap(&lock, 0, 1)) {}
         guarded++;
         __sync_lock_release(&lock);
@@ -37,5 +42,6 @@ int main(void) {
     }
     if (bits[0] || bits[1] || bits[2] || toggled) return 3;
     if (total != (unsigned short)(THREADS * STEPS)) return 4;
+    if (mask || shared != 2 * THREADS * STEPS) return 5;
     return guarded != 2 * THREADS * STEPS;
 }

@@ -55,6 +55,9 @@ pub enum TokenKind {
     KwGeneric,
     KwAuto,
     KwRegister,
+    KwAtomic,
+    KwAutoType,
+    KwExtension,
     /// A C keyword that the parser has no use for yet.
     KwOther,
 
@@ -688,7 +691,10 @@ fn keyword(word: &[u8]) -> Option<TokenKind> {
         b"_Generic" => KwGeneric,
         b"_Static_assert" => KwStaticAssert,
         b"__builtin_va_list" => KwVaList,
-        b"_Alignas" | b"_Atomic" | b"_Complex" | b"_Imaginary" | b"_Thread_local" => KwOther,
+        b"_Atomic" => KwAtomic,
+        b"__auto_type" => KwAutoType,
+        b"__extension__" => KwExtension,
+        b"_Alignas" | b"_Complex" | b"_Imaginary" | b"_Thread_local" => KwOther,
         _ => return None,
     })
 }

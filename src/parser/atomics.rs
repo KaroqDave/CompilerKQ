@@ -174,17 +174,113 @@ impl Parser<'_, '_> {
         self.update(ast, op, object, value, ty)
     }
 
+    // Operators on _Atomic objects
+
+    /// An assignment to an `_Atomic` object, which is sequentially
+    /// consistent (C11 6.5.16). The right operand was already decayed.
+    pub(super) fn atomic_assignment(
+        &mut self,
+        ast: &mut Ast,
+        left: ParsedExpr,
+        op: Option<BinaryOp>,
+        right: ParsedExpr,
+        pos: u32,
+    ) -> Result<ParsedExpr, Error> {
+        let object = self.atomic_place(ast, left, pos)?;
+        let ty = object.ty;
+        let Some(op) = op else {
+            let value = self.convert(ast, ty, right, pos)?;
+            return self.update(ast, AtomicOp::Assign, object, value, ty);
+        };
+        let bits = |op| AtomicOp::Bits { op, updated: true };
+        let atomic = match op {
+            BinaryOp::Add => AtomicOp::AddFetch,
+            BinaryOp::Sub => AtomicOp::SubFetch,
+            BinaryOp::BitAnd => bits(BitOp::And),
+            BinaryOp::BitOr => bits(BitOp::Or),
+            BinaryOp::BitXor => bits(BitOp::Xor),
+            _ => return Err(atomic_operator(pos)),
+        };
+        let value = match self.types[ty].kind {
+            Kind::Pointer(element)
+                if right.ty.integer() && matches!(op, BinaryOp::Add | BinaryOp::Sub) =>
+            {
+                let mut offset = right;
+                let stride = self.pointer_offset(ast, element, &mut offset, pos)?;
+                let stride = ast.add_expr(Expr::Number(stride.into(), Width::Long));
+                let bytes = Expr::Binary(BinaryOp::Mul, offset.id, stride, Width::Long);
+                self.node(ast, bytes, Ty::LONG, offset.height + 1)?
+            }
+            // These operations give the same bits in the object's own type
+            // as in the wider common type of both operands.
+            _ if ty.integer() && ty != Ty::BOOL && right.ty.integer() => {
+                self.convert(ast, ty, right, pos)?
+            }
+            _ => return Err(atomic_operator(pos)),
+        };
+        self.update(ast, atomic, object, value, ty)
+    }
+
+    pub(super) fn atomic_increment(
+        &mut self,
+        ast: &mut Ast,
+        operand: ParsedExpr,
+        op: Token,
+        postfix: bool,
+    ) -> Result<ParsedExpr, Error> {
+        let object = self.atomic_place(ast, operand, op.start)?;
+        let ty = object.ty;
+        let step = match self.types[ty].kind {
+            Kind::Pointer(Ty::VOID) => 1,
+            Kind::Pointer(element) if !matches!(self.types[element].kind, Kind::Vla(..)) => {
+                self.types[element].stride(op.start)?
+            }
+            _ if ty.integer() && ty != Ty::BOOL => 1,
+            _ => return Err(atomic_operator(op.start)),
+        };
+        let atomic = match (op.kind == TokenKind::PlusPlus, postfix) {
+            (true, true) => AtomicOp::FetchAdd,
+            (true, false) => AtomicOp::AddFetch,
+            (false, true) => AtomicOp::FetchSub,
+            (false, false) => AtomicOp::SubFetch,
+        };
+        let step = self.node(ast, Expr::Number(step.into(), object.width), ty, 0)?;
+        self.update(ast, atomic, object, step, ty)
+    }
+
+    fn atomic_place(
+        &mut self,
+        ast: &mut Ast,
+        place: ParsedExpr,
+        pos: u32,
+    ) -> Result<Object, Error> {
+        let ty = self.types.plain(place.ty);
+        let width = self.types[ty].width();
+        if matches!(width, Width::Block(_)) {
+            return Err(Error::at(pos, "cannot assign to an atomic record"));
+        }
+        let pointer = self.types.pointer(ty);
+        let address = self.node(ast, Expr::Address(place.id), pointer, 1 + place.height)?;
+        Ok(Object {
+            address,
+            pointer,
+            ty,
+            width,
+        })
+    }
+
     fn atomic_object(&mut self, ast: &mut Ast, floating: bool) -> Result<Object, Error> {
         let pos = self.tok.start;
         let address = self.assignment(ast)?;
         let pointer = self.types.decay(address.ty);
-        if let Kind::Pointer(ty) = self.types[pointer].kind {
+        if let Kind::Pointer(target) = self.types[pointer].kind {
+            let ty = self.types.plain(target);
             let layout = self.types[ty];
             let scalar = matches!(layout.kind, Kind::Scalar(_) | Kind::Pointer(_));
             if scalar && matches!(layout.size, 1 | 2 | 4 | 8) && (floating || !ty.floating()) {
                 return Ok(Object {
                     address,
-                    pointer,
+                    pointer: self.types.pointer(ty),
                     ty,
                     width: layout.width(),
                 });
@@ -418,6 +514,10 @@ fn fetch_op(name: &str, updated: bool) -> Option<AtomicOp> {
         ("nand", _) => bits(BitOp::Nand),
         _ => return None,
     })
+}
+
+fn atomic_operator(pos: u32) -> Error {
+    Error::at(pos, "this operation on an atomic object is not supported")
 }
 
 fn unsupported(pos: u32, name: &str) -> Error {

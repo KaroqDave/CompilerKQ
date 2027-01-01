@@ -38,13 +38,13 @@ impl Asm {
 
     // A memory xchg is implicitly locked and orders the store before
     // subsequent loads.
-    fn xchg(&mut self, width: Width) {
+    fn xchg(&mut self, reg: Reg, width: Width) {
         let size = bytes(width);
         if size == 2 {
             self.code.push(0x66);
         }
         let opcode = if size == 1 { 0x86 } else { 0x87 };
-        self.op_mem(opcode, Reg::Rax, Mem::Indirect(Reg::Rcx), size == 8);
+        self.op_mem(opcode, reg, Mem::Indirect(Reg::Rcx), size == 8);
     }
 
     pub(super) fn mfence(&mut self) {
@@ -59,10 +59,15 @@ impl Asm {
                 return;
             }
             AtomicOp::Store { seq_cst: true } => {
-                self.xchg(width);
+                self.xchg(Reg::Rax, width);
                 return;
             }
-            AtomicOp::Exchange => self.xchg(width),
+            AtomicOp::Assign => {
+                self.mov64(Reg::Rdx, Reg::Rax);
+                self.xchg(Reg::Rdx, width);
+                return;
+            }
+            AtomicOp::Exchange => self.xchg(Reg::Rax, width),
             AtomicOp::FetchAdd => self.lock_xadd(width),
             AtomicOp::FetchSub => {
                 self.neg(wide);

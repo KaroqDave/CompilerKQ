@@ -300,6 +300,8 @@ pub enum AtomicOp {
     FetchSub,
     SubFetch,
     Exchange,
+    /// Yields the stored value, like any assignment.
+    Assign,
     /// Yields the new value if `updated` is set and the old one otherwise.
     Bits {
         op: BitOp,

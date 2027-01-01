@@ -72,6 +72,8 @@ class Generator:
             operation = "exchange_n"
         order = rng.choice(["__ATOMIC_RELAXED", "__ATOMIC_RELEASE", "__ATOMIC_SEQ_CST"])
         load_order = rng.choice(["__ATOMIC_RELAXED", "__ATOMIC_ACQUIRE", "__ATOMIC_SEQ_CST"])
+        shared_type = rng.choice(["_Atomic int", "_Atomic Word", "_Atomic(unsigned char)", "_Atomic short"])
+        shared_op = rng.choice(["+=", "-=", "&=", "|=", "^=", "="])
         sync = rng.choice(["add", "sub", "and", "or", "xor", "nand"])
         return f"""
 #include <stdarg.h>
@@ -158,6 +160,10 @@ done:
     __atomic_store_n(&counter, word, {order});
     Word result = __atomic_{operation}(&counter, {rng.randrange(-1000, 1001)}, {order});
     n += (result + 3 * __atomic_load_n(&counter, {load_order})) & 255;
+    {shared_type} shared = word >> 40;
+    __auto_type seen = shared {shared_op} {rng.randrange(1000)};
+    n += (shared++ == seen) + ({{ long total = 0; while (total < 9) total += 4; total; }});
+    n += (--shared & 15) + (shared ? 1 : 2);
     short half = word;
     n += __sync_fetch_and_{sync}(&half, {rng.randrange(-1000, 1001)}) & 15;
     n += __sync_bool_compare_and_swap(&half, half, n) + (half == (short)(n - 1));

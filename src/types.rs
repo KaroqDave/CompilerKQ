@@ -78,6 +78,9 @@ pub enum Kind {
     Vla(Ty, Slot),
     Struct(usize),
     Function(usize),
+    // The type under _Atomic, and its width. A load converts to this type
+    // and everything else must treat the object specially.
+    Atomic(Ty, Width),
 }
 
 #[derive(Clone, Copy)]
@@ -100,7 +103,7 @@ impl Layout {
 
     pub fn width(self) -> Width {
         match self.kind {
-            Kind::Scalar(width) => width,
+            Kind::Scalar(width) | Kind::Atomic(_, width) => width,
             Kind::Function(_) | Kind::Pointer(_) => Width::Pointer,
             Kind::Array(..) | Kind::Vla(..) | Kind::Struct(_) => Width::Block(self.size),
         }
@@ -235,7 +238,7 @@ impl<'a> Types<'a> {
         for layout in self.layouts.drain(checkpoint.layouts..) {
             if matches!(
                 layout.kind,
-                Kind::Pointer(_) | Kind::Array(..) | Kind::Vla(..)
+                Kind::Pointer(_) | Kind::Array(..) | Kind::Vla(..) | Kind::Atomic(..)
             ) {
                 self.derived.remove(&layout.kind);
             }
@@ -323,6 +326,33 @@ impl<'a> Types<'a> {
         self.intern(Kind::Vla(element, size), 0, self[element].align)
     }
 
+    pub fn atomic(&mut self, ty: Ty, pos: u32) -> Result<Ty, Error> {
+        let layout = self[ty];
+        let valid = match layout.kind {
+            Kind::Atomic(..) => return Ok(ty),
+            Kind::Scalar(_) | Kind::Pointer(_) => true,
+            Kind::Struct(_) => !self.flexible(ty),
+            _ => false,
+        };
+        if !valid || !matches!(layout.size, 1 | 2 | 4 | 8) {
+            return Err(Error::at(
+                pos,
+                "_Atomic requires a complete type of 1, 2, 4 or 8 bytes",
+            ));
+        }
+        let kind = Kind::Atomic(ty, layout.width());
+        Ok(self.intern(kind, layout.size, layout.align.max(layout.size)))
+    }
+
+    /// The type without _Atomic. Only an initialization, which is not an
+    /// atomic access, may use this for a record.
+    pub fn plain(&self, ty: Ty) -> Ty {
+        match self[ty].kind {
+            Kind::Atomic(plain, _) => plain,
+            _ => ty,
+        }
+    }
+
     pub fn array(&mut self, element: Ty, count: Option<u32>, pos: u32) -> Result<Ty, Error> {
         if self.flexible(element) {
             return Err(Error::at(
@@ -370,8 +400,11 @@ impl<'a> Types<'a> {
         &self.signatures[index]
     }
 
+    /// The type of the value that reading an object yields. An atomic
+    /// record has none, as a block copy could observe half of an update.
     pub fn decay(&mut self, ty: Ty) -> Ty {
         match self[ty].kind {
+            Kind::Atomic(plain, width) if !matches!(width, Width::Block(_)) => plain,
             Kind::Array(element, _) | Kind::Vla(element, _) => self.pointer(element),
             Kind::Function(_) => self.pointer(ty),
             _ => ty,
@@ -554,6 +587,9 @@ impl<'a> Types<'a> {
     pub fn abi(&self, ty: Ty, pos: u32) -> Result<Abi, Error> {
         use AbiClass::*;
         let layout = self[ty];
+        if matches!(layout.kind, Kind::Atomic(_, Width::Block(_))) {
+            return Err(Error::at(pos, "cannot pass an atomic record by value"));
+        }
         if layout.align > 16 {
             return Err(Error::at(
                 pos,

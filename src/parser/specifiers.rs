@@ -6,6 +6,7 @@ use super::*;
 pub(super) struct Storage {
     pub class: Option<TokenKind>,
     pub inline: bool,
+    pub auto_type: bool,
     noreturn: bool,
 }
 
@@ -155,6 +156,7 @@ impl<'a> Parser<'a, '_> {
                 | KwConst
                 | KwRestrict
                 | KwVolatile
+                | KwAtomic
                 | KwVaList
         ) || t.kind == Ident
             && !self.names.bindings.is_empty()
@@ -170,6 +172,8 @@ impl<'a> Parser<'a, '_> {
                     | TokenKind::KwExtern
                     | TokenKind::KwInline
                     | TokenKind::KwNoreturn
+                    | TokenKind::KwAutoType
+                    | TokenKind::KwExtension
             )
     }
 
@@ -197,6 +201,7 @@ impl<'a> Parser<'a, '_> {
         let mut base = None;
         let mut named = false;
         let mut enumeration = false;
+        let mut atomic = None;
         loop {
             match self.tok.kind {
                 KwTypedef | KwExtern | KwStatic | KwInline | KwNoreturn => {
@@ -211,7 +216,34 @@ impl<'a> Parser<'a, '_> {
                         return Err(Error::at(self.tok.start, "multiple storage classes"));
                     }
                 }
-                KwConst | KwVolatile | KwRestrict => (),
+                KwConst | KwVolatile | KwRestrict | KwExtension => (),
+                KwAtomic => {
+                    let start = self.bump()?.start;
+                    // A parenthesis always belongs to _Atomic (C11 6.7.2.4).
+                    if self.tok.kind != LParen {
+                        atomic = Some(start);
+                        continue;
+                    }
+                    if base.is_some() {
+                        return Err(Error::at(pos, "invalid combination of type specifiers"));
+                    }
+                    self.enter()?;
+                    self.bump()?;
+                    let ty = self.type_name(ast)?;
+                    self.expect(RParen, "')'")?;
+                    self.depth -= 1;
+                    base = Some(self.types.atomic(ty, start)?);
+                    named = true;
+                    continue;
+                }
+                KwAutoType if base.is_none() && !self.scopes.is_empty() => {
+                    let Some(storage) = storage.as_mut() else {
+                        break;
+                    };
+                    storage.auto_type = true;
+                    base = Some(Ty::INT);
+                    named = true;
+                }
                 KwSigned | KwUnsigned if sign.is_none() => sign = Some(self.tok.kind == KwUnsigned),
                 KwShort if !short && longs == 0 => short = true,
                 KwLong if !short && longs < 2 => longs += 1,
@@ -280,6 +312,23 @@ impl<'a> Parser<'a, '_> {
             self.bump()?;
         }
         self.enum_specifier = enumeration;
+        let ty = self.arithmetic_specifiers(base, named, sign, short, longs, pos)?;
+        match atomic {
+            Some(pos) => self.types.atomic(ty, pos),
+            None => Ok(ty),
+        }
+    }
+
+    #[inline]
+    fn arithmetic_specifiers(
+        &self,
+        base: Option<Ty>,
+        named: bool,
+        sign: Option<bool>,
+        short: bool,
+        longs: u8,
+        pos: u32,
+    ) -> Result<Ty, Error> {
         if sign.is_none() && !short && longs == 0 {
             return base.ok_or_else(|| self.unexpected("a type"));
         }

@@ -19,6 +19,7 @@ pub(super) struct Effects {
 // of pointers, whereas (*a)[3] is a pointer to an array.
 enum Derived {
     Pointer,
+    AtomicPointer(u32),
     Array(Option<u32>, u32),
     Runtime(ExprId, u32),
     Unspecified(u32),
@@ -653,6 +654,10 @@ impl<'a> Parser<'a, '_> {
             let part = self.declarators.parts.pop().unwrap();
             ty = match part {
                 Derived::Pointer => self.types.pointer(ty),
+                Derived::AtomicPointer(pos) => {
+                    let pointer = self.types.pointer(ty);
+                    self.types.atomic(pointer, pos)?
+                }
                 Derived::Unspecified(pos) => {
                     if !matches!(self.types[ty].kind, Kind::Vla(..)) {
                         self.types[ty].stride(pos)?;
@@ -818,13 +823,20 @@ impl<'a> Parser<'a, '_> {
         context: &mut Declarator,
     ) -> Result<Option<Token>, Error> {
         let mut stars = 0;
+        let mut atomic = Vec::new();
         while self.eat(TokenKind::Star)? {
             stars += 1;
             while matches!(
                 self.tok.kind,
-                TokenKind::KwConst | TokenKind::KwVolatile | TokenKind::KwRestrict
+                TokenKind::KwConst
+                    | TokenKind::KwVolatile
+                    | TokenKind::KwRestrict
+                    | TokenKind::KwAtomic
             ) {
-                self.bump()?;
+                let token = self.bump()?;
+                if token.kind == TokenKind::KwAtomic {
+                    atomic.push((stars, token.start));
+                }
             }
         }
 
@@ -921,9 +933,14 @@ impl<'a> Parser<'a, '_> {
             self.expect(TokenKind::RBracket, "']'")?;
             self.declarators.parts.push(Derived::Array(count, pos));
         }
+        let first = self.declarators.parts.len();
         self.declarators
             .parts
             .extend((0..stars).map(|_| Derived::Pointer));
+        // The leftmost star applies first, so it goes on top.
+        for (star, pos) in atomic {
+            self.declarators.parts[first + stars - star] = Derived::AtomicPointer(pos);
+        }
         Ok(name)
     }
 
@@ -963,6 +980,10 @@ impl<'a> Parser<'a, '_> {
             return Ok(ast.add_stmt(Stmt::Empty));
         }
         let bottom = self.pending_stmts.len();
+        if storage.auto_type {
+            self.auto_type(ast, &storage)?;
+            return self.finish_declaration(ast, bottom);
+        }
         loop {
             let (token, ty) = self.derived(ast, base, &mut Declarator::Local)?;
             let token = token.ok_or_else(|| self.unexpected("a variable name"))?;
@@ -1028,6 +1049,37 @@ impl<'a> Parser<'a, '_> {
                 break;
             }
         }
+        self.finish_declaration(ast, bottom)
+    }
+
+    // GNU C: the variable takes the type of its initializer. Its scope only
+    // starts after the initializer, which can name an outer variable.
+    fn auto_type(&mut self, ast: &mut Ast, storage: &Storage) -> Result<(), Error> {
+        if storage.class.is_some() || storage.function_specifier().is_some() {
+            return Err(Error::at(
+                self.tok.start,
+                "__auto_type requires an automatic variable",
+            ));
+        }
+        let token = self.expect(TokenKind::Ident, "a variable name")?;
+        self.expect(TokenKind::Assign, "'='")?;
+        let pos = self.tok.start;
+        let value = self.assignment(ast)?;
+        let ty = self.types.decay(value.ty);
+        if value.bitfield.is_some()
+            || ty == Ty::VOID
+            || matches!(self.types[ty].kind, Kind::Atomic(..))
+            || self.types.variably_modified(ty)
+        {
+            return Err(Error::at(pos, "invalid initializer for __auto_type"));
+        }
+        let value = self.convert(ast, ty, value, pos)?;
+        let slot = self.new_slot(ty, pos)?;
+        self.local_store(ast, slot, self.types[ty].width(), value.id);
+        self.add_local(token, slot, ty)
+    }
+
+    fn finish_declaration(&mut self, ast: &mut Ast, bottom: usize) -> Result<StmtId, Error> {
         self.expect(TokenKind::Semi, "';'")?;
         let stmt = match self.pending_stmts[bottom..] {
             [] => ast.add_stmt(Stmt::Empty),

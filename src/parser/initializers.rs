@@ -135,8 +135,9 @@ impl Parser<'_, '_> {
             return Ok((object, ty, 0));
         }
 
+        // No other thread can see the object before it is initialized.
         let root = Object {
-            ty,
+            ty: self.types.plain(ty),
             offset: 0,
             width: self.types[ty].width(),
         };
@@ -298,7 +299,7 @@ impl Parser<'_, '_> {
         }
     }
 
-    fn local_store(&mut self, ast: &mut Ast, dest: Slot, width: Width, value: ExprId) {
+    pub(super) fn local_store(&mut self, ast: &mut Ast, dest: Slot, width: Width, value: ExprId) {
         let target = ast.add_expr(Expr::Local(dest, width));
         let assign = ast.add_expr(Expr::Assign(target, value, width));
         self.pending_stmts.push(ast.add_stmt(Stmt::Expr(assign)));
@@ -581,7 +582,7 @@ impl Parser<'_, '_> {
                     list.bound = list.bound.max(index + 1);
                 }
                 Object {
-                    ty,
+                    ty: self.types.plain(ty),
                     offset: parent.offset + index * layout.size,
                     width: layout.width(),
                 }
@@ -608,7 +609,7 @@ impl Parser<'_, '_> {
                     list.clear(parent, pos);
                 }
                 Object {
-                    ty: field.ty,
+                    ty: self.types.plain(field.ty),
                     offset: parent.offset + field.offset,
                     width: field.width(&self.types),
                 }

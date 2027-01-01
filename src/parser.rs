@@ -441,7 +441,8 @@ impl<'a, 'input> Parser<'a, 'input> {
         let pos = self.bump()?.start;
         self.expect(TokenKind::LParen, "'('")?;
         let start = self.tok.start;
-        let value = self.finish_paren_expr(ast)?;
+        let mut value = self.finish_paren_expr(ast)?;
+        value.ty = self.types.plain(value.ty);
         if !value.ty.integer() {
             return Err(Error::at(
                 start,
@@ -543,6 +544,10 @@ impl<'a, 'input> Parser<'a, 'input> {
                     self.bump()?;
                     self.declaration(ast)?
                 }
+                TokenKind::KwExtension => {
+                    self.bump()?;
+                    continue;
+                }
                 // A label can have the same spelling as a typedef name.
                 _ if self.starts_type()
                     && !(self.tok.kind == TokenKind::Ident
@@ -594,15 +599,13 @@ impl<'a, 'input> Parser<'a, 'input> {
         // A jump across an expression could bypass restoration of
         // temporaries pushed by the enclosing operation.
         if self.in_stmt_expr
-            && (matches!(
-                tok.kind,
-                TokenKind::KwGoto
-                    | TokenKind::KwCase
-                    | TokenKind::KwDefault
-                    | TokenKind::KwBreak
-                    | TokenKind::KwContinue
-                    | TokenKind::KwReturn
-            ) || tok.kind == TokenKind::Ident && self.peek_kind()? == TokenKind::Colon)
+            && (matches!(tok.kind, TokenKind::KwGoto | TokenKind::KwReturn)
+                || matches!(tok.kind, TokenKind::KwCase | TokenKind::KwDefault)
+                    && self.switch.is_none()
+                || matches!(tok.kind, TokenKind::KwBreak | TokenKind::KwContinue)
+                    && self.loop_depth == 0
+                    && self.switch.is_none()
+                || tok.kind == TokenKind::Ident && self.peek_kind()? == TokenKind::Colon)
         {
             return Err(Error::at(
                 tok.start,
@@ -725,7 +728,7 @@ impl<'a, 'input> Parser<'a, 'input> {
                 };
                 self.exit_vla_scope(ast, jump, target, true)
             }
-            _ if self.starts_type() => {
+            _ if tok.kind != TokenKind::KwExtension && self.starts_type() => {
                 return Err(Error::at(
                     tok.start,
                     "expected a statement, found a declaration",
