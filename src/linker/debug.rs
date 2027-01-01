@@ -198,6 +198,13 @@ impl<'a> Debug<'a> {
         let flags = SHF_ALLOC | SHF_WRITE;
         let bss = out.len()..out.len() + layout.bss_len;
         let Range { start, end } = layout.stubs;
+        // Tools that rewrite the file keep only what a section covers.
+        if layout.tables.is_some() {
+            let file = elf::INTERPRETER_AT..elf::INTERPRETER_AT + elf::INTERPRETER.len();
+            let address = elf::BASE_ADDR + file.start as u64;
+            headers.add(".interp", SHT_PROGBITS, SHF_ALLOC, address, file, 1);
+        }
+        let text_section = headers.len();
         let mut code = |name, range: Range<usize>, align| {
             let address = elf::CODE_ADDR + range.start as u64;
             let file = elf::PAGE_SIZE as usize;
@@ -211,10 +218,12 @@ impl<'a> Debug<'a> {
         code(".init", end..layout.code, 1);
         let mut data = |name, kind, range: Range<usize>, align| {
             let address = layout.data + range.start as u64;
-            let file = (layout.data - elf::BASE_ADDR) as usize;
+            // Without data the file ends before the page where it would be.
+            let file = ((layout.data - elf::BASE_ADDR) as usize).min(out.len());
             let file = file + range.start..file + range.end;
             headers.add(name, kind, flags, address, file, align);
         };
+        let data_section = text_section + 3;
         // The tables for the loader are at the end of the data.
         if let Some(tables) = &layout.tables {
             data(".data", SHT_PROGBITS, 0..tables.strings.start, 16);
@@ -242,11 +251,12 @@ impl<'a> Debug<'a> {
         let start = out.len();
         object::symbol(&mut out, 0, 0, 0, 0, 0);
         let entry = elf::CODE_ADDR + end as u64;
-        symbol(&mut out, "_start", 2, 3, entry, layout.code - end); // a local function
+        let (init, size) = (text_section + 2, layout.code - end);
+        symbol(&mut out, "_start", 2, init, entry, size); // a local function
         for entry in self.symbols {
             let section = match entry.address {
-                Address::Code(_) => 1,
-                Address::Data(_) => 4,
+                Address::Code(_) => text_section,
+                Address::Data(_) => data_section,
                 Address::Bss(_) => bss_section,
                 Address::Absolute(_) => 0xfff1,
             };

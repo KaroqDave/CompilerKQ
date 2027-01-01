@@ -159,7 +159,9 @@ fn program_header(
 /// Linked objects may require page alignment. The first page also leaves
 /// space for the interpreter name and program headers in hosted executables.
 pub const CODE_ADDR: u64 = BASE_ADDR + PAGE_SIZE;
-const INTERPRETER: &[u8] = b"/lib64/ld-linux-x86-64.so.2\0";
+pub const INTERPRETER: &[u8] = b"/lib64/ld-linux-x86-64.so.2\0";
+/// The interpreter's name follows the six program headers of a hosted program.
+pub const INTERPRETER_AT: usize = EHDR_SIZE as usize + 6 * PHDR_SIZE as usize;
 
 pub fn linked(
     code: &[u8],
@@ -216,6 +218,7 @@ pub fn linked(
     }
     program_header(&mut out, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 16);
     if dynamic.is_some() {
+        debug_assert_eq!(out.len(), INTERPRETER_AT);
         out.extend(INTERPRETER);
     }
     out.resize(PAGE_SIZE as usize, 0);

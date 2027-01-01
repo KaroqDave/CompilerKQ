@@ -4051,7 +4051,15 @@ fn debug_sections_are_well_formed() {
         for line in ["main.c:13", "util.h:4", "gen.y:102"] {
             assert!(source.contains(line), "{program}: {line}");
         }
+        // strip drops whatever no section covers.
+        tool(&dir, "strip", &[program]);
+        assert_eq!(run_program(&dir.join(program)).stdout, b"total 9\n");
     }
+    // This one has neither data nor a loader.
+    fs::write(dir.join("static.c"), "int main(void) { return 3; }\n").unwrap();
+    build(&dir, &["-g", "static.c", "-o", "static"]);
+    tool(&dir, "strip", &["static"]);
+    assert_eq!(run_program(&dir.join("static")).status.code(), Some(3));
     let lines = tool(
         &dir,
         "readelf",
@@ -4099,6 +4107,14 @@ stepi
 backtrace
 delete
 finish
+tbreak main.c:23
+continue
+step
+step
+step
+tbreak printf
+continue
+backtrace
 ",
     )
     .unwrap();
@@ -4137,6 +4153,16 @@ finish
             "#1 ",
             "in main () at main.c:13",
             "main () at main.c:13",
+            // step into a function and the one it calls, and break in libc
+            "23\t    total += visit(total, twice);",
+            "visit (",
+            "gen.y:102",
+            "inc (",
+            "util.h:4",
+            "5\t    return x;",
+            " in printf ",
+            "#1 ",
+            "in main () at main.c:24",
         ] {
             let Some(at) = rest.find(want) else {
                 panic!("{program}: no {want:?} in\n{rest}\nfrom\n{out}");
