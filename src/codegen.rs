@@ -10,8 +10,8 @@
 use std::ops::Range;
 
 use crate::ast::{
-    Abi, Ast, AtomicOp, BinaryOp, Data, DataRef, Expr, ExprId, FuncId, Function, REGISTER_ARGS,
-    ResultValue, Slot, Stmt, StmtId, UnaryOp, Width,
+    Abi, Ast, BinaryOp, Data, DataRef, Expr, ExprId, FuncId, Function, REGISTER_ARGS, ResultValue,
+    Slot, Stmt, StmtId, UnaryOp, Width,
 };
 use crate::diag::Error;
 
@@ -463,7 +463,7 @@ impl Codegen {
                 self.pop(Reg::Rdi);
                 self.asm.mov64(Reg::Rdx, Reg::Rax);
                 self.asm.load(Reg::Rax, Mem::Indirect(Reg::Rdi), width);
-                self.asm.lock_cmpxchg(width.wide());
+                self.asm.lock_cmpxchg(width);
                 // mov preserves the comparison flags used by sete.
                 let success = self.new_label();
                 self.jump_if(Cond::Equal, success);
@@ -471,6 +471,26 @@ impl Codegen {
                 self.place(success);
                 self.asm.set_eax(Cond::Equal);
             }
+            Expr::CompareSwap {
+                address,
+                old,
+                new,
+                width,
+                success,
+            } => {
+                self.expr(ast, old);
+                self.push_rax();
+                self.operands(ast, new, address);
+                self.asm.mov64(Reg::Rdx, Reg::Rax);
+                self.pop(Reg::Rax);
+                self.asm.lock_cmpxchg(width);
+                if success {
+                    self.asm.set_eax(Cond::Equal);
+                } else {
+                    self.asm.normalize(width);
+                }
+            }
+            Expr::Fence => self.asm.mfence(),
             Expr::AtomicUpdate(op, address, value, width) => {
                 self.operands(ast, value, address);
                 self.asm.atomic_update(op, width);
@@ -908,6 +928,7 @@ fn comparison(op: BinaryOp, width: Width) -> Option<Cond> {
     })
 }
 
+mod atomic;
 mod numeric;
 mod x87;
 
@@ -1115,46 +1136,6 @@ impl Asm {
             Width::Void => unreachable!("void objects have no storage"),
             _ => self.op_mem(0x89, reg, mem, width.wide()),
         }
-    }
-
-    // RAX holds the value, RCX the address. A memory xchg is implicitly
-    // locked and orders the store before subsequent loads.
-    /// lock cmpxchg [rcx], edx/rdx
-    fn lock_cmpxchg(&mut self, wide: bool) {
-        self.code.push(0xf0);
-        self.rex_w(wide);
-        self.code.extend([0x0f, 0xb1, 0x11]);
-    }
-
-    fn atomic_update(&mut self, op: AtomicOp, width: Width) {
-        let wide = width.wide();
-        let mem = Mem::Indirect(Reg::Rcx);
-        match op {
-            AtomicOp::Store { seq_cst: false } => self.store(mem, width, Reg::Rax),
-            AtomicOp::Store { seq_cst: true } => self.xchg(mem, wide),
-            AtomicOp::FetchAdd => self.lock_xadd(wide),
-            AtomicOp::AddFetch | AtomicOp::SubFetch => {
-                // Derive the new value from the old value returned by xadd.
-                // A second load could observe another thread's update.
-                if op == AtomicOp::SubFetch {
-                    self.neg(wide);
-                }
-                self.mov64(Reg::Rdx, Reg::Rax);
-                self.lock_xadd(wide);
-                self.add(Reg::Rax, Reg::Rdx, wide);
-            }
-        }
-    }
-
-    fn xchg(&mut self, mem: Mem, wide: bool) {
-        self.op_mem(0x87, Reg::Rax, mem, wide);
-    }
-
-    /// `lock xadd [rcx], eax/rax`
-    fn lock_xadd(&mut self, wide: bool) {
-        self.code.push(0xF0);
-        self.rex_w(wide);
-        self.code.extend([0x0F, 0xC1, 0x01]);
     }
 
     fn rep_stosb(&mut self) {

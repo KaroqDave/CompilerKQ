@@ -271,6 +271,16 @@ pub enum Expr {
     AtomicLoad(ExprId, Width),
     CompareExchange(ExprId, ExprId, ExprId, Width),
     AtomicUpdate(AtomicOp, ExprId, ExprId, Width),
+    /// Stores `new` if the object equals `old`. The result is the previous
+    /// value, or whether they were equal.
+    CompareSwap {
+        address: ExprId,
+        old: ExprId,
+        new: ExprId,
+        width: Width,
+        success: bool,
+    },
+    Fence,
     VaStart(ExprId),
     VaArg(ExprId, ResultValue),
     VaCopy(ExprId, ExprId),
@@ -282,10 +292,27 @@ pub enum Expr {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AtomicOp {
-    Store { seq_cst: bool },
+    Store {
+        seq_cst: bool,
+    },
     FetchAdd,
     AddFetch,
+    FetchSub,
     SubFetch,
+    Exchange,
+    /// Yields the new value if `updated` is set and the old one otherwise.
+    Bits {
+        op: BitOp,
+        updated: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BitOp {
+    And,
+    Or,
+    Xor,
+    Nand,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

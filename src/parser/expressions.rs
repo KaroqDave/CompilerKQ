@@ -1016,6 +1016,9 @@ impl Parser<'_, '_> {
                 if is_call && name.starts_with("__atomic_") {
                     return self.atomic_builtin(ast, tok);
                 }
+                if is_call && name.starts_with("__sync_") {
+                    return self.sync_builtin(ast, tok);
+                }
                 if is_call
                     && matches!(
                         name,

@@ -513,6 +513,10 @@ impl<'a> Preprocessor<'a> {
             "__STDC_NO_ATOMICS__ 1",
             // Redis can use GNU integer builtins without C11 _Atomic.
             "__ATOMIC_RELAXED 0",
+            "__ATOMIC_CONSUME 1",
+            "__ATOMIC_ACQUIRE 2",
+            "__ATOMIC_RELEASE 3",
+            "__ATOMIC_ACQ_REL 4",
             "__ATOMIC_SEQ_CST 5",
             "__STDC_NO_COMPLEX__ 1",
             "__STDC_NO_THREADS__ 1",

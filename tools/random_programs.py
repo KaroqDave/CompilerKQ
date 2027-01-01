@@ -64,9 +64,15 @@ class Generator:
         scale = rng.choice([".5f", "1.25", "0x1.8p+0"])
         flag = rng.choice(["1u << 31", "(-2147483647 - 1)", f"1ULL << {wide}"])
         align = rng.choice([1, 2, 4, 8, 16, "sizeof(void *)", "__alignof__(long)"])
-        counter_type = rng.choice(["unsigned", "unsigned long", "Word"])
-        operation = rng.choice(["fetch_add", "add_fetch", "sub_fetch"])
-        order = rng.choice(["__ATOMIC_RELAXED", "__ATOMIC_SEQ_CST"])
+        counter_type = rng.choice(["unsigned", "unsigned long", "Word", "signed char",
+                                   "unsigned short", "short", "_Bool"])
+        operations = ["add", "sub", "and", "or", "xor", "nand"]
+        operation = rng.choice(["fetch_{}", "{}_fetch"]).format(rng.choice(operations))
+        if counter_type == "_Bool":
+            operation = "exchange_n"
+        order = rng.choice(["__ATOMIC_RELAXED", "__ATOMIC_RELEASE", "__ATOMIC_SEQ_CST"])
+        load_order = rng.choice(["__ATOMIC_RELAXED", "__ATOMIC_ACQUIRE", "__ATOMIC_SEQ_CST"])
+        sync = rng.choice(["add", "sub", "and", "or", "xor", "nand"])
         return f"""
 #include <stdarg.h>
 #ifndef __GNUC__
@@ -151,7 +157,10 @@ done:
     {counter_type} counter;
     __atomic_store_n(&counter, word, {order});
     Word result = __atomic_{operation}(&counter, {rng.randrange(-1000, 1001)}, {order});
-    n += (result + 3 * __atomic_load_n(&counter, {order})) & 255;
+    n += (result + 3 * __atomic_load_n(&counter, {load_order})) & 255;
+    short half = word;
+    n += __sync_fetch_and_{sync}(&half, {rng.randrange(-1000, 1001)}) & 15;
+    n += __sync_bool_compare_and_swap(&half, half, n) + (half == (short)(n - 1));
     return ((int)b.low + b.high + v[{index}] + n) & 1023;
 }}
 """

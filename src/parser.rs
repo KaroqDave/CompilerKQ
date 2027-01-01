@@ -2,6 +2,7 @@
 //! function is parsed. Only type layouts, declarations and static data
 //! survive between functions.
 
+mod atomics;
 mod builtins;
 mod constants;
 mod declarations;
