@@ -214,6 +214,9 @@ the same with kqcc, gcc and clang.
   `const struct { int a; };`.
 - `main` takes no parameters or `(int, char **)`. A third one for the
   environment is an error.
+- `#include_next` searches a directory twice if it is both the last
+  `-iquote` and the first `-I` directory. A wrapper header there can find
+  itself again instead of the next one.
 - Conversions that discard a qualifier are accepted without a warning.
 - `-g` does not describe types and variables, so gdb cannot print them.
 - Functions compiled by kqcc have no unwinding tables. `backtrace`, thread
