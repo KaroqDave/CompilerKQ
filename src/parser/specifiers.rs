@@ -7,6 +7,7 @@ pub(super) struct Storage {
     pub class: Option<TokenKind>,
     pub inline: bool,
     pub auto_type: bool,
+    pub thread: bool,
     noreturn: bool,
 }
 
@@ -27,6 +28,9 @@ impl Storage {
             if let Some(name) = self.function_specifier() {
                 return Err(Error::at(pos, format!("'{name}' requires a function")));
             }
+        }
+        if self.thread && (function || self.class == Some(TokenKind::KwTypedef)) {
+            return Err(Error::at(pos, "'_Thread_local' requires an object"));
         }
         Ok(())
     }
@@ -172,6 +176,7 @@ impl<'a> Parser<'a, '_> {
                     | TokenKind::KwExtern
                     | TokenKind::KwInline
                     | TokenKind::KwNoreturn
+                    | TokenKind::KwThread
                     | TokenKind::KwAutoType
                     | TokenKind::KwExtension
             )
@@ -205,7 +210,7 @@ impl<'a> Parser<'a, '_> {
         let mut aligned = None;
         loop {
             match self.tok.kind {
-                KwTypedef | KwExtern | KwStatic | KwInline | KwNoreturn => {
+                KwTypedef | KwExtern | KwStatic | KwInline | KwNoreturn | KwThread => {
                     let Some(storage) = storage.as_mut() else {
                         break;
                     };
@@ -213,6 +218,8 @@ impl<'a> Parser<'a, '_> {
                         storage.inline = true;
                     } else if self.tok.kind == KwNoreturn {
                         storage.noreturn = true;
+                    } else if self.tok.kind == KwThread {
+                        storage.thread = true;
                     } else if storage.class.replace(self.tok.kind).is_some() {
                         return Err(Error::at(self.tok.start, "multiple storage classes"));
                     }

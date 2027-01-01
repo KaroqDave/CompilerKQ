@@ -1125,7 +1125,7 @@ impl Parser<'_, '_> {
                     let width = self.types[local.ty].width();
                     let expr = match local.data {
                         Some(DataRef::Function(id)) => Expr::Function(id),
-                        Some(data) => Expr::Global(data, width),
+                        Some(data) => self.stored(ast, data, width),
                         None if matches!(self.types[local.ty].kind, Kind::Vla(..)) => {
                             let ptr = ast.add_expr(Expr::Local(local.slot, Width::Pointer));
                             Expr::Deref(ptr, width)
@@ -1136,7 +1136,7 @@ impl Parser<'_, '_> {
                 } else if self.block_only.contains(name) {
                     None
                 } else if let Some(&(ty, data)) = self.globals.get(name) {
-                    Some((ty, Expr::Global(data, self.types[ty].width())))
+                    Some((ty, self.stored(ast, data, self.types[ty].width())))
                 } else {
                     self.func_ids
                         .get(name)

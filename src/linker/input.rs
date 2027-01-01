@@ -9,6 +9,7 @@ pub(super) const SHT_STRTAB: u32 = 3;
 const SHT_RELA: u32 = 4;
 const SHT_NOBITS: u32 = 8;
 const SHT_REL: u32 = 9;
+const STT_TLS: u8 = 6;
 const SHF_WRITE: u64 = 1;
 const SHF_ALLOC: u64 = 2;
 const SHF_GROUP: u64 = 0x200;
@@ -143,12 +144,27 @@ impl<'a> Linker<'a> {
             let size = long(section, 32) as usize;
             if !align.is_power_of_two()
                 || align > 4096
-                || flags & (SHF_GROUP | SHF_TLS | SHF_COMPRESSED) != 0
+                || flags & (SHF_GROUP | SHF_COMPRESSED) != 0
                 || matches!(label, ".init" | ".fini" | ".ctors" | ".dtors")
             {
                 return Err(format!("unsupported section '{label}'"));
             }
             let base = match kind {
+                // Keep zeros in the image as well. It is usually tiny.
+                SHT_NOBITS | SHT_PROGBITS if flags & SHF_TLS != 0 => {
+                    let start = self.thread.len().next_multiple_of(align);
+                    if size > (64 << 20) - start.min(64 << 20) {
+                        return Err("thread-local storage exceeds 64 MiB".into());
+                    }
+                    self.thread.resize(start, 0);
+                    if kind == SHT_PROGBITS {
+                        self.thread.extend(elf.contents(section)?);
+                    } else {
+                        self.thread.resize(start + size, 0);
+                    }
+                    self.thread_align = self.thread_align.max(align);
+                    Address::Thread(start)
+                }
                 SHT_NOBITS if flags & SHF_EXECINSTR == 0 => {
                     let start = self.bss.next_multiple_of(align);
                     self.bss = start
@@ -208,7 +224,7 @@ impl<'a> Linker<'a> {
             let target = if binding == 0 {
                 address.map(Target::Local)
             } else {
-                if binding != 1 || kind > 2 || symbol.is_empty() {
+                if binding != 1 || !matches!(kind, 0..=2 | STT_TLS) || symbol.is_empty() {
                     return Err(format!("unsupported symbol '{symbol}'"));
                 }
                 if let Some(address) = address {
@@ -260,9 +276,15 @@ impl<'a> Linker<'a> {
                     9 | 41 | 42 => Relocation::GotPcRel,
                     10 => Relocation::Unsigned32,
                     11 => Relocation::Signed32,
+                    18 => Relocation::Thread64,
+                    22 => Relocation::ThreadSlot,
+                    23 => Relocation::Thread32,
                     other => return Err(format!("unsupported x86-64 relocation {other}")),
                 };
-                let width = if kind == Relocation::Absolute64 { 8 } else { 4 };
+                let width = match kind {
+                    Relocation::Absolute64 | Relocation::Thread64 => 8,
+                    _ => 4,
+                };
                 let at = long(rela, 0);
                 if at > size || size - at < width {
                     return Err("relocation outside section".into());

@@ -11,6 +11,7 @@ mod initializers;
 mod intrinsics;
 mod numbers;
 mod specifiers;
+mod threads;
 mod vla;
 
 pub use declarations::{Definition, HeaderTypes};
@@ -142,6 +143,10 @@ struct FuncInfo<'a> {
 struct ObjectSymbol<'a> {
     name: &'a str,
     tentative: Option<u32>,
+    /// Offset and size, once a thread-local object is defined.
+    thread: Option<(u32, u32)>,
+    /// A static object in a function, which has no entry in `globals`.
+    local: bool,
 }
 
 struct Local<'a> {
@@ -225,7 +230,7 @@ impl<'a, 'input> Parser<'a, 'input> {
     pub fn symbol_name(&self, target: DataRef) -> &str {
         match target {
             DataRef::Function(id) => self.funcs[id.0 as usize].name,
-            DataRef::Symbol(n) => self.symbols[n as usize].name,
+            DataRef::Symbol(n) | DataRef::Thread(n) => self.symbols[n as usize].name,
             _ => unreachable!(),
         }
     }
@@ -251,10 +256,14 @@ impl<'a, 'input> Parser<'a, 'input> {
             }
         }
         let link = self.hosted_main
-            || self
-                .symbols
-                .iter()
-                .any(|s| matches!(self.globals[s.name].1, DataRef::Symbol(_)))
+            || self.symbols.iter().any(|s| {
+                // Only the loader of a linked program sets up threads.
+                s.local
+                    || matches!(
+                        self.globals[s.name].1,
+                        DataRef::Symbol(_) | DataRef::Thread(_)
+                    )
+            })
             || self.funcs.iter().any(|f| f.called && !f.defined);
         if !link && !object {
             return Ok(TranslationUnit::Direct(
@@ -274,9 +283,17 @@ impl<'a, 'input> Parser<'a, 'input> {
         let mut globals = Vec::with_capacity(objects.len());
         // Earlier uses of an object still refer to its original symbol index
         // even if this translation unit supplied a definition later on.
-        for ObjectSymbol { name, .. } in self.symbols {
-            let (ty, data) = objects.remove(name).expect("declared object");
-            globals.push((name, data, self.types[ty].size));
+        for symbol in self.symbols {
+            let name = symbol.name;
+            if symbol.local {
+                self.data.internal.insert(names.len() + globals.len());
+            }
+            let declared = (!symbol.local).then(|| objects.remove(name).expect("declared object"));
+            globals.push(match (symbol.thread, declared) {
+                (Some((offset, size)), _) => (name, DataRef::ThreadBytes(offset), size),
+                (None, Some((ty, data))) => (name, data, self.types[ty].size),
+                (None, None) => unreachable!("storage of a static object"),
+            });
         }
         let start = globals.len();
         globals.extend(

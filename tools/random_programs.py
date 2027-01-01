@@ -76,6 +76,7 @@ class Generator:
         shared_op = rng.choice(["+=", "-=", "&=", "|=", "^=", "="])
         overflow = rng.choice(["add", "sub", "mul"])
         narrow = rng.choice(["signed char", "unsigned short", "int", "unsigned", "long", "Word"])
+        thread = rng.choice(["__thread", "_Thread_local"])
         wide_type, wide_text = rng.choice([
             ("int", 'L"é—" "b"'), ("unsigned", 'U"\\x12345\\n🌍"'),
             ("unsigned short", 'u"🌍é\\xffff" "a"'), ("static int", 'L"\\u9999\\0x"')])
@@ -100,6 +101,7 @@ static enum Mode mode = {rng.choice(["OFF", "ON"])};
 static struct Mask {{ int n; int values[]; }} mask = {{ 2, {{ 1, 2 }} }};
 static void checked(int ok) {{ if (!ok) return exit(1); }}
 __attribute__(({rng.choice(['hot', 'cold, const', 'visibility("default")', 'noclone'])}))
+{thread} Word thread_word = {shift};
 static Word inline scramble(Word x) {{ return (x << {shift}) ^ (x >> {64 - shift}); }}
 static int fold(int n, ...) {{
     va_list ap;
@@ -149,6 +151,11 @@ done:
     n += 128 * ((flags & 1) != 0);
     n += ({{ unsigned char byte = word >> {shift}; byte & 31; }});
     char text[] = u8"é—🌍" "水";
+    static {thread} int tally = {shift}, marks[3] = {{1, 2}};
+    extern {thread} Word thread_word;
+    thread_word ^= word + tally;
+    marks[n & 1] += tally++;
+    n += marks[1] + (int)(thread_word >> 3);
     {wide_type} units[{rng.choice(["", "9"])}] = {wide_text};
     for (unsigned i = 0; i < sizeof(units) / sizeof(units[0]); i++) n += units[i] & 1023;
     n += sizeof(units) + ({wide_text})[1] + 'a{rng.choice("bcd")}';

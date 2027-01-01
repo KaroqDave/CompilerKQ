@@ -1803,6 +1803,22 @@ fn incremental_builds_follow_edits_to_gnu_extensions() {
             "char g(void); long f(void) { __auto_type x = g(); return ({ x; }); }",
         ),
         (
+            "static int n; int f(void) { return ++n; }",
+            "static __thread int n; int f(void) { return ++n; }",
+        ),
+        (
+            "extern __thread int n; int f(void) { return n; } __thread int n = 1;",
+            "extern __thread int n; int f(void) { return n; } __thread int m, n = 2;",
+        ),
+        (
+            "int f(void) { static __thread int n; return ++n; }",
+            "int f(void) { static __thread int m, n; return ++n; }",
+        ),
+        (
+            "int f(void) { return L\"ab\"[1]; } int g(void) { return *\"z\"; }",
+            "int f(void) { return u\"ab\"[1]; } int g(void) { return *\"z\"; }",
+        ),
+        (
             "typedef int T; int f(long a, T *r) { return __builtin_add_overflow(a, 1, r); }",
             "typedef unsigned T; int f(long a, T *r) { return __builtin_add_overflow(a, 1, r); }",
         ),
@@ -2913,25 +2929,106 @@ fn ordered_diagnostics_from_workers() {
 }
 
 #[test]
+fn thread_local_objects_interoperate_with_gcc() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("thread-objects");
+    fs::create_dir_all(&dir).unwrap();
+    // Both the order of the definitions and their alignments differ.
+    fs::write(
+        dir.join("left.c"),
+        "#include <pthread.h>
+         #include <stdio.h>
+         extern __thread int right[3]; extern __thread char *name; extern _Thread_local long zero;
+         __thread char left __attribute__((aligned(16))) = 3; static __thread int same = 10;
+         int bump(void); int shared = 4;
+         void *run(void *arg) {
+             left += *(int *)arg; zero += left; right[1] += same++;
+             printf(\"%d %ld %d %s\", left, zero, right[1], name);
+             printf(\" %d\\n\", bump());
+             return 0;
+         }
+         int main(void) {
+             int n = 2; pthread_t thread;
+             pthread_create(&thread, 0, run, &n); pthread_join(thread, 0);
+             run(&n); return right[1] + same + ((long)&left & 15);
+         }",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("right.c"),
+        "extern int shared; extern __thread char left; static __thread int same = 20;
+         __thread char pad = 1; __thread long zero; __thread int right[3] = {1, 2, 3};
+         __thread char *name = \"right\"; static __thread int *target = &shared;
+         int bump(void) { left++; return same++ + right[2] + *target + pad; }",
+    )
+    .unwrap();
+    let ours = |args: &[&str]| {
+        let out = driver(&dir, args);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    };
+    let gcc = |args: &[&str]| {
+        let out = run(Command::new("gcc").current_dir(&dir).args(args));
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    };
+    for name in ["left", "right"] {
+        let source = format!("{name}.c");
+        ours(&["-c", &source, "-o", &format!("{name}.kqcc.o")]);
+        gcc(&["-c", &source, "-o", &format!("{name}.gcc.o")]);
+    }
+    for left in ["left.kqcc.o", "left.gcc.o"] {
+        for right in ["right.kqcc.o", "right.gcc.o"] {
+            gcc(&["-no-pie", left, right, "-o", "linked-gcc"]);
+            ours(&[left, right, "-o", "linked-kqcc"]);
+            for program in ["linked-gcc", "linked-kqcc"] {
+                let out = run_program(&dir.join(program));
+                let want = "5 5 12 right 28\n5 5 12 right 28\n";
+                assert_eq!(text(&out.stdout), want, "{left} {right} {program}");
+                assert_eq!(out.status.code(), Some(23), "{left} {right} {program}");
+            }
+        }
+    }
+    // A mistake in another file must not read the wrong storage.
+    fs::write(dir.join("wrong.c"), "int left; int *p = &left;").unwrap();
+    ours(&["-c", "wrong.c"]);
+    let out = driver(&dir, &["right.kqcc.o", "wrong.o", "left.kqcc.o"]);
+    assert_eq!(out.status.code(), Some(1));
+    fs::write(
+        dir.join("plain.c"),
+        "extern int right; int bump(void) { return right; } int main(void) { return bump(); }",
+    )
+    .unwrap();
+    ours(&["-c", "plain.c"]);
+    fs::write(dir.join("right-only.c"), "__thread int right;").unwrap();
+    ours(&["-c", "right-only.c"]);
+    let out = driver(&dir, &["plain.o", "right-only.o"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+}
+
+#[test]
 fn rejects_unsupported_object_sections() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("unsupported-sections");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(
-        dir.join("input.c"),
-        "_Thread_local int n; int main(void) { return n; }",
-    )
-    .unwrap();
-    let result = run(Command::new("gcc")
-        .current_dir(&dir)
-        .args(["-c", "input.c"]));
-    assert!(result.status.success(), "{}", text(&result.stderr));
-    let out = driver(&dir, &["input.o"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(
-        text(&out.stderr).contains("unsupported section"),
-        "{}",
-        text(&out.stderr)
-    );
+    for (source, flag, message) in [
+        (
+            "int n __attribute__((aligned(8192))); int main(void) { return n; }",
+            "-fno-common",
+            "unsupported section",
+        ),
+        // General dynamic access calls a function of the loader.
+        (
+            "extern _Thread_local int n; int main(void) { return n; }",
+            "-fPIC",
+            "unsupported x86-64 relocation",
+        ),
+    ] {
+        fs::write(dir.join("input.c"), source).unwrap();
+        let result = run(Command::new("gcc")
+            .current_dir(&dir)
+            .args(["-c", flag, "input.c"]));
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        let out = driver(&dir, &["input.o"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(text(&out.stderr).contains(message), "{}", text(&out.stderr));
+    }
 }
 
 #[test]

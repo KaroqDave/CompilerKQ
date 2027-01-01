@@ -93,6 +93,17 @@ pub enum DataRef {
     /// Index of an extern or tentative definition whose storage is undecided.
     Symbol(u32),
     Function(FuncId),
+    /// Symbol index of an object with one copy per thread.
+    Thread(u32),
+    /// Where such an object is defined, in the initial image of each copy.
+    ThreadBytes(u32),
+}
+
+#[derive(Default)]
+pub struct Thread {
+    pub bytes: Vec<u8>,
+    pub align: u32,
+    pub pointers: Vec<(u32, DataRef, i64)>,
 }
 
 #[derive(Default)]
@@ -102,6 +113,7 @@ pub struct Data {
     pub align: u32,
     /// Pointer initializers: byte offset, target object and byte addend.
     pub pointers: Vec<(u32, DataRef, i64)>,
+    pub thread: Thread,
     /// Internal-linkage names in the combined function/object symbol order.
     pub internal: crate::hash::HashSet<usize>,
 }
@@ -243,6 +255,8 @@ pub enum Expr {
     Function(FuncId),
     Local(Slot, Width),
     Global(DataRef, Width),
+    /// The address of this thread's copy of an object, by symbol index.
+    Thread(u32),
     Deref(ExprId, Width),
     Address(ExprId),
     Alloca(ExprId),
@@ -473,6 +487,7 @@ impl Ast {
             match expr {
                 Expr::Function(_) => Expr::Function(FuncId(0)),
                 Expr::Global(_, width) => Expr::Global(DataRef::Bytes(0), width),
+                Expr::Thread(_) => Expr::Thread(0),
                 other => other,
             }
             .hash(key);
@@ -484,6 +499,7 @@ impl Ast {
         match *self.exprs.get(index as usize)? {
             Expr::Function(id) => Some(DataRef::Function(id)),
             Expr::Global(data, _) => Some(data),
+            Expr::Thread(symbol) => Some(DataRef::Thread(symbol)),
             _ => None,
         }
     }

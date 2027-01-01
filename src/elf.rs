@@ -94,7 +94,9 @@ pub fn executable(image: Image, symbols: &[DataRef]) -> Result<Vec<u8>, Error> {
                             .expect("defined function")
                             .start as u64
                 }
-                DataRef::Symbol(_) => unreachable!("external symbols require linking"),
+                DataRef::Symbol(_) | DataRef::Thread(_) | DataRef::ThreadBytes(_) => {
+                    unreachable!("these symbols require linking")
+                }
             }
     };
     for (at, target) in addresses {
@@ -167,7 +169,10 @@ pub fn linked(
     bss: usize,
     entry: u64,
     dynamic: Option<std::ops::Range<usize>>,
+    // The offset, size and alignment of the thread-local image in data.
+    thread: Option<[u64; 3]>,
 ) -> Vec<u8> {
+    const PT_TLS: u32 = 7;
     const PT_DYNAMIC: u32 = 2;
     const PT_INTERP: u32 = 3;
     const PT_PHDR: u32 = 6;
@@ -175,7 +180,10 @@ pub fn linked(
     let offset = code_end.next_multiple_of(PAGE_SIZE);
     let len = data.len() as u64;
     let writable = len != 0 || bss != 0;
-    let count = 2 + u16::from(writable) + if dynamic.is_some() { 3 } else { 0 };
+    let count = 2
+        + u16::from(writable)
+        + u16::from(thread.is_some())
+        + if dynamic.is_some() { 3 } else { 0 };
     let mut out = Vec::with_capacity((offset + len) as usize);
     header(&mut out, entry, count);
     if dynamic.is_some() {
@@ -213,6 +221,9 @@ pub fn linked(
             size,
             8,
         );
+    }
+    if let Some([start, size, align]) = thread {
+        program_header(&mut out, PT_TLS, PF_R, offset + start, size, size, align);
     }
     program_header(&mut out, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 16);
     if dynamic.is_some() {

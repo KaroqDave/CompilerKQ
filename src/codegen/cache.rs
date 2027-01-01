@@ -140,6 +140,7 @@ impl<'a> Entry<'a> {
             bytes = rest;
             let target = resolve(u32::from_le_bytes(*index))?;
             match (kind, target) {
+                (0, DataRef::Thread(_)) if self.code.get(at..)?.starts_with(&[0; 4]) => (),
                 (0, _) if self.code.get(at..)?.starts_with(&[0; 8]) => (),
                 (1, DataRef::Function(_)) if self.code.get(at..)?.starts_with(&[0; 4]) => (),
                 _ => return None,
@@ -180,10 +181,11 @@ impl<'a> Entry<'a> {
                             DataRef::Zero(n)
                         })
                     }
-                    2 | 3 => lookup(
+                    2..=4 => lookup(
                         tag == 3,
                         std::str::from_utf8(read_slice(&mut targets)?).ok()?,
-                    ),
+                    )
+                    .filter(|target| matches!(target, DataRef::Thread(_)) == (tag == 4)),
                     _ => None,
                 }
             },
@@ -604,9 +606,13 @@ impl<'a> Cache<'a> {
                                 .push(u8::from(matches!(target, DataRef::Zero(_))));
                             self.targets.extend(n.to_le_bytes());
                         }
-                        DataRef::Symbol(_) | DataRef::Function(_) => {
-                            self.targets
-                                .push(2 + u8::from(matches!(target, DataRef::Function(_))));
+                        DataRef::ThreadBytes(_) => unreachable!("a definition"),
+                        DataRef::Symbol(_) | DataRef::Function(_) | DataRef::Thread(_) => {
+                            self.targets.push(match target {
+                                DataRef::Function(_) => 3,
+                                DataRef::Thread(_) => 4,
+                                _ => 2,
+                            });
                             append(&mut self.targets, parser.symbol_name(target).as_bytes());
                         }
                     },

@@ -22,6 +22,7 @@ const SHF_WRITE: u64 = 1;
 const SHF_ALLOC: u64 = 2;
 const SHF_EXECINSTR: u64 = 4;
 const SHF_INFO_LINK: u64 = 0x40;
+const SHF_TLS: u64 = 0x400;
 
 // The first three sections have matching local symbols at the same indices.
 const UNDEF: u16 = 0;
@@ -31,14 +32,18 @@ const BSS: u16 = 3;
 const SYMTAB: u16 = 6;
 const STRTAB: u16 = 7;
 const SHSTRTAB: u16 = 8;
+// Only present in objects that define thread-local storage.
+const TDATA: u16 = 10;
 const FIRST_GLOBAL: u32 = 4;
 
 const STB_GLOBAL: u8 = 1 << 4;
 const STT_OBJECT: u8 = 1;
 const STT_FUNC: u8 = 2;
 const STT_SECTION: u8 = 3;
+const STT_TLS: u8 = 6;
 const R_X86_64_64: u32 = 1;
 const R_X86_64_PLT32: u32 = 4;
+const R_X86_64_GOTTPOFF: u32 = 22;
 
 pub fn relocatable(
     code: Vec<u8>,
@@ -60,9 +65,10 @@ pub fn relocatable(
         .iter()
         .map(|&(_, target)| target)
         .chain(data.pointers.iter().map(|&(_, target, _)| target))
+        .chain(data.thread.pointers.iter().map(|&(_, target, _)| target))
     {
         match target {
-            DataRef::Symbol(i) => indices[names.len() + i as usize] = 1,
+            DataRef::Symbol(i) | DataRef::Thread(i) => indices[names.len() + i as usize] = 1,
             DataRef::Function(id) => indices[id.0 as usize] = 1,
             _ => {}
         }
@@ -76,13 +82,15 @@ pub fn relocatable(
         (name, STT_FUNC, section, value, size)
     });
     let objects = globals.iter().map(|&(name, target, size)| {
-        let (section, value, size) = match target {
-            DataRef::Bytes(at) => (DATA, at, size),
-            DataRef::Zero(at) => (BSS, at, size),
-            DataRef::Symbol(_) => (UNDEF, 0, 0),
+        let (kind, section, value, size) = match target {
+            DataRef::Bytes(at) => (STT_OBJECT, DATA, at, size),
+            DataRef::Zero(at) => (STT_OBJECT, BSS, at, size),
+            DataRef::Symbol(_) => (STT_OBJECT, UNDEF, 0, 0),
+            DataRef::ThreadBytes(at) => (STT_TLS, TDATA, at, size),
+            DataRef::Thread(_) => (STT_TLS, UNDEF, 0, 0),
             DataRef::Function(_) => unreachable!("object symbol"),
         };
-        (name, STT_OBJECT, section, value as usize, size as usize)
+        (name, kind, section, value as usize, size as usize)
     });
     let symbols = funcs.chain(objects);
     // ELF requires every STB_LOCAL symbol to precede every STB_GLOBAL.
@@ -110,7 +118,7 @@ pub fn relocatable(
         ));
     }
 
-    let mut sections = [
+    let mut sections = vec![
         Section::default(),
         Section::new(
             ".text",
@@ -145,6 +153,21 @@ pub fn relocatable(
         Section::new(".shstrtab", SHT_STRTAB, 0, 1, 0),
         Section::new(".note.GNU-stack", SHT_PROGBITS, 0, 1, 0),
     ];
+    let thread = &data.thread;
+    if !thread.bytes.is_empty() {
+        sections.push(Section::new(
+            ".tdata",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            thread.align.max(1) as usize,
+            thread.bytes.len(),
+        ));
+        sections.push(Section::relocations(
+            ".rela.tdata",
+            TDATA,
+            thread.pointers.len(),
+        ));
+    }
     sections[SHSTRTAB as usize].size = sections.iter().map(|s| s.name.len() + 1).sum();
     let (header, size) = headers(&mut sections);
     let mut out = prepend(header, code, size);
@@ -162,20 +185,29 @@ pub fn relocatable(
         DataRef::Bytes(at) => (u32::from(DATA), i64::from(at)),
         DataRef::Zero(at) => (u32::from(BSS), i64::from(at)),
         // A use before a later definition still refers to the same symbol.
-        DataRef::Symbol(i) => (indices[names.len() + i as usize], 0),
+        DataRef::Symbol(i) | DataRef::Thread(i) => (indices[names.len() + i as usize], 0),
+        DataRef::ThreadBytes(_) => unreachable!("a definition"),
         DataRef::Function(id) => (indices[id.0 as usize], 0),
     };
     for &(at, target) in addresses {
         let (symbol, offset) = address(target);
-        relocation(&mut out, at, symbol, R_X86_64_64, offset);
+        if let DataRef::Thread(_) = target {
+            relocation(&mut out, at, symbol, R_X86_64_GOTTPOFF, -4);
+        } else {
+            relocation(&mut out, at, symbol, R_X86_64_64, offset);
+        }
     }
-    for (at, target, addend) in data.pointers {
-        let (symbol, offset) = address(target);
-        let value = offset
-            .checked_add(addend)
-            .ok_or_else(|| Error::global("global pointer initializer is out of range"))?;
-        relocation(&mut out, at as usize, symbol, R_X86_64_64, value);
-    }
+    let pointers = |out: &mut Vec<u8>, pointers: Vec<(u32, DataRef, i64)>| {
+        for (at, target, addend) in pointers {
+            let (symbol, offset) = address(target);
+            let value = offset
+                .checked_add(addend)
+                .ok_or_else(|| Error::global("global pointer initializer is out of range"))?;
+            relocation(out, at as usize, symbol, R_X86_64_64, value);
+        }
+        Ok(())
+    };
+    pointers(&mut out, data.pointers)?;
 
     debug_assert_eq!(out.len(), sections[SYMTAB as usize].offset);
     out.extend([0; SYM_SIZE]); // STN_UNDEF
@@ -200,9 +232,15 @@ pub fn relocatable(
         out.push(0);
     }
     debug_assert_eq!(out.len(), sections[SHSTRTAB as usize].offset);
-    for section in sections {
+    for section in &sections {
         out.extend_from_slice(section.name.as_bytes());
         out.push(0);
+    }
+    if let Some(section) = sections.get(TDATA as usize) {
+        out.resize(section.offset, 0);
+        out.extend_from_slice(&data.thread.bytes);
+        out.resize(sections[TDATA as usize + 1].offset, 0);
+        pointers(&mut out, data.thread.pointers)?;
     }
     Ok(out)
 }

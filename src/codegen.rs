@@ -507,6 +507,13 @@ impl Codegen {
             }
             Expr::Trap => self.asm.code.extend([0x0F, 0x0B]), // ud2
             Expr::Pause => self.asm.code.extend([0xF3, 0x90]),
+            Expr::Thread(symbol) => {
+                let at = self.asm.thread_address();
+                self.asm.addresses.push((at, DataRef::Thread(symbol)));
+                if let Some(recording) = &mut self.recording {
+                    recording.address(at, id);
+                }
+            }
             Expr::FrameAddress => self.asm.mov64(Reg::Rax, Reg::Rbp),
             Expr::AtomicUpdate(op, address, value, width) => {
                 self.operands(ast, value, address);
@@ -1117,6 +1124,14 @@ impl Asm {
         let at = self.code.len();
         self.code.extend([0; 8]);
         at
+    }
+
+    /// The thread pointer plus the offset that the linker or the loader
+    /// puts in a slot. Linkers only recognize this pair of instructions.
+    fn thread_address(&mut self) -> usize {
+        self.code.extend([0x64, 0x48, 0x8B, 0x04, 0x25, 0, 0, 0, 0]); // mov rax, fs:0
+        self.code.extend([0x48, 0x03, 0x05, 0, 0, 0, 0]); // add rax, [rip + slot]
+        self.code.len() - 4
     }
 
     fn address(&mut self, dst: Reg, mem: Mem) {

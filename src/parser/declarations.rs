@@ -165,7 +165,11 @@ impl<'a> Parser<'a, '_> {
             let mut spec = Storage::default();
             let base = self.specifiers(ast, Some(&mut spec))?;
             let storage = spec.class;
-            if storage.is_none() && spec.function_specifier().is_none() && self.tag_only(base)? {
+            if storage.is_none()
+                && spec.function_specifier().is_none()
+                && !spec.thread
+                && self.tag_only(base)?
+            {
                 continue;
             }
             self.frame_max = 0;
@@ -231,7 +235,14 @@ impl<'a> Parser<'a, '_> {
                     let align = self.object_alignment(ast)?;
                     let name = self.text(token);
                     let align = self.global_alignment(token, align)?;
-                    if self.tok.kind == TokenKind::Assign {
+                    self.check_thread(token, spec.thread)?;
+                    if spec.thread {
+                        let tentative = storage != Some(TokenKind::KwExtern);
+                        self.declare_object(token, ty, tentative, true)?;
+                        if self.tok.kind == TokenKind::Assign {
+                            self.thread_global(ast, token, align)?;
+                        }
+                    } else if self.tok.kind == TokenKind::Assign {
                         let ty = self.object_type(token, ty)?;
                         if let Some((_, DataRef::Bytes(_))) = self.globals.get(name) {
                             return Err(Error::at(
@@ -241,7 +252,8 @@ impl<'a> Parser<'a, '_> {
                         }
                         self.object(ast, Some(token), ty, token.start, true, align)?;
                     } else {
-                        self.declare_object(token, ty, storage != Some(TokenKind::KwExtern))?;
+                        let tentative = storage != Some(TokenKind::KwExtern);
+                        self.declare_object(token, ty, tentative, false)?;
                     }
                 }
                 if !self.eat(TokenKind::Comma)? {
@@ -257,7 +269,11 @@ impl<'a> Parser<'a, '_> {
         let name = self.text(token);
         let old = self.alignments.get(name).copied().unwrap_or(1);
         if align > old {
-            if let Some(&(_, DataRef::Bytes(addr))) = self.globals.get(name) {
+            let addr = match self.globals.get(name) {
+                Some(&(_, DataRef::Bytes(addr))) => Some(addr),
+                _ => self.thread_definition(name),
+            };
+            if let Some(addr) = addr {
                 if addr % align != 0 {
                     return Err(Error::at(
                         token.start,
@@ -326,12 +342,18 @@ impl<'a> Parser<'a, '_> {
         Ok(ty)
     }
 
-    fn declare_object(&mut self, token: Token, ty: Ty, tentative: bool) -> Result<(), Error> {
+    fn declare_object(
+        &mut self,
+        token: Token,
+        ty: Ty,
+        tentative: bool,
+        thread: bool,
+    ) -> Result<(), Error> {
         let name = self.text(token);
         let ty = self.object_type(token, ty)?;
         if let Some((old, data)) = self.globals.get_mut(name) {
             *old = ty;
-            if let (true, DataRef::Symbol(i)) = (tentative, *data) {
+            if let (true, DataRef::Symbol(i) | DataRef::Thread(i)) = (tentative, *data) {
                 self.symbols[i as usize]
                     .tentative
                     .get_or_insert(token.start);
@@ -341,8 +363,15 @@ impl<'a> Parser<'a, '_> {
             self.symbols.push(ObjectSymbol {
                 name,
                 tentative: tentative.then_some(token.start),
+                thread: None,
+                local: false,
             });
-            self.globals.insert(name, (ty, DataRef::Symbol(index)));
+            let data = if thread {
+                DataRef::Thread(index)
+            } else {
+                DataRef::Symbol(index)
+            };
+            self.globals.insert(name, (ty, data));
         }
         Ok(())
     }
@@ -354,10 +383,15 @@ impl<'a> Parser<'a, '_> {
             let ObjectSymbol {
                 name,
                 tentative: Some(pos),
+                ..
             } = self.symbols[i]
             else {
                 continue;
             };
+            if let DataRef::Thread(symbol) = self.globals[name].1 {
+                self.finish_thread(symbol, pos)?;
+                continue;
+            }
             let (mut ty, DataRef::Symbol(_)) = self.globals[name] else {
                 continue;
             };
@@ -1036,14 +1070,24 @@ impl<'a> Parser<'a, '_> {
                 }
                 let align = self.object_alignment(ast)?;
                 self.global_alignment(token, align)?;
-                self.declare_object(token, ty, false)?;
+                self.check_thread(token, storage.thread)?;
+                self.declare_object(token, ty, false, storage.thread)?;
                 let (ty, data) = self.globals[name];
                 self.bind_external(token, data, ty)?;
             } else if let Kind::Vla(_, size) = self.types[ty].kind {
                 self.allocate_vla(ast, token, ty, size)?;
             } else {
                 let align = self.object_alignment(ast)?;
-                self.object(ast, Some(token), ty, token.start, persistent, align)?;
+                if !storage.thread {
+                    self.object(ast, Some(token), ty, token.start, persistent, align)?;
+                } else if persistent {
+                    self.thread_static(ast, token, ty, align)?;
+                } else {
+                    return Err(Error::at(
+                        token.start,
+                        "a thread-local object in a block must be static or extern",
+                    ));
+                }
             }
             if !self.eat(TokenKind::Comma)? {
                 break;

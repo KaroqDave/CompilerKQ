@@ -47,7 +47,7 @@ TOKENS = [
     b"__builtin_mul_overflow(", b"__builtin_popcountl(", b"__builtin_ffs(", b"__builtin_constant_p(",
     b"__builtin_choose_expr(1, ", b"__builtin_types_compatible_p(int, long)", b"__builtin_expect(",
     b"__builtin_unreachable()", b"__builtin_frame_address(0)", b'__asm__("pause")', b"__volatile__",
-    b"#include <stdatomic.h>\n", b"atomic_fetch_add(", b"ATOMIC_FLAG_INIT", b"({ for (;;) break; x; })",
+    b"#include <stdatomic.h>\n", b"__thread ", b"static _Thread_local int t[] = {1, 2};", b"extern __thread int t;", b"atomic_fetch_add(", b"ATOMIC_FLAG_INIT", b"({ for (;;) break; x; })",
     b"__atomic_exchange_n(", b"__atomic_compare_exchange(", b"__atomic_load(", b"__atomic_clear(",
     b"__atomic_thread_fence(5)", b"__sync_fetch_and_or(", b"__sync_synchronize()", b"__ATOMIC_ACQ_REL",
     b"__sync_bool_compare_and_swap(", b"__atomic_is_lock_free(8, 0)",
