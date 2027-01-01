@@ -446,6 +446,16 @@ peak memory and cache size, including the cost on a clean build.
       with writes through `const`-qualified lvalues. Test accepted and
       rejected cases against gcc and clang.
       [Results](#step-94-type-qualifiers).
+- [x] **91. Add warnings and initial `-Wall` support.** Document the
+      warnings enabled by the group. Test both valid and suspect code
+      and check warning output on cache hits.
+      [Results](#step-91-warnings).
+- [x] **92. Improve diagnostics.** Add source ranges, optional colour
+      and clearer explanations. Keep plain output usable in build logs.
+      [Results](#step-92-clearer-diagnostics).
+- [x] **95. Extend GNU C support.** Reduce real build failures to small
+      test cases and implement the extensions that unblock those builds.
+      [Results](#step-95-gnu-c-support).
 
 ## Measurements and results
 
@@ -2936,6 +2946,132 @@ and objects of 13 such edits with clean builds, from raw and streamed
 tokens and with shifted lines. A fuzzer with random qualifier edits
 found no difference from clean builds in about 55,000 incremental
 builds, which skipped 111,000 function bodies.
+
+#### Step 91 warnings
+
+kqcc reports 19 kinds of suspicious code under the names that gcc uses
+and nearly in its words. `-Wall` enables 15 of them besides `#warning`,
+which is always on, and `-Wextra` adds the remaining three. The parser
+finds them while it reads a function. Only `-Wreturn-type` looks at the
+finished syntax tree, to see whether control can reach the closing
+brace.
+
+Precision mattered more than number. With `-Wall -Wextra`, gcc 13.3 and
+kqcc were compared over the 406 compile commands of Git, 137 of Redis
+and 571 of BusyBox, for the warnings that kqcc implements. gcc reports
+12 places and kqcc reports the same 12. These projects are almost clean,
+so their sources were also changed at random: statements deleted,
+operators and format directives replaced, parentheses and `return`
+values removed. Of 2,505 changed files that gcc accepted, 27 did not
+compile with kqcc and were left out. In the others gcc reported 3,970
+warnings and kqcc 3,601, of which 3,542 were on the same line. The
+reports that only kqcc had and that were inspected are real problems
+placed on another line: gcc names the line in a macro's definition, or
+the operator of a long expression. Most of what kqcc misses are format
+strings that go through a function first, as in Git's `_("...")`.
+
+kqcc does not define `__GNUC__`, so many projects define their attribute
+macros as nothing. The first version would have reported every function
+that ends in a call to Git's `die`. The preprocessor now remembers where
+such an attribute disappeared, and the parser asks for it at the
+declaration.
+
+The project sources did not show every mistake. Small programs compared
+with gcc found reports about conditions such as `n || (exit(1), 0)`,
+switches over `sizeof`, `a && (b = 1);` and attributes that belong to a
+parameter. Random option lists showed that `-Werror=<group>` missed some
+members of a group.
+
+A cached object keeps its warnings, and the chosen warnings are part of
+its key. With a warning enabled, every function body is parsed again and
+only its machine code comes from the cache. A test program edited
+sources and headers at random, changed the options between builds and
+compared about 61,000 incremental builds with clean ones. Messages, exit
+status and objects were always the same, also for input with errors.
+
+Without an option nothing is checked. The objects of all three projects
+stayed identical byte for byte, with and without `-Wall`. `-Wall
+-Wextra` adds about 1.5% to the time for a sample of 34 Git files and
+11% for SQLite.
+
+#### Step 92 clearer diagnostics
+
+An error marks the whole token instead of one column, and a failed
+conversion marks its whole expression and names both types. A name that
+is spelt almost like another gets a suggestion. A note shows the earlier
+declaration, the bracket that is still open, the line that lacks its
+semicolon or the macro that hides the token.
+
+None of this costs anything until an error is final. Names in the parser
+are slices of the source, so the address of a name tells where it was
+declared and no position has to be stored. Suggestions and notes are
+worked out once, for the error that ends the compilation.
+
+Colour is added when a message is printed. Cached warnings therefore
+stay plain, and a log contains no escape sequences unless an option asks
+for them.
+
+Both steps together left the default path unchanged within the noise:
+-1.5% on the Git sample and +0.45% on SQLite, as paired medians of 60
+interleaved rounds with static builds. A static and a dynamic build must
+not be compared here, because loading the dynamic one takes about 1% of
+the time for a small file.
+
+A comparison of the error positions in 1,150 project files, with an
+undefined type in place of `int`, found one mistake while merging: an
+error at a macro right after another token, as in `f(number a)`, pointed
+at the function name. Source and tokens are now compared one by one to
+find the place.
+
+#### Step 95 GNU C support
+
+Step 95 started from the recorded build commands of curl 8.11.1, nginx
+1.26.2, CPython 3.13.1, Git and Redis with its dependencies, and sorted
+the files kqcc rejected by the first error. Atomics, builtins,
+attributes, wide strings and thread-local storage blocked nearly all of
+them. The number of files that compile rose from 216 to 219 of 223 for
+curl, from 105 to 118 of 118 for nginx, from 38 to 310 of 325 for
+CPython and from 38 to 266 of 272 for Redis, jemalloc, Lua and hiredis.
+Git stayed at 526 of 526. CPython was compiled with
+`-D_Py_USE_GCC_BUILTIN_ATOMICS=1`, as its headers otherwise use the
+builtins only under `__GNUC__`.
+
+A thread-local object is a dereference of an address computed from the
+thread pointer and an offset in a linker-filled slot, so every existing
+load, store and atomic operation works on it unchanged. The built-in
+linker writes the initial image and a `PT_TLS` header, and always runs
+the dynamic loader for such programs. Code for a function that takes the
+address of a label ends with the offsets of those labels. Static jump
+tables therefore still resolve when an incremental build reuses the
+code.
+
+Comparing with gcc found one mistake in designated ranges before it was
+committed: after `[2 ... 3].x = 6`, the next plain value belongs to
+element 3, not element 2. A separate review found two more cases of
+wrong code. Records with `_Atomic` floating members were passed in
+integer registers, which broke calls between kqcc and gcc objects.
+Strings in static character arrays ignored an `aligned` attribute above
+16. The review also found that a misspelled enum tag was accepted
+without a word, and that local enums could clash with a forward use of
+the same tag. All of these are fixed and tested. Random edits over 5,600
+incremental builds, and edited copies of 899 upstream files, gave the
+same objects and messages as clean builds.
+
+Before the review fixes, and linked by gcc, nginx (all 118 objects from
+kqcc) served a page, and redis-server (all 93 objects) handled 20,000
+SET commands and a Lua script. CPython with 176 of 180 objects from kqcc
+ran 66 standard test files with 8,939 tests and the same results as the
+gcc build. That mix needed one change to a private copy of CPython:
+`pycore_tracemalloc.h` packs a struct only under `__GNUC__`, so the two
+compilers otherwise disagree about its layout.
+
+All 1,114 objects of the Git, redis-server and BusyBox trees stayed byte
+for byte identical to those of k-88a. In interleaved runs the extensions
+used 1.003 times the CPU time of the base commit on Git and 1.004 on
+Redis, and the review fixes added nothing measurable. Two builds of the
+same sources differed by up to 2.6 percent, so smaller differences mean
+little. The supplied k-88a binary was about 2 to 3 percent faster, and
+the base commit already showed about 2 percent of that.
 
 #### Step 17 benchmarks
 

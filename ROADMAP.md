@@ -41,13 +41,6 @@ flags and source changes each one still needs.
 
 ### Everyday development
 
-- [ ] **91. Add warnings and initial `-Wall` support.** Document the
-      warnings enabled by the group. Test both valid and suspect code
-      and check warning output on cache hits.
-- [ ] **92. Improve diagnostics.** Add source ranges, optional colour
-      and clearer explanations. Keep plain output usable in build logs.
-- [ ] **95. Extend GNU C support.** Reduce real build failures to small
-      test cases and implement the extensions that unblock those builds.
 - [ ] **96. Test upstream Makefiles.** Try curl, nginx, Git, Redis,
       BusyBox and CPython. Record build and test results, required
       adjustments and remaining blockers for each project.

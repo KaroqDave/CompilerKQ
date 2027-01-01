@@ -8,6 +8,57 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Support the `__atomic` and `__sync` builtins on objects of 1 to 8
+  bytes, `_Atomic` and `<stdatomic.h>`.
+
+- Support `__thread`, `_Thread_local` and `<threads.h>`, also in the
+  built-in linker. kqcc no longer defines `__STDC_NO_THREADS__`.
+
+- Support computed goto, case ranges and designated array ranges.
+
+- Support `L`, `u` and `U` strings and constants, multi-character
+  constants and `\e`.
+
+- Support common [GNU C builtins](HISTORY.md#step-95-gnu-c-support) for
+  bit counting, overflow checks, branch hints, type selection and
+  unreachable code.
+
+- Support `__auto_type`, statement expressions with any scalar or void
+  result, and enums used before their definition.
+
+- Support `#pragma pack(1)` with `push` and `pop`, and alignments of up
+  to 4096 bytes for static objects.
+
+- Accept more attributes that are only hints, with or without system
+  headers, and `asm("pause")`. `__attribute__` is now a predefined
+  macro.
+
+- A source can now redefine predefined macros as well, with a warning.
+
+- Report `__int128` and `__uint128_t` as unsupported by name.
+
+- Mark the [whole offending
+  token](HISTORY.md#step-92-clearer-diagnostics) in errors, and the
+  whole expression of a failed conversion along with both types. Add
+  notes for earlier declarations, open brackets, missing semicolons and
+  macro definitions.
+
+- Suggest the likely name for misspelt variables, functions, types,
+  members and keywords, and the header for common library names.
+
+- Add `-fdiagnostics-color=auto|always|never`. By default, output stays
+  plain when it does not go to a terminal, or when `NO_COLOR` is set.
+
+- Add [warnings](HISTORY.md#step-91-warnings) with gcc's names: `-Wall`,
+  `-Wextra`, `-W<name>`, `-Wno-<name>`, `-Werror`, `-Werror=<name>` and
+  `-w`. They cover unused names and values, missing returns, suspicious
+  operators and assignments in conditions, ambiguous `else`, empty
+  bodies, `char` subscripts and the arguments of `printf` and `scanf`.
+  Cached builds repeat them.
+
+- With `-Werror`, a redefined predefined or command-line macro is an
+  error.
+
 - Enforce [type qualifiers](HISTORY.md#step-94-type-qualifiers). Writing
   to a const object, or assigning a record with a const member, is now
   an error. Redeclarations, `_Generic` and conditional expressions take
