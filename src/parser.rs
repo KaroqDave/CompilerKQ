@@ -6,9 +6,13 @@ mod atomics;
 mod builtins;
 mod constants;
 mod declarations;
+mod explain;
 mod expressions;
+mod flow;
+mod format;
 mod initializers;
 mod intrinsics;
+mod lints;
 mod numbers;
 mod specifiers;
 mod threads;
@@ -22,7 +26,7 @@ use crate::ast::{
     Argument, Ast, BinaryOp, BitField, Data, DataRef, Expr, ExprId, FuncId, Function, Registers,
     ResultValue, Slot, Stmt, StmtId, StmtList, UnaryOp, Width,
 };
-use crate::diag::Error;
+use crate::diag::{Error, Question};
 use crate::lexer::{Lexer, Token, TokenKind, decode_literal, decode_wide};
 use crate::types::{Field, Kind, Quals, Ty, Types};
 
@@ -70,6 +74,8 @@ pub struct Parser<'a, 'input> {
     last_param: Option<&'a str>,
     internal: HashSet<&'a str>,
     names: specifiers::Names<'a>,
+    /// Only while a warning is enabled.
+    lints: Option<Box<lints::Lints<'a>>>,
 
     // State of the function being parsed.
     /// Variables in scope, innermost last.
@@ -113,6 +119,7 @@ struct NamedLabel {
     id: u32,
     pos: u32,
     defined: bool,
+    used: bool,
 }
 
 // Left-associative operators wrap trees after parsing their operands. Keep
@@ -204,8 +211,11 @@ pub enum TranslationUnit<'a> {
 
 impl<'a, 'input> Parser<'a, 'input> {
     pub fn new(mut lexer: Lexer<'a, 'input>) -> Result<Self, Error> {
+        let lints = lexer.checks().then(Box::default);
         let tok = lexer.next_token()?;
-        Ok(Self::with_types(lexer, tok, Types::new()))
+        let mut parser = Self::with_types(lexer, tok, Types::new());
+        parser.lints = lints;
+        Ok(parser)
     }
 
     fn with_types(lexer: Lexer<'a, 'input>, tok: Token, types: Types<'a>) -> Self {
@@ -239,6 +249,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             last_param: None,
             internal: HashSet::default(),
             names: specifiers::Names::default(),
+            lints: None,
             locals: Vec::new(),
             scopes: Vec::new(),
             frame_used: 0,
@@ -271,6 +282,7 @@ impl<'a, 'input> Parser<'a, 'input> {
 
     pub fn finish(mut self, object: bool) -> Result<TranslationUnit<'a>, Error> {
         self.finish_tentatives()?;
+        self.lint_file();
         let main = self
             .func_ids
             .get("main")
@@ -385,6 +397,9 @@ impl<'a, 'input> Parser<'a, 'input> {
     /// scopes that follow.
     fn pop_scope(&mut self) {
         let scope = self.scopes.pop().expect("a scope is open");
+        if self.lints.is_some() {
+            self.lint_scope(scope.locals_len);
+        }
         self.locals.truncate(scope.locals_len);
         self.truncate_tags(scope.tags_len);
         self.names.truncate(scope.names_len);
@@ -423,15 +438,24 @@ impl<'a, 'input> Parser<'a, 'input> {
     }
 
     fn add_local(&mut self, name_tok: Token, slot: Slot, ty: Ty) -> Result<(), Error> {
+        self.add_name(name_tok, slot, ty, false)
+    }
+
+    fn add_name(
+        &mut self,
+        name_tok: Token,
+        slot: Slot,
+        ty: Ty,
+        parameter: bool,
+    ) -> Result<(), Error> {
         let name = self.text(name_tok);
         let scope_start = self.scopes.last().expect("a scope is open").locals_len;
         if self.locals[scope_start..].iter().any(|l| l.name == name)
             || self.local_type_or_enum(name)
         {
-            return Err(Error::at(
-                name_tok.start,
-                format!("redefinition of '{name}'"),
-            ));
+            return Err(
+                Error::at(name_tok.start, format!("redefinition of '{name}'")).previous(name),
+            );
         }
         self.locals.push(Local {
             name,
@@ -440,6 +464,9 @@ impl<'a, 'input> Parser<'a, 'input> {
             ty,
             data: None,
         });
+        if let Some(lints) = &mut self.lints {
+            lints.declare(name_tok.start, parameter);
+        }
         Ok(())
     }
 
@@ -509,15 +536,20 @@ impl<'a, 'input> Parser<'a, 'input> {
 
     fn named_label(&mut self, ast: &mut Ast, tok: Token, define: bool) -> Result<u32, Error> {
         let name = self.text(tok);
+        let hinted = define && self.label_hint();
         let label = self.labels.entry(name).or_insert_with(|| NamedLabel {
             id: ast.new_label(),
             vla: 0,
             pos: tok.start,
             defined: false,
+            used: false,
         });
+        label.used |= !define || hinted;
         if define {
             if label.defined {
-                return Err(Error::at(tok.start, format!("duplicate label '{name}'")));
+                return Err(
+                    Error::at(tok.start, format!("duplicate label '{name}'")).previous(name)
+                );
             }
             label.defined = true;
             label.vla = self.vlas.active;
@@ -700,6 +732,18 @@ impl<'a, 'input> Parser<'a, 'input> {
         Ok(body)
     }
 
+    fn else_body(&mut self, ast: &mut Ast) -> Result<StmtId, Error> {
+        let body = self.tok;
+        let stmt = self.substatement(ast)?;
+        if let Some(lints) = &mut self.lints {
+            lints.nested_else = true;
+            if body.kind == TokenKind::Semi {
+                self.lint_empty_body(body.start, "an 'else'");
+            }
+        }
+        Ok(stmt)
+    }
+
     fn stmt(&mut self, ast: &mut Ast) -> Result<StmtId, Error> {
         self.enter()?;
         let tok = self.tok;
@@ -741,6 +785,9 @@ impl<'a, 'input> Parser<'a, 'input> {
                 self.bump()?;
                 let items = self.block_items(ast)?;
                 self.bump()?;
+                if let Some(lints) = &mut self.lints {
+                    lints.nested_else = false;
+                }
                 Stmt::Block(items)
             }
             TokenKind::KwReturn => {
@@ -777,9 +824,16 @@ impl<'a, 'input> Parser<'a, 'input> {
                 self.bump()?;
                 let cond = self.condition(ast)?;
                 let labels = self.label_definitions;
+                let body = self.tok;
+                if let Some(lints) = &mut self.lints {
+                    lints.nested_else = false;
+                }
                 let then = self.substatement(ast)?;
+                if self.lints.is_some() {
+                    self.lint_if(tok, body);
+                }
                 let otherwise = match self.eat(TokenKind::KwElse)? {
-                    true => Some(self.substatement(ast)?),
+                    true => Some(self.else_body(ast)?),
                     false => None,
                 };
                 // Disabled features need no link-time definitions. A goto
@@ -803,8 +857,14 @@ impl<'a, 'input> Parser<'a, 'input> {
                 Stmt::While(cond.id, body)
             }
             TokenKind::KwDo => {
-                self.bump()?;
+                let empty = self.bump().map(|_| self.tok)?;
                 let body = self.loop_body(ast)?;
+                if let Some(lints) = &mut self.lints {
+                    lints.nested_else = false;
+                    if empty.kind == TokenKind::Semi {
+                        self.lint_empty_body(empty.start, "'do'");
+                    }
+                }
                 let pos = self.expect(TokenKind::KwWhile, "'while'")?.start;
                 let cond = self.condition(ast)?;
                 if self.debug {
@@ -864,6 +924,9 @@ impl<'a, 'input> Parser<'a, 'input> {
             }
             _ => {
                 let value = self.expr(ast)?;
+                if self.lints.is_some() && self.tok.kind == TokenKind::Semi {
+                    self.lint_statement(ast, value, tok);
+                }
                 self.expect(TokenKind::Semi, "';'")?;
                 Stmt::Expr(value.id)
             }
@@ -932,6 +995,9 @@ impl<'a, 'input> Parser<'a, 'input> {
             None
         } else {
             let value = self.expr(ast)?;
+            if self.lints.is_some() {
+                self.lint_unused(ast, value);
+            }
             self.expect(TokenKind::Semi, "';'")?;
             Some(ast.add_stmt(Stmt::Expr(value.id)))
         };
@@ -940,6 +1006,9 @@ impl<'a, 'input> Parser<'a, 'input> {
             _ => {
                 let pos = self.tok.start;
                 let value = self.expr(ast)?;
+                if self.lints.is_some() {
+                    self.lint_condition(pos);
+                }
                 let cond = self.truth(ast, value, pos)?.id;
                 if self.debug {
                     ast.positions.set_expr(cond, pos);
@@ -952,11 +1021,14 @@ impl<'a, 'input> Parser<'a, 'input> {
             TokenKind::RParen => None,
             _ => {
                 let pos = self.tok.start;
-                let step = self.expr(ast)?.id;
-                if self.debug {
-                    ast.positions.set_expr(step, pos);
+                let value = self.expr(ast)?;
+                if self.lints.is_some() {
+                    self.lint_unused(ast, value);
                 }
-                Some(step)
+                if self.debug {
+                    ast.positions.set_expr(value.id, pos);
+                }
+                Some(value.id)
             }
         };
         self.expect(TokenKind::RParen, "')'")?;
@@ -989,7 +1061,12 @@ impl<'a, 'input> Parser<'a, 'input> {
 
     fn condition(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         let pos = self.expect(TokenKind::LParen, "'('")?.start;
-        let value = self.finish_paren_expr(ast)?;
+        let start = self.tok.start;
+        let value = self.expr(ast)?;
+        if self.lints.is_some() {
+            self.lint_condition(start);
+        }
+        self.expect(TokenKind::RParen, "')'")?;
         self.truth(ast, value, pos)
     }
 
@@ -1040,17 +1117,19 @@ impl<'a, 'input> Parser<'a, 'input> {
     }
 
     /// The error for finding the current token where `what` should be.
+    #[cold]
     fn unexpected(&self, what: &str) -> Error {
         self.unexpected_at(self.tok, what)
     }
 
+    #[cold]
     fn unexpected_at(&self, tok: Token, what: &str) -> Error {
         let msg = match tok.kind {
             TokenKind::Eof => format!("expected {what}, found end of file"),
             TokenKind::KwOther => format!("'{}' is not supported yet", self.text(tok)),
             _ => format!("expected {what}, found '{}'", self.text(tok)),
         };
-        Error::at(tok.start, msg)
+        Error::at(tok.start, msg).ask(Question::Expected(what.into()))
     }
 
     fn text(&self, tok: Token) -> &'a str {

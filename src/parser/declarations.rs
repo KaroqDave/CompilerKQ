@@ -192,6 +192,9 @@ impl<'a> Parser<'a, '_> {
                     return Err(self.unexpected("a function"));
                 }
             }
+            if let Some(lints) = &mut self.lints {
+                lints.start(self.tok.start);
+            }
             let mut spec = Storage::default();
             let base = self.specifiers(ast, Some(&mut spec))?;
             let storage = spec.class;
@@ -227,6 +230,9 @@ impl<'a> Parser<'a, '_> {
                 spec.check_function(is_function, token.start)?;
                 if !typedef {
                     self.file_name(token, storage == Some(TokenKind::KwStatic))?;
+                    if self.lints.is_some() {
+                        self.lint_file_scope(token, ty, &spec);
+                    }
                 }
                 if typedef {
                     self.add_typedef(token, ty)?;
@@ -288,7 +294,8 @@ impl<'a> Parser<'a, '_> {
                             return Err(Error::at(
                                 token.start,
                                 format!("redefinition of '{name}'"),
-                            ));
+                            )
+                            .previous(name));
                         }
                         self.object(ast, Some(token), ty, token.start, true, align)?;
                     } else {
@@ -347,7 +354,7 @@ impl<'a> Parser<'a, '_> {
     fn file_name(&mut self, token: Token, internal: bool) -> Result<(), Error> {
         let name = self.text(token);
         if self.visible_name(name).is_some() {
-            return Err(Error::at(token.start, format!("redefinition of '{name}'")));
+            return Err(Error::at(token.start, format!("redefinition of '{name}'")).previous(name));
         }
         self.block_only.remove(name);
         if internal
@@ -357,7 +364,8 @@ impl<'a> Parser<'a, '_> {
             return Err(Error::at(
                 token.start,
                 format!("static declaration of '{name}' follows a non-static declaration"),
-            ));
+            )
+            .previous(name));
         }
         Ok(())
     }
@@ -365,19 +373,17 @@ impl<'a> Parser<'a, '_> {
     fn object_type(&mut self, token: Token, ty: Ty) -> Result<Ty, Error> {
         let name = self.text(token);
         if self.func_ids.contains_key(name) {
-            return Err(Error::at(
-                token.start,
-                format!("'{name}' is already a function"),
-            ));
+            return Err(
+                Error::at(token.start, format!("'{name}' is already a function")).previous(name),
+            );
         }
         if ty.unqualified() == Ty::VOID {
             return Err(Error::at(token.start, "an object cannot have type 'void'"));
         }
         if let Some(&(old, _)) = self.globals.get(name) {
-            return self
-                .types
-                .composite(old, ty)
-                .ok_or_else(|| Error::at(token.start, format!("conflicting types for '{name}'")));
+            return self.types.composite(old, ty).ok_or_else(|| {
+                Error::at(token.start, format!("conflicting types for '{name}'")).previous(name)
+            });
         }
         Ok(ty)
     }
@@ -451,10 +457,9 @@ impl<'a> Parser<'a, '_> {
         let name = self.text(token);
         let sig = self.types.signature(ty);
         if self.globals.contains_key(name) {
-            return Err(Error::at(
-                token.start,
-                format!("conflicting types for '{name}'"),
-            ));
+            return Err(
+                Error::at(token.start, format!("conflicting types for '{name}'")).previous(name),
+            );
         }
         if name == "main" {
             if sig.result != Ty::INT {
@@ -484,10 +489,11 @@ impl<'a> Parser<'a, '_> {
                             plural(sig.params.len(), "parameter"),
                             plural(previous.params.len(), "parameter")
                         ),
-                    ));
+                    )
+                    .previous(name));
                 }
                 self.funcs[id.0 as usize].ty = self.types.composite(old, ty).ok_or_else(|| {
-                    Error::at(token.start, format!("conflicting types for '{name}'"))
+                    Error::at(token.start, format!("conflicting types for '{name}'")).previous(name)
                 })?;
             }
             return Ok(id);
@@ -522,7 +528,7 @@ impl<'a> Parser<'a, '_> {
         let info = &mut self.funcs[id.0 as usize];
         if info.defined {
             self.bump()?;
-            return Err(Error::at(token.start, format!("redefinition of '{name}'")));
+            return Err(Error::at(token.start, format!("redefinition of '{name}'")).previous(name));
         }
         info.defined = true;
         let sig = self.types.signature(info.ty);
@@ -583,6 +589,9 @@ impl<'a> Parser<'a, '_> {
             }
         }
         self.bump()?;
+        if let Some(lints) = &mut self.lints {
+            lints.function_body();
+        }
         let va_save = if self.variadic {
             Some(self.reserve(176, 16, token.start)?)
         } else {
@@ -598,6 +607,9 @@ impl<'a> Parser<'a, '_> {
             effects.declares = false;
         }
         let mut body = self.block_items(ast)?;
+        if self.lints.is_some() {
+            self.lint_return(ast, name, body);
+        }
         if self.debug {
             ast.positions.function = Some((token.start, self.tok.start));
         }
@@ -620,6 +632,9 @@ impl<'a> Parser<'a, '_> {
         }
         self.bump()?;
         self.finish_labels(ast)?;
+        if self.lints.is_some() {
+            self.lint_labels();
+        }
         self.function_name = None;
         self.pop_scope();
         Ok(Definition::Parsed(Function {
@@ -880,7 +895,10 @@ impl<'a> Parser<'a, '_> {
                     return Err(Error::at(pos, "unsupported record parameter layout"));
                 }
                 let local = if let Some(token) = param {
-                    self.add_local(token, self.locals.len() as Slot + 1, declared)?;
+                    if self.lints.is_some() {
+                        self.lint_parameter(pos);
+                    }
+                    self.add_name(token, self.locals.len() as Slot + 1, declared, true)?;
                     Some(self.locals.len() - 1)
                 } else {
                     None
@@ -898,6 +916,9 @@ impl<'a> Parser<'a, '_> {
                     break;
                 }
             }
+        }
+        if self.lints.is_some() {
+            self.lint_parameters(start);
         }
         self.expect(TokenKind::RParen, "')'")?;
         self.depth -= 1;
@@ -1066,6 +1087,9 @@ impl<'a> Parser<'a, '_> {
     pub(super) fn declaration(&mut self, ast: &mut Ast) -> Result<StmtId, Error> {
         let start = self.tok.start;
         let mut storage = Storage::default();
+        if let Some(lints) = &mut self.lints {
+            lints.start(self.tok.start);
+        }
         let base = self.specifiers(ast, Some(&mut storage))?;
         let undefined = self.undefined_enum;
         let typedef = storage.class == Some(TokenKind::KwTypedef);
@@ -1090,6 +1114,9 @@ impl<'a> Parser<'a, '_> {
         loop {
             let (token, ty) = self.derived(ast, base, &mut Declarator::Local)?;
             let token = token.ok_or_else(|| self.unexpected("a variable name"))?;
+            if self.lints.is_some() {
+                self.lint_local(token.start);
+            }
             if self.types.variably_modified(ty) {
                 if self.in_stmt_expr {
                     return Err(Error::at(

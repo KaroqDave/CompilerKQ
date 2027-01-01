@@ -99,7 +99,53 @@ impl Preprocessor<'_> {
     ) -> Result<T, String> {
         let storage = Spellings::default();
         let mut stream = Stream::new(self, &storage);
-        compile(Lexer::stream(&mut stream)).map_err(|e| stream.pp.render(&e))
+        let result = compile(Lexer::stream(&mut stream))
+            .map_err(|e| stream.pp.render(&e, &stream.chunks))?;
+        stream.pp.check_failed()?;
+        Ok(result)
+    }
+}
+
+// Warnings. Offsets stay valid after the tokens themselves are gone.
+impl Stream<'_> {
+    pub fn checks(&self) -> bool {
+        self.pp.checks()
+    }
+
+    pub fn warn(&mut self, flag: crate::warnings::Flag, pos: u32, until: Option<u32>, msg: &str) {
+        self.pp.warn(flag, pos, until, msg, &self.chunks);
+    }
+
+    pub fn hints(&self, start: u32, end: u32) -> Vec<(u32, super::Hint)> {
+        self.pp.hints(start, end)
+    }
+
+    pub fn in_main_file(&self, pos: u32) -> bool {
+        self.pp.in_main_file(pos)
+    }
+}
+
+// Errors need the spelling of earlier tokens.
+impl Stream<'_> {
+    pub fn offset(&self, name: &str) -> Option<u32> {
+        self.chunks.iter().rev().find_map(|&(base, bytes)| {
+            crate::lexer::slice_offset(bytes, name).map(|i| base + i as u32)
+        })
+    }
+
+    /// Visits the tokens before a position. Only their brackets and ends
+    /// are exact: nothing separates two words in the stream.
+    pub fn before(&self, pos: u32, visit: &mut dyn FnMut(&[u8], u32)) {
+        for &(base, bytes) in &self.chunks {
+            let end = bytes.len().min(pos.saturating_sub(base) as usize);
+            let bytes = &bytes[..end];
+            let mut at = 0;
+            while at < end {
+                let len = crate::diag::token_len(&bytes[at..]);
+                visit(&bytes[at..at + len], base + at as u32);
+                at += len;
+            }
+        }
     }
 }
 

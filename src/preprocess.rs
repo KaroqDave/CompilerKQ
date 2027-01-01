@@ -4,19 +4,23 @@
 mod condition;
 mod headers;
 mod macros;
+mod report;
 mod stream;
 mod tape;
 mod tokens;
 mod validation;
+mod warn;
 pub use validation::{Validation, recorded_source};
 
 pub use stream::Stream;
 pub use tape::{Cache, contents};
+pub use warn::{Format, Hint};
 
 use crate::diag::{Error, Loc};
 use crate::hash::{HashMap, HashSet};
 use crate::lexer::{self, TokenKind};
 use crate::stats::Metric;
+use crate::warnings::Flag;
 use macros::Macros;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,6 +52,7 @@ pub struct Options {
     /// The headers of each source, if dependencies were asked for.
     pub dependencies: Option<std::sync::Mutex<HashMap<String, Vec<PathBuf>>>>,
     pub system_dependencies: bool,
+    pub warnings: crate::warnings::Options,
 }
 
 impl Options {
@@ -106,6 +111,9 @@ impl Failure {
 
 struct Builtins<'a> {
     validation: Option<&'a Validation>,
+    // Where the next token goes, and whether a system header is open.
+    position: u32,
+    system: bool,
     file: &'a str,
     line_delta: i64,
     date: &'a str,
@@ -114,6 +122,7 @@ struct Builtins<'a> {
 
 struct Source {
     name: String,
+    system: bool,
     contents: Contents,
     // First physical line affected, replacement line number and filename.
     remaps: Vec<(u32, u32, String)>,
@@ -227,38 +236,32 @@ impl Preprocessor<'_> {
         lines
     }
 
-    fn diagnostic(&self, loc: Loc, msg: &str) -> String {
-        let src = &self.files[loc.file as usize];
+    /// Marks `len` bytes, or the token at the position.
+    fn diagnostic(&self, loc: Loc, len: Option<usize>, kind: &str, msg: &str) -> String {
         let (file, line) = self.presumed(loc);
-        let text = src
-            .contents
-            .text()
-            .split('\n')
-            .nth((loc.line - 1) as usize)
-            .unwrap_or("");
         Error::at_line(
             file,
             line as usize,
-            text.as_bytes(),
+            self.line(loc).as_bytes(),
             loc.column as usize - 1,
+            len,
+            kind,
             msg,
         )
     }
 
-    fn render(&self, error: &Error) -> String {
-        if let Some(pos) = error.pos {
-            let origins = &self.output.locations;
-            let i = origins.partition_point(|&(start, _)| start <= pos);
-            if i > 0 {
-                let (start, mut loc) = origins[i - 1];
-                loc.column = loc.column.saturating_add(pos - start);
-                return self.diagnostic(loc, &error.msg);
-            }
-        }
-        error.render(
-            &self.files[0].name,
-            self.files[0].contents.text().as_bytes(),
-        )
+    fn line(&self, loc: Loc) -> &str {
+        let text = self.files[loc.file as usize].contents.text();
+        let line = text.split('\n').nth((loc.line - 1) as usize);
+        line.unwrap_or("")
+    }
+
+    fn locate(&self, pos: u32) -> Option<Loc> {
+        let origins = &self.output.locations;
+        let i = origins.partition_point(|&(start, _)| start <= pos);
+        let (start, mut loc) = origins[i.checked_sub(1)?];
+        loc.column = loc.column.saturating_add(pos - start);
+        Some(loc)
     }
 }
 
@@ -315,6 +318,13 @@ struct Frame {
     origin: Origin,
     system: bool,
     input: FileInput,
+}
+
+impl Frame {
+    /// The file and line that a directive claims to be at.
+    fn place(&self, loc: Loc) -> String {
+        format!("{}:{}", self.filename, i64::from(loc.line) + self.delta)
+    }
 }
 
 struct FileInput {
@@ -388,6 +398,9 @@ impl FileInput {
 pub struct Preprocessor<'a> {
     pub validation: Option<&'a Validation>,
     options: &'a Options,
+    settings: crate::warnings::Settings,
+    // Whether a warning was reported as an error.
+    failed: bool,
     warnings: &'a mut Vec<String>,
     output: Output,
     files: Vec<Source>,
@@ -458,6 +471,8 @@ fn timestamp() -> (String, String) {
 pub fn needed(src: &[u8], options: &Options) -> bool {
     !options.definitions.is_empty()
         || !options.forced.is_empty()
+        // Only expanded tokens know which file they came from.
+        || options.warnings.settings().parser()
         || crate::scan::needs_preprocessing(src)
 }
 
@@ -483,6 +498,8 @@ impl<'a> Preprocessor<'a> {
         let mut pp = Self {
             validation: None,
             options,
+            settings: options.warnings.settings(),
+            failed: false,
             warnings,
             output: Output::default(),
             files: Vec::new(),
@@ -499,6 +516,9 @@ impl<'a> Preprocessor<'a> {
             date,
             time,
         };
+        if pp.checks() {
+            pp.macros.take_notes();
+        }
         pp.setup(Loc {
             file: 0,
             line: 1,
@@ -530,9 +550,16 @@ impl<'a> Preprocessor<'a> {
     }
 
     pub fn text(mut self) -> Result<Vec<u8>, String> {
-        self.fill(true)
-            .map_err(|e| self.diagnostic(e.loc, &e.msg))?;
+        self.fill(true).map_err(|e| self.failure(e.loc, &e.msg))?;
+        self.check_failed()?;
         Ok(self.output.bytes)
+    }
+
+    fn check_failed(&self) -> Result<(), String> {
+        if self.failed {
+            return Err("kqcc: error: some warnings are treated as errors".into());
+        }
+        Ok(())
     }
 
     fn setup(&mut self, loc: Loc) -> Result<(), Failure> {
@@ -629,8 +656,8 @@ impl<'a> Preprocessor<'a> {
                 let (name, value) = arg.split_once('=').unwrap_or((arg, "1"));
                 let tokens = tokenize(&format!("{name} {value}"), loc)?;
                 if self.macros.define(&tokens, loc, false)? {
-                    let text = format!("<command-line>: warning: '{name}' redefined");
-                    self.warnings.push(text);
+                    let text = format!("'{name}' redefined");
+                    self.note(Flag::Macro, "<command-line>", &text);
                 }
             } else if is_ident(arg) {
                 self.macros.undef(arg);
@@ -696,7 +723,7 @@ impl<'a> Preprocessor<'a> {
         tokenize("__ASSEMBLER__ 1", loc)
             .and_then(|tokens| self.macros.define(&tokens, loc, false))
             .map(|_| ())
-            .map_err(|e| self.diagnostic(e.loc, &e.msg))
+            .map_err(|e| self.failure(e.loc, &e.msg))
     }
 
     fn once_path(&self, path: &Path) -> PathBuf {
@@ -783,6 +810,7 @@ impl<'a> Preprocessor<'a> {
         let lines = Reader::new(file, !self.options.no_trigraphs);
         self.files.push(Source {
             name: filename.clone(),
+            system: origin != Origin::User,
             contents,
             remaps: Vec::new(),
         });
@@ -848,6 +876,8 @@ impl<'a> Preprocessor<'a> {
             }
             let builtins = Builtins {
                 validation: self.validation,
+                position: self.output.position(),
+                system: frame.origin != Origin::User,
                 file: &frame.filename,
                 line_delta: frame.delta,
                 date: &self.date,
@@ -970,6 +1000,8 @@ impl<'a> Preprocessor<'a> {
         let active = groups.last().is_none_or(|g| g.active);
         let builtins = Builtins {
             validation: self.validation,
+            position: self.output.position(),
+            system: frame.origin != Origin::User,
             file: &frame.filename,
             line_delta: frame.delta,
             date: &self.date,
@@ -1040,12 +1072,8 @@ impl<'a> Preprocessor<'a> {
                 // print no warning for a system header.
                 let replaced = self.macros.define(args, loc, frame.system)?;
                 if replaced && frame.origin == Origin::User {
-                    self.warnings.push(format!(
-                        "{}:{}: warning: '{}' redefined",
-                        frame.filename,
-                        i64::from(loc.line) + frame.delta,
-                        args[0].text
-                    ));
+                    let text = format!("'{}' redefined", args[0].text);
+                    self.note(Flag::Macro, &frame.place(loc), &text);
                 }
             }
             "undef" => self.macros.undef(identifier()?),
@@ -1094,12 +1122,9 @@ impl<'a> Preprocessor<'a> {
                 return Ok(Some(self.open(target, included, origin)));
             }
             "error" => return Err(Failure::at(loc, format!("#error {}", spell(args)))),
-            "warning" => self.warnings.push(format!(
-                "{}:{}: warning: {}",
-                frame.filename,
-                i64::from(loc.line) + frame.delta,
-                spell(args)
-            )),
+            "warning" => {
+                self.note(Flag::Cpp, &frame.place(loc), &spell(args));
+            }
             "pragma" => self.pragma(&spell(args), loc, raw)?,
             "line" => {
                 let args = self.macros.expand(args.to_vec(), &builtins)?;

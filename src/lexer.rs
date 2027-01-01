@@ -136,6 +136,13 @@ pub fn literal_kind(quote: u8) -> TokenKind {
     }
 }
 
+/// Where a slice starts in the text that it was taken from.
+pub fn slice_offset(text: &[u8], slice: &str) -> Option<usize> {
+    let range = text.as_ptr_range();
+    let start = slice.as_ptr();
+    (range.contains(&start)).then(|| start as usize - range.start as usize)
+}
+
 pub struct Lexer<'a, 'input> {
     src: &'a [u8],
     pos: usize,
@@ -172,6 +179,83 @@ impl<'a, 'input> Lexer<'a, 'input> {
             pos: 0,
             input: Input::Declaration(tokens, base),
         }
+    }
+
+    /// Whether to look for anything that deserves a warning.
+    pub fn checks(&self) -> bool {
+        matches!(&self.input, Input::Stream(stream) if stream.checks())
+    }
+
+    /// A warning is about one token unless it says where the next one starts.
+    pub fn warn(&mut self, flag: crate::warnings::Flag, pos: u32, until: Option<u32>, msg: &str) {
+        if let Input::Stream(stream) = &mut self.input {
+            stream.warn(flag, pos, until, msg);
+        }
+    }
+
+    /// Where a name is in the input, if it is a slice of it.
+    pub fn offset(&self, name: &str) -> Option<u32> {
+        match &self.input {
+            Input::Source => slice_offset(self.src, name).map(|i| i as u32),
+            Input::Stream(stream) => stream.offset(name),
+            Input::Declaration(..) => None,
+        }
+    }
+
+    /// The innermost bracket of this kind that is open at a position.
+    pub fn opening(&self, pos: u32, bracket: u8) -> Option<u32> {
+        let mut open: Vec<(u8, u32)> = Vec::new();
+        self.before(pos, &mut |text, start| {
+            let closes = match text {
+                b"(" | b"[" | b"{" => return open.push((text[0], start)),
+                b")" => b'(',
+                b"]" => b'[',
+                b"}" => b'{',
+                _ => return,
+            };
+            // Skip what an earlier mistake left open.
+            if let Some(i) = open.iter().rposition(|o| o.0 == closes) {
+                open.truncate(i);
+            }
+        });
+        open.iter().rfind(|o| o.0 == bracket).map(|o| o.1)
+    }
+
+    /// The last byte of the token before a position.
+    pub fn end_before(&self, pos: u32) -> Option<u32> {
+        let mut end = None;
+        self.before(pos, &mut |text, start| {
+            end = Some(start + text.len() as u32 - 1);
+        });
+        end
+    }
+
+    fn before(&self, pos: u32, visit: &mut dyn FnMut(&[u8], u32)) {
+        match &self.input {
+            Input::Source => {
+                let src = self.src.get(..pos as usize).unwrap_or(self.src);
+                let mut lexer = Lexer::new(src);
+                while let Ok(token) = lexer.next_source_token() {
+                    if token.kind == TokenKind::Eof {
+                        break;
+                    }
+                    visit(lexer.bytes(token), token.start);
+                }
+            }
+            Input::Stream(stream) => stream.before(pos, visit),
+            Input::Declaration(..) => {}
+        }
+    }
+
+    pub fn hints(&self, start: u32, end: u32) -> Vec<(u32, crate::preprocess::Hint)> {
+        match &self.input {
+            Input::Stream(stream) => stream.hints(start, end),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn in_main_file(&self, pos: u32) -> bool {
+        matches!(&self.input, Input::Stream(stream) if stream.in_main_file(pos))
     }
 
     pub fn bytes(&self, token: Token) -> &'a [u8] {
@@ -683,6 +767,14 @@ pub fn decode_literal(
     }
     Ok(())
 }
+
+/// The keywords that a misspelt word can be.
+pub const KEYWORDS: [&str; 33] = [
+    "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else",
+    "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register",
+    "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef",
+    "union", "unsigned", "void", "while",
+];
 
 fn keyword(word: &[u8]) -> Option<TokenKind> {
     use TokenKind::*;

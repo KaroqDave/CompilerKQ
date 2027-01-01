@@ -250,8 +250,8 @@ const DEFAULTS: &str = "
     fexcess-precision=standard fexcess-precision=fast
     finput-charset=UTF-8 finput-charset=utf-8 fexec-charset=UTF-8
     fexec-charset=utf-8 fdiagnostics-show-option fno-diagnostics-show-option
-    fno-diagnostics-show-caret fdiagnostics-show-caret fdiagnostics-color
-    fno-diagnostics-color fdiagnostics-format=text
+    fno-diagnostics-show-caret fdiagnostics-show-caret
+    fdiagnostics-format=text
     static-libgcc no-canonical-prefixes
     m64 msse msse2 mfpmath=sse mcmodel=small mhard-float
     mlong-double-80 m128bit-long-double malign-data=abi
@@ -287,7 +287,6 @@ pub fn no_effect(arg: &str) -> bool {
         "fp-contract"
         | "lto"
         | "vect-cost-model"
-        | "diagnostics-color"
         | "align-jumps"
         | "align-labels"
         | "align-loops"
@@ -304,90 +303,6 @@ pub fn no_effect(arg: &str) -> bool {
                     || lists(OPTIMIZATIONS, name))
         }
     }
-}
-
-// Warnings of gcc that kqcc does not have, without the analyzer's.
-const WARNINGS: &str = "
-    abi absolute-value address address-of-packed-member aggregate-return
-    aggressive-loop-optimizations all alloc-size-larger-than alloc-zero
-    alloca alloca-larger-than arith-conversion array-bounds array-compare
-    array-parameter attribute-alias attribute-warning attributes
-    bad-function-cast bidi-chars bool-compare bool-operation
-    builtin-declaration-mismatch builtin-macro-redefined c++-compat
-    c11-c2x-compat c90-c99-compat c99-c11-compat calloc-transposed-args
-    cannot-profile cast-align cast-function-type cast-qual char-subscripts
-    chkp clobbered comment comments complain-wrong-lang conversion
-    coverage-invalid-line-number coverage-mismatch cpp dangling-else
-    dangling-pointer date-time declaration-after-statement
-    declaration-missing-parameter-type deprecated deprecated-declarations
-    designated-init disabled-optimization discarded-array-qualifiers
-    discarded-qualifiers div-by-zero double-promotion
-    duplicate-decl-specifier duplicated-branches duplicated-cond
-    empty-body endif-labels enum-compare enum-conversion enum-int-mismatch
-    error-implicit-function-declaration expansion-to-defined extra
-    flex-array-member-not-at-end float-conversion float-equal format
-    format-contains-nul format-diag format-extra-args format-nonliteral
-    format-overflow format-security format-signedness format-truncation
-    format-y2k format-zero-length frame-address frame-larger-than
-    free-nonheap-object hsa if-not-aligned ignored-attributes
-    ignored-qualifiers implicit implicit-fallthrough
-    implicit-function-declaration implicit-int import
-    incompatible-pointer-types infinite-recursion init-self inline
-    int-conversion int-in-bool-context int-to-pointer-cast
-    invalid-memory-model invalid-pch invalid-utf8 jump-misses-init
-    larger-than logical-not-parentheses logical-op long-long
-    lto-type-mismatch main maybe-uninitialized memset-elt-size
-    memset-transposed-args misleading-indentation mismatched-dealloc
-    missing-attributes missing-braces missing-declarations
-    missing-field-initializers missing-format-attribute
-    missing-include-dirs missing-noreturn missing-parameter-type
-    missing-profile missing-prototypes missing-variable-declarations
-    mudflap multichar multistatement-macros narrowing nested-externs
-    nonnull nonnull-compare normalized null-dereference odr
-    old-style-declaration old-style-definition openacc-parallelism
-    openmp-simd overflow overlength-strings override-init
-    override-init-side-effects packed packed-bitfield-compat
-    packed-not-aligned padded parentheses pedantic pointer-arith
-    pointer-compare pointer-sign pointer-to-int-cast pragmas
-    prio-ctor-dtor psabi redundant-decls restrict return-local-addr
-    return-type scalar-storage-order sequence-point shadow
-    shadow-compatible-local shadow-local shift-count-negative
-    shift-count-overflow shift-negative-value shift-overflow sign-compare
-    sign-conversion sizeof-array-argument sizeof-array-div
-    sizeof-pointer-div sizeof-pointer-memaccess stack-protector
-    stack-usage strict-aliasing strict-flex-arrays strict-overflow
-    strict-prototypes string-compare stringop-overflow stringop-overread
-    stringop-truncation suggest-attribute suggest-final-methods
-    suggest-final-types switch switch-bool switch-default switch-enum
-    switch-outside-range switch-unreachable sync-nand system-headers
-    tautological-compare traditional traditional-conversion trampolines
-    trigraphs trivial-auto-var-init tsan type-limits undef unicode
-    uninitialized unknown-pragmas unreachable-code
-    unsafe-loop-optimizations unsuffixed-float-constants unused
-    unused-but-set-parameter unused-but-set-variable unused-const-variable
-    unused-function unused-label unused-local-typedefs unused-macros
-    unused-parameter unused-result unused-value unused-variable
-    use-after-free varargs variadic-macros vector-operation-performance
-    vla vla-larger-than vla-parameter volatile-register-var write-strings
-    xor-used-as-pow zero-length-bounds";
-
-/// Accept -W options that gcc knows. Like gcc, accept any -Wno- option.
-pub fn warning(arg: &str) -> bool {
-    if matches!(arg, "-W" | "-pedantic") {
-        return true;
-    }
-    let Some(name) = arg.strip_prefix("-W") else {
-        return false;
-    };
-    if name.contains(',') {
-        return false; // arguments for another program
-    }
-    let name = name.strip_prefix("error=").unwrap_or(name);
-    let (name, _) = name.split_once('=').unwrap_or((name, ""));
-    name.starts_with("no-")
-        || name.starts_with("analyzer-")
-        || matches!(name, "error" | "fatal-errors")
-        || lists(WARNINGS, name)
 }
 
 #[test]
@@ -430,11 +345,5 @@ fn only_known_options_are_ignored() {
         "-fno-common=1",
     ] {
         assert!(!no_effect(arg), "{arg}");
-    }
-    for arg in ["-Wall", "-Wno-unheard-of", "-Wformat=2", "-Werror=vla"] {
-        assert!(warning(arg), "{arg}");
-    }
-    for arg in ["-Wunheard-of", "-Wl,-x", "-Wa,-x", "-w", "-Wallx"] {
-        assert!(!warning(arg), "{arg}");
     }
 }

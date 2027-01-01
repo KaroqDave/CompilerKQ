@@ -191,7 +191,7 @@ fn options_that_need_other_code_are_errors() {
         (&["-ffreestanding"], "unknown option"),
         (&["-mavx2"], "unknown option"),
         (&["-mno-red-zone"], "unknown option"),
-        (&["-Wunheard-of"], "unknown option"),
+        (&["-Wunheard-of"], "unknown warning option"),
         (&["-Wa,-adhln"], "unknown option"),
         (&["-Wp,-C"], "unknown option"),
         (&["-Wl,--wrap=malloc"], "unknown linker option"),
@@ -601,6 +601,8 @@ fn sources_override_macros_from_the_command_line() {
     let trace = ["--incremental", "cache", "--ripple", "-w", "-Isys"];
     let out = text(&kqcc(&dir, &[&args[..], &trace].concat()).stderr);
     assert!(out.starts_with("ripple: system.c") && !out.contains("warning"));
+    let strict = [&args[..], &["-Isys", "-Werror"]].concat();
+    refuse(&dir, &strict, 1, "error: 'A' redefined [-Werror]");
     // Two definitions in the source are still an error.
     write(&dir, "twice.c", "#define A 2\n#define A 3\n");
     refuse(

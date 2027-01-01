@@ -8,7 +8,7 @@ pub(super) struct Storage {
     pub inline: bool,
     pub auto_type: bool,
     pub thread: bool,
-    noreturn: bool,
+    pub noreturn: bool,
 }
 
 impl Storage {
@@ -61,6 +61,18 @@ pub(super) struct Names<'a> {
 impl<'a> Names<'a> {
     pub(super) fn len(&self) -> usize {
         self.bindings.len()
+    }
+
+    /// The declarations of a name, innermost first.
+    pub(super) fn find(&self, name: &str) -> impl Iterator<Item = &'a str> {
+        let all = self.bindings.iter().rev().map(|b| b.name);
+        all.filter(move |&other| other == name)
+    }
+
+    /// All names, or only those of types.
+    pub(super) fn similar(&self, types: bool) -> impl Iterator<Item = &'a str> {
+        let of_type = move |b: &&Binding| !types || matches!(b.meaning, Meaning::Alias(_));
+        self.bindings.iter().filter(of_type).map(|b| b.name)
     }
 
     fn get(&self, name: &str) -> Option<&Binding<'a>> {
@@ -122,7 +134,7 @@ impl<'a> Parser<'a, '_> {
             }
         };
         if used || self.local_type_or_enum(name) {
-            return Err(Error::at(token.start, format!("redefinition of '{name}'")));
+            return Err(Error::at(token.start, format!("redefinition of '{name}'")).previous(name));
         }
         Ok(())
     }
@@ -652,7 +664,8 @@ impl<'a> Parser<'a, '_> {
             return Ok(ty);
         }
         if self.types[ty].size != 0 || self.defining.contains(&ty) {
-            return Err(Error::at(pos, "redefinition of struct"));
+            return Err(Error::at(pos, "redefinition of struct")
+                .ask(crate::diag::Question::PreviousTag(ty)));
         }
         self.defining.push(ty);
         let mut names = HashSet::default();

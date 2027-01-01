@@ -7,7 +7,7 @@ mod gcc;
 use crate::cache::usage;
 use crate::hash::HashSet;
 use crate::linker::{self, Shared, search};
-use crate::{dependencies, preprocess};
+use crate::{dependencies, diag, preprocess};
 use std::fs;
 use std::ops::Range;
 use std::os::unix::fs::MetadataExt;
@@ -29,7 +29,6 @@ pub struct Options {
     pub link: linker::Options,
     pub map: Option<PathBuf>,
     /// Do not print warnings. The cache still records them.
-    pub quiet: bool,
     pub stats: bool,
     pub ripple: bool,
     pub verify_objects: bool,
@@ -110,7 +109,6 @@ struct Parser {
     no_startup: bool,
     link: linker::Options,
     map: Option<PathBuf>,
-    quiet: bool,
     stats: bool,
     ripple: bool,
     verify_objects: bool,
@@ -196,7 +194,7 @@ impl Parser {
             }
             "-MP" => self.deps.phony = true,
             "-pthread" => self.pthread = true,
-            "-w" => self.quiet = true,
+            "-w" => drop(self.pp.warnings.option(&arg)?),
             "-v" => self.verbose = true,
             "-P" | "-pipe" => {}
             "-r" => self.link.relocatable = true,
@@ -272,7 +270,7 @@ impl Parser {
             self.preprocessor(list)?;
         } else if let Some(name) = arg.strip_prefix("-std=") {
             self.standard = Some(gcc::standard(name)?);
-        } else if !gcc::no_effect(arg) && !gcc::warning(arg) {
+        } else if !self.pp.warnings.option(arg)? && !diag::option(arg)? && !gcc::no_effect(arg) {
             let flags = ["-isystem", "-iquote", "-idirafter", "-include"];
             let mut values = flags.iter().map(|flag| (flag, arg.strip_prefix(flag)));
             let Some((flag, value)) = values.find_map(|(flag, v)| Some((flag, v?))) else {
@@ -619,7 +617,6 @@ impl Parser {
             jobs,
             link: self.link,
             map: self.map,
-            quiet: self.quiet,
             stats: self.stats,
             ripple: self.ripple,
             verify_objects: self.verify_objects,

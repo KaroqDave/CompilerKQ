@@ -209,6 +209,11 @@ impl Validation {
         if options.debug {
             prefix.push(b'g');
         }
+        // The record also holds the warnings.
+        if let Some(key) = options.warnings.settings().key() {
+            prefix.push(b'W');
+            put(&mut prefix, &key);
+        }
         prefix.push(0);
         put(&mut prefix, src);
         let mut check = Self {

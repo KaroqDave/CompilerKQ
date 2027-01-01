@@ -21,6 +21,7 @@ mod ripple;
 mod scan;
 mod stats;
 mod types;
+mod warnings;
 
 use crate::hash::HashSet;
 use std::fs;
@@ -52,7 +53,6 @@ options:
   -g             write DWARF 5 line information (-g0 turns it off)
   -x c           treat the following inputs as C, including - for stdin
   -pthread       define _REENTRANT for glibc thread support
-  -w             print no warnings
   -MMD, -MD      also write Make dependencies for each -c input (-MMD omits
                  system headers)
   -MM, -M        only write Make dependencies, to stdout or a file
@@ -80,6 +80,10 @@ options:
   --cache-clean <dir>   remove entries that no current source can use
   --ripple       trace incremental dependencies and output changes
   --verify-objects  recompile and verify whole-object matches
+  -Wall, -Wextra, -W<name>, -Wno-<name>  choose the warnings
+  -Werror, -Werror=<name>  treat warnings as errors
+  -w             report no warnings
+  -fdiagnostics-color=<when>  auto, always or never
   --stats        report compilation times and counters on stderr
   -h, --help     show this help
   -V, --version  show the version";
@@ -109,14 +113,14 @@ fn main() -> ExitCode {
         Ok(Some(opts)) => opts,
         Ok(None) => return ExitCode::SUCCESS,
         Err(msg) => {
-            eprintln!("kqcc: error: {msg}\nTry 'kqcc --help'.");
+            diag::print(&format!("kqcc: error: {msg}\nTry 'kqcc --help'."));
             return ExitCode::from(2);
         }
     };
 
     let start = opts.stats.then(std::time::Instant::now);
     if let Err(message) = stats::collect(opts.stats, || build(&opts)) {
-        eprintln!("{}", message.trim_end());
+        diag::print(message.trim_end());
         return ExitCode::FAILURE;
     }
     if let Some(start) = start {
@@ -298,8 +302,9 @@ fn compile(
     debug: Option<&str>,
     mut cache: Option<&mut Cache<'_>>,
 ) -> Result<Product, Error> {
-    if cache.is_some() {
+    if let Some(cache) = &mut cache {
         lexer.record_input();
+        cache.parse_bodies = lexer.checks();
     }
     let mut parser = Metric::Parse.time(|| Parser::new(lexer))?;
     parser.debug = debug.is_some();
@@ -307,8 +312,9 @@ fn compile(
     // One tree, reused: each function is parsed, turned into code and
     // forgotten before the next one is read.
     let mut ast = ast::Ast::default();
-    while let Some(definition) =
-        Metric::Parse.time(|| parser.next_function(&mut ast, cache.as_deref_mut()))?
+    while let Some(definition) = Metric::Parse
+        .time(|| parser.next_function(&mut ast, cache.as_deref_mut()))
+        .map_err(|e| parser.explain(e))?
     {
         match definition {
             parser::Definition::Parsed(func) => {
@@ -516,8 +522,8 @@ fn translate(
 fn report(opts: &Options, warnings: Vec<String>) {
     for message in warnings {
         // The report of --ripple shares the list, but is no warning.
-        if !opts.quiet || message.starts_with("ripple: ") {
-            eprintln!("{message}");
+        if !opts.pp.warnings.silent() || message.starts_with("ripple: ") {
+            diag::print(&message);
         }
     }
 }

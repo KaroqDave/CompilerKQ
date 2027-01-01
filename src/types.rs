@@ -5,7 +5,7 @@ use crate::hash::{HashMap, HashSet};
 use std::ops::Index;
 
 use crate::ast::{Abi, AbiClass, BitField, Slot, Width};
-use crate::diag::Error;
+use crate::diag::{Error, Question};
 
 /// A set of type qualifiers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -843,7 +843,10 @@ impl<'a> Types<'a> {
         self[ty].complete_size(pos)?;
         let mut field = self
             .find_field(ty, name, &mut |_, outer| quals |= outer)
-            .ok_or_else(|| Error::at(pos, format!("no member named '{name}'")))?;
+            .ok_or_else(|| {
+                Error::at(pos, format!("no member named '{name}'"))
+                    .ask(Question::Member(name.into(), ty))
+            })?;
         field.ty = self.qualified(field.ty, quals);
         Ok(field)
     }

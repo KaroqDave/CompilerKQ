@@ -252,6 +252,9 @@ pub fn current_cache(bytes: &[u8]) -> bool {
 
 pub struct Cache<'a> {
     pub trace: Option<crate::ripple::Trace>,
+    /// Warnings depend on more than the code, such as on source positions.
+    /// Read every body again, then reuse only its code.
+    pub parse_bodies: bool,
     path: PathBuf,
     snapshot: Snapshot<'a>,
     changes: Snapshot<'a>,
@@ -387,6 +390,7 @@ impl<'a> Cache<'a> {
         let declarations = Vec::with_capacity(snapshot.declarations.len() + 1024);
         Ok(Self {
             trace: None,
+            parse_bodies: false,
             path,
             snapshot,
             changes,
@@ -456,6 +460,9 @@ impl<'a> Cache<'a> {
         lookup: impl Fn(bool, &str) -> Option<DataRef>,
     ) -> Result<Option<Cached<'a>>, Error> {
         self.context(lexer, false);
+        if self.parse_bodies {
+            return Ok(None);
+        }
         // Count one reason only after both the update and the base fail.
         let mut miss = Metric::BodyMissing;
         let mut hit = None;
