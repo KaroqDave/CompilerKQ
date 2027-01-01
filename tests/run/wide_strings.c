@@ -41,6 +41,9 @@ int main(void) {
 #if 'ab' != 24930 || u'\u03c0' != 960 || U'b' != 98
 #error wrong constant
 #endif
+#if U'\xffffffff' < 0 || u'\xffff' < 0 || L'\xffffffff' > 0 || U'a' - 98 < 0
+#error wrong sign
+#endif
     printf("%d %d %d %d %d\n", 'ab', 'abcd', '\377\376\375\374', 'a\0', 'é');
     printf("%d %d %ls\n", u'\uffee', U'\U0001F600' > 0, names[1]);
     switch (padded[1]) { case L'b': return 0; }

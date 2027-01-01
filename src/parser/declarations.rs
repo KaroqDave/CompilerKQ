@@ -66,7 +66,7 @@ pub struct HeaderTypes<'a> {
     incomplete: Vec<Ty>,
     tags: Vec<(&'a str, Ty)>,
     names: specifiers::Names<'a>,
-    forward_enums: HashSet<&'a str>,
+    forward_enums: Vec<usize>,
     declarators: Declarators,
 }
 
@@ -98,7 +98,7 @@ impl<'a> HeaderTypes<'a> {
         if !accepted {
             parser.declarators.parts.clear();
             parser.declarators.params.clear();
-            parser.tags.truncate(before.0);
+            parser.truncate_tags(before.0);
             parser.names.truncate(before.1);
             parser.types.rollback(checkpoint, &self.incomplete);
         }
@@ -175,6 +175,7 @@ impl<'a> Parser<'a, '_> {
             let mut spec = Storage::default();
             let base = self.specifiers(ast, Some(&mut spec))?;
             let storage = spec.class;
+            let undefined = self.undefined_enum;
             if storage.is_none()
                 && spec.function_specifier().is_none()
                 && !spec.thread
@@ -248,6 +249,9 @@ impl<'a> Parser<'a, '_> {
                         return Err(self.unexpected("'{' or ';'"));
                     }
                 } else {
+                    if storage != Some(TokenKind::KwExtern) {
+                        self.check_enum(undefined, ty)?;
+                    }
                     let align = self.object_alignment(ast, STATIC_ALIGNMENT)?.max(leading);
                     let name = self.text(token);
                     let align = self.global_alignment(token, align)?;
@@ -658,10 +662,12 @@ impl<'a> Parser<'a, '_> {
 
     fn abstract_type(&mut self, ast: &mut Ast, mut context: Declarator) -> Result<Ty, Error> {
         let base = self.specifier(ast)?;
+        let undefined = self.undefined_enum;
         let (name, ty) = self.derived(ast, base, &mut context)?;
         if let Some(name) = name {
             return Err(Error::at(name.start, "unexpected identifier in type name"));
         }
+        self.check_enum(undefined, ty)?;
         Ok(ty)
     }
 
@@ -953,7 +959,8 @@ impl<'a> Parser<'a, '_> {
             let count = if !minimum && self.tok.kind == TokenKind::RBracket {
                 None
             } else {
-                let bound = self.assignment(ast)?;
+                let mut bound = self.assignment(ast)?;
+                bound.ty = self.types.plain(bound.ty);
                 if !bound.ty.integer() {
                     return Err(Error::at(pos, "array bound must have integer type"));
                 }
@@ -1015,6 +1022,7 @@ impl<'a> Parser<'a, '_> {
     pub(super) fn declaration(&mut self, ast: &mut Ast) -> Result<StmtId, Error> {
         let mut storage = Storage::default();
         let base = self.specifiers(ast, Some(&mut storage))?;
+        let undefined = self.undefined_enum;
         let typedef = storage.class == Some(TokenKind::KwTypedef);
         let external = storage.class == Some(TokenKind::KwExtern);
         let persistent = storage.class == Some(TokenKind::KwStatic);
@@ -1094,6 +1102,7 @@ impl<'a> Parser<'a, '_> {
                 self.allocate_vla(ast, token, ty, size)?;
             } else {
                 let max = if persistent { STATIC_ALIGNMENT } else { 16 };
+                self.check_enum(undefined, ty)?;
                 let align = self.object_alignment(ast, max)?;
                 if !storage.thread {
                     self.object(ast, Some(token), ty, token.start, persistent, align)?;

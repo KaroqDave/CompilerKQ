@@ -206,6 +206,7 @@ impl<'a> Parser<'a, '_> {
         let mut base = None;
         let mut named = false;
         let mut enumeration = false;
+        let mut undefined = None;
         let mut atomic = None;
         let mut aligned = None;
         loop {
@@ -300,7 +301,9 @@ impl<'a> Parser<'a, '_> {
                     enumeration = self.tok.kind == KwEnum;
                     self.enter()?;
                     base = Some(if enumeration {
-                        self.parse_enum(ast)?
+                        let ty = self.parse_enum(ast)?;
+                        undefined = self.undefined_enum;
+                        ty
                     } else {
                         self.record(ast)?
                     });
@@ -321,7 +324,7 @@ impl<'a> Parser<'a, '_> {
                 {
                     let start = self.tok.start;
                     let (packed, align) = self.record_attribute(ast)?;
-                    if packed {
+                    if packed || aligned.is_some_and(|(old, _)| old != align) {
                         return Err(unsupported_attribute(start));
                     }
                     aligned = Some((align, start));
@@ -332,6 +335,7 @@ impl<'a> Parser<'a, '_> {
             self.bump()?;
         }
         self.enum_specifier = enumeration;
+        self.undefined_enum = undefined;
         let ty = self.arithmetic_specifiers(base, named, sign, short, longs, pos)?;
         // Kernel headers only spell out the alignment that the type has in
         // any case. Another one would need its own type.
@@ -388,6 +392,7 @@ impl<'a> Parser<'a, '_> {
             None
         };
         let definition = self.eat(LBrace)?;
+        let mut forward = None;
         if let Some(t) = tag {
             let name = self.text(t);
             let start = if definition {
@@ -395,18 +400,22 @@ impl<'a> Parser<'a, '_> {
             } else {
                 0
             };
-            if let Some(&(_, ty)) = self.tags[start..].iter().rev().find(|e| e.0 == name) {
-                let forward = definition && self.forward_enums.contains(name);
-                if definition && !forward || !ty.integer() {
+            let found = self.tags[start..].iter().rposition(|e| e.0 == name);
+            if let Some(index) = found.map(|i| start + i) {
+                let ty = self.tags[index].1;
+                forward = self.forward_enums.contains(&index).then_some(index);
+                if definition && forward.is_none() || !ty.integer() {
                     return Err(Error::at(t.start, "conflicting enum tag"));
                 }
                 if !definition {
+                    self.undefined_enum = forward.map(|_| t.start);
                     return Ok(ty);
                 }
             } else if !definition {
                 // GNU C: the type of most enums. Check it at the definition.
+                self.forward_enums.push(self.tags.len());
                 self.tags.push((name, Ty::UINT));
-                self.forward_enums.insert(name);
+                self.undefined_enum = Some(t.start);
                 return Ok(Ty::UINT);
             }
         } else if !definition {
@@ -454,16 +463,33 @@ impl<'a> Parser<'a, '_> {
             }
         }
         if let Some(t) = tag {
-            let name = self.text(t);
-            if self.forward_enums.remove(name) && ty != Ty::UINT {
-                return Err(Error::at(
-                    t.start,
-                    "an enum used before its definition must have type unsigned int",
-                ));
+            if let Some(index) = forward {
+                self.forward_enums.retain(|&i| i != index);
+                if ty != Ty::UINT {
+                    return Err(Error::at(
+                        t.start,
+                        "an enum used before its definition must have type unsigned int",
+                    ));
+                }
             }
-            self.tags.push((name, ty));
+            self.tags.push((self.text(t), ty));
         }
+        self.undefined_enum = None;
         Ok(ty)
+    }
+
+    /// Only a pointer, a function or an extern object can use an enum that
+    /// is not defined yet. Any other use is probably a misspelled tag.
+    pub(super) fn check_enum(&self, undefined: Option<u32>, ty: Ty) -> Result<(), Error> {
+        let Some(pos) = undefined else { return Ok(()) };
+        let mut ty = self.types.plain(ty);
+        while let Kind::Array(element, _) = self.types[ty].kind {
+            ty = self.types.plain(element);
+        }
+        if ty == Ty::UINT {
+            return Err(Error::at(pos, "this enum is not defined yet"));
+        }
+        Ok(())
     }
 
     // Before the closing brace, each enumerator that fits in int has
@@ -613,13 +639,18 @@ impl<'a> Parser<'a, '_> {
                 self.static_assert(ast)?;
                 continue;
             }
-            let inline_record =
-                matches!(self.tok.kind, KwStruct | KwUnion) && self.peek_kind()? == LBrace;
+            // A marker for #pragma pack hides whether a tag follows.
+            let inline_record = matches!(self.tok.kind, KwStruct | KwUnion)
+                && matches!(self.peek_kind()?, LBrace | KwOther);
             let base = self.specifier(ast)?;
-            let anonymous = inline_record && self.tok.kind == Semi;
+            let undefined = self.undefined_enum;
+            let anonymous = inline_record
+                && self.tok.kind == Semi
+                && !self.tags.iter().any(|&(_, ty)| ty == base);
             loop {
                 let start = self.tok.start;
                 let (member, field_ty) = self.member_declarator(ast, base)?;
+                self.check_enum(undefined, field_ty)?;
                 if !union && self.types.flexible(field_ty) {
                     return Err(Error::at(
                         start,

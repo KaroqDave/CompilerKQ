@@ -526,6 +526,7 @@ impl<'a> Types<'a> {
         while let Kind::Array(element, _) = self[ty].kind {
             ty = element;
         }
+        ty = self.plain(ty);
         match self[ty].kind {
             Kind::Struct(i) => {
                 let mask = self.records[i].integer_bytes;
@@ -607,7 +608,7 @@ impl<'a> Types<'a> {
             self.records[i].classes
         } else if ty == Ty::LONG_DOUBLE {
             [X87; 2]
-        } else if ty.floating() {
+        } else if self.plain(ty).floating() {
             [Sse, Empty]
         } else {
             [Integer, Empty]

@@ -775,6 +775,55 @@ int main(void) {
 }
 
 #[test]
+fn atomic_members_interoperate_with_gcc() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("atomic_abi");
+    fs::create_dir_all(&dir).unwrap();
+    // Atomic floating members travel in SSE registers like plain ones.
+    fs::write(
+        dir.join("atomic.h"),
+        r#"struct floats { _Atomic float a; float b; };
+struct mixed { _Atomic double d; _Atomic int n; };
+struct array { _Atomic float items[2]; double d; };
+typedef _Atomic double real;
+double sum(struct floats f, struct array a, real d);
+struct mixed twice(struct mixed m);
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("library.c"),
+        r#"#include "atomic.h"
+double sum(struct floats f, struct array a, real d) {
+    return f.a + f.b * 2 + a.items[0] * 3 + a.items[1] * 4 + a.d * 5 + d;
+}
+struct mixed twice(struct mixed m) {
+    m.d = m.d * 2;
+    m.n++;
+    return m;
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("caller.c"),
+        r#"#include "atomic.h"
+int main(void) {
+    struct floats f = {1, 2};
+    struct array a = {{3, 4}, 5};
+    struct mixed m = {1.25, 9};
+    real d = -25;
+    m = twice(m);
+    if (m.d != 2.5 || m.n != 10) return 1;
+    return sum(f, a, d) + 7;
+}
+"#,
+    )
+    .unwrap();
+    // 1 + 4 + 9 + 16 + 25 - 25 + 7
+    check_objects(&dir, 37, b"");
+}
+
+#[test]
 fn mixed_calls_and_va_lists_interoperate_with_gcc() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mixed_abi");
     fs::create_dir_all(&dir).unwrap();

@@ -7,6 +7,7 @@
 
 struct later;
 #pragma pack(push, 1)
+struct anonymous { char tag; struct { char c; int n; }; union { long l; char d; }; struct named { int x; } *p; };
 #include <sys/stat.h>
 struct header { char tag; int size; union { double d; char c; } value; short end; };
 struct nested { char tag; struct { char c; long n; } inner; struct header header; };
@@ -34,7 +35,7 @@ int main(void) {
     SHOW(struct header, end); SHOW(struct nested, header); SHOW(union mixed, text);
     SHOW(struct plain, n); SHOW(struct holder, plain); SHOW(struct later, header);
     SHOW(struct operator, p); SHOW(struct reset, b); SHOW(struct after, b);
-    SHOW(struct stat, st_size);
+    SHOW(struct stat, st_size); SHOW(struct anonymous, n); SHOW(struct anonymous, p);
     struct header h = {'h', 70000, {1.5}, -3};
     struct later l = {'l', 2.5, h};
     struct nested n = {.inner.n = 1L << 40, .header = h};

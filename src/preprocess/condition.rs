@@ -196,6 +196,10 @@ fn character(tok: &Token) -> Result<Int, Failure> {
         loc.column = loc.column.saturating_add(error.pos.unwrap_or(0));
         Failure::at(loc, error.msg.clone())
     })? as u64;
+    if tok.text.starts_with(['u', 'U']) {
+        value.bits &= u64::from(u32::MAX);
+        value.unsigned = true;
+    }
     Ok(value)
 }
 

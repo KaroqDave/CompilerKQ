@@ -100,14 +100,11 @@ impl Parser<'_, '_> {
             // Inferred bounds are unknown until the string has been read.
             if persistent {
                 let layout = self.types[element];
-                let align = if count.is_none_or(|n| n >= 16 / layout.size) {
-                    16
-                } else {
-                    align.max(layout.align) as usize
-                };
-                self.data
-                    .bytes
-                    .resize(self.data.bytes.len().next_multiple_of(align), 0);
+                let long = count.is_none_or(|n| n >= 16 / layout.size);
+                let align = align.max(if long { 16 } else { layout.align });
+                self.data.align = self.data.align.max(align);
+                let start = self.data.bytes.len().next_multiple_of(align as usize);
+                self.data.bytes.resize(start, 0);
             }
             let (data, size) = self.string(count)?;
             if count.is_none() {

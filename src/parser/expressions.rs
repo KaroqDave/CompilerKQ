@@ -23,7 +23,8 @@ impl Parser<'_, '_> {
     }
 
     fn scalar(&self, ty: Ty, pos: u32) -> Result<(), Error> {
-        if ty == Ty::VOID || matches!(self.types[ty].kind, Kind::Struct(_)) {
+        let plain = self.types.plain(ty);
+        if ty == Ty::VOID || matches!(self.types[plain].kind, Kind::Struct(_)) {
             return Err(Error::at(pos, "expected an integer or pointer"));
         }
         Ok(())

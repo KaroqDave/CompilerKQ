@@ -60,7 +60,10 @@ pub struct Parser<'a, 'input> {
     in_stmt_expr: bool,
     deferred_calls: Vec<FuncId>,
     enum_specifier: bool,
-    forward_enums: HashSet<&'a str>,
+    // Entries of `tags` for enums that are not defined yet.
+    forward_enums: Vec<usize>,
+    // Where the last specifiers named such an enum.
+    undefined_enum: Option<u32>,
     variadic: bool,
     last_param: Option<&'a str>,
     internal: HashSet<&'a str>,
@@ -210,7 +213,8 @@ impl<'a, 'input> Parser<'a, 'input> {
             in_stmt_expr: false,
             deferred_calls: Vec::new(),
             enum_specifier: false,
-            forward_enums: HashSet::default(),
+            forward_enums: Vec::new(),
+            undefined_enum: None,
             variadic: false,
             last_param: None,
             internal: HashSet::default(),
@@ -343,12 +347,20 @@ impl<'a, 'input> Parser<'a, 'input> {
         });
     }
 
+    fn truncate_tags(&mut self, len: usize) {
+        self.tags.truncate(len);
+        // Later entries follow earlier ones, so stop at the first kept.
+        while self.forward_enums.last().is_some_and(|&i| i >= len) {
+            self.forward_enums.pop();
+        }
+    }
+
     /// Ends the innermost scope. Its variables' slots become free for the
     /// scopes that follow.
     fn pop_scope(&mut self) {
         let scope = self.scopes.pop().expect("a scope is open");
         self.locals.truncate(scope.locals_len);
-        self.tags.truncate(scope.tags_len);
+        self.truncate_tags(scope.tags_len);
         self.names.truncate(scope.names_len);
         self.frame_used = scope.frame_used;
         self.vlas.active = scope.vla;
