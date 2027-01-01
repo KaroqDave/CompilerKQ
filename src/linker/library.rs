@@ -40,6 +40,8 @@ pub(super) struct Library {
     strings: Vec<u8>,
     versions: Option<Vec<u8>>,
     hash: Option<Vec<u8>>,
+    // The section headers, for the alignment of objects.
+    headers: Vec<u8>,
     // From the library's version indices to the executable's.
     indices: HashMap<u16, u16>,
 }
@@ -124,6 +126,7 @@ impl Library {
             strings: elf.strings(table)?,
             versions: optional(SHT_GNU_VERSYM)?,
             hash: optional(SHT_GNU_HASH)?,
+            headers: Vec::new(),
             indices: HashMap::default(),
         };
         if let Some(section) = elf.find(SHT_GNU_VERDEF) {
@@ -131,6 +134,7 @@ impl Library {
             library.define_versions(&records, &strings, place, versions)?;
         }
         library.imported = library.imports()?;
+        library.headers = elf.headers;
         Ok(library)
     }
 
@@ -303,6 +307,13 @@ impl Library {
 
     pub(super) fn size(&self, index: usize) -> Result<usize, String> {
         Ok(long(self.symbol(index)?, 16) as usize)
+    }
+
+    /// The alignment that an object at the location can have been given.
+    pub(super) fn alignment(&self, (section, address): Location) -> u64 {
+        let mut headers = self.headers.chunks_exact(64);
+        let section = headers.nth(section.into()).map_or(1, |s| long(s, 48));
+        section.min(1 << address.trailing_zeros().min(63)).max(1)
     }
 
     /// The symbols at the location of an object, by index and name.

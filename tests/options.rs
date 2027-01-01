@@ -1125,6 +1125,41 @@ fn shared_libraries_see_the_symbols_of_the_program() {
 }
 
 #[test]
+fn copied_objects_keep_the_alignment_of_the_library() {
+    let dir = folder("alignment");
+    write(
+        &dir,
+        "lib.c",
+        "__attribute__((aligned(4096))) char page[4096] = {1};
+         __attribute__((aligned(128))) char block[128]; char byte = 2;",
+    );
+    write(&dir, "huge.c", "__attribute__((aligned(8192))) int huge;\n");
+    write(
+        &dir,
+        "main.c",
+        "#include <stdio.h>\nextern char page[4096], block[128], byte; int before = 5;
+         int main(void) {
+             printf(\"%d %d %d %d %d\\n\", before, page[0], byte,
+                 (int)((unsigned long)page % 4096), (int)((unsigned long)block % 128));
+             return 0;
+         }\n",
+    );
+    for name in ["lib", "huge"] {
+        let (source, output) = (format!("{name}.c"), format!("{name}.so"));
+        succeed("gcc", &dir, &["-shared", "-fPIC", &source, "-o", &output]);
+    }
+    kqcc(&dir, &["main.c", "lib.so", "-Wl,-rpath,$ORIGIN"]);
+    assert_eq!(program(&dir, "a.out"), "5 1 2 0 0\n");
+    write(
+        &dir,
+        "bad.c",
+        "extern int huge; int main(void) { return huge; }",
+    );
+    let message = "unsupported alignment 8192 of imported object 'huge'";
+    refuse(&dir, &["bad.c", "huge.so"], 1, message);
+}
+
+#[test]
 fn protected_symbols_of_shared_libraries() {
     let dir = folder("protected");
     write(

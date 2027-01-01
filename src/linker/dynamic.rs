@@ -6,7 +6,7 @@ use super::{
     Address, Definition, Fixup, Linker, ObjectName, Options, Relocation, Shared, Target, search,
 };
 use crate::hash::{HashMap, HashSet};
-use crate::{codegen, object};
+use crate::{codegen, elf, object};
 use std::ops::Range;
 use std::path::Path;
 
@@ -258,7 +258,13 @@ impl<'a> Imports<'a> {
         // libc may initialise a variable through an alias the program
         // never names (e.g. __environ for environ). Publish every name
         // at the same address, with just one R_X86_64_COPY.
-        let slot = linker.slot(size, 64);
+        let align = library.alignment(object.1).max(64);
+        if !align.is_power_of_two() || align > elf::PAGE_SIZE {
+            return Err(format!(
+                "unsupported alignment {align} of imported object '{symbol}'"
+            ));
+        }
+        let slot = linker.slot(size, align as usize);
         self.copies.insert(object, slot);
         for (name, version) in names {
             if linker.definitions.contains_key(name.as_str()) {
