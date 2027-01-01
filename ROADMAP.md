@@ -13,37 +13,8 @@ Make everyday C builds faster and easier to debug. Track how much work
 it takes to run `make CC=kqcc -j8` on upstream projects and publish the
 flags and source changes each one still needs.
 
-### Faster incremental compilation
-
-- [ ] **83. Verify incremental performance.** Repeat the step 76 rebuilds
-      twice. Compared with clean builds, aim to save at least 85% of
-      elapsed time on unchanged builds and 80% after a single-source
-      edit. Keep shared-header rebuilds within 5% of clean time. Compare
-      object bytes, diagnostics and dependency files with clean builds.
-
-### Serial compilation speed
-
-- [ ] **85. Speed up system headers and macro expansion.** Measure
-      improvements on the stdio, Lua and SQLite workloads. Check
-      expanded tokens and source locations.
-- [ ] **86. Reduce lexer and parser overhead.** Profile large translation
-      units, including SQLite and the 3,000-function program. Check
-      parsing time, peak memory and diagnostics.
-- [ ] **87. Speed up machine-code emission.** Reduce the cost of common
-      operations and verify generated programs and mixed gcc objects.
-- [ ] **88. Reduce ELF and linker overhead.** Measure object writing
-      and linking separately. Check relocations, archive resolution
-      and dynamic imports.
-- [ ] **89. Repeat the five serial benchmarks.** Use one process per
-      source with caching off. Aim to beat tcc on Return 42, stdio and
-      the generated program in both runs. Stay ahead of gcc and clang
-      at `-O0` on all five inputs and verify every program.
-
 ### Reliability and release
 
-- [ ] **99. Review performance and regressions.** Repeat the step 76
-      comparisons, run the full suite and review changes since v0.1.0.
-      Publish results for every [performance goal](TODO.md#open-performance-goals).
 - [ ] **100. Publish v0.2.0.** Update the documentation and changelog,
       automate publication of the tagged binary and checksum, and test
       installation from the public download on clean systems.

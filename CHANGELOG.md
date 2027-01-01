@@ -124,6 +124,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Compile [9–22% faster](HISTORY.md#step-89-serial-benchmarks) than
+  v0.1.0 on the five benchmark inputs. kqcc beats gcc and clang at `-O0`
+  on all of them and tcc on two, or three in one of two runs.
+
+- Rebuild Git, Redis and BusyBox in
+  [84–88% less time](HISTORY.md#step-99-performance-review) than a clean
+  build when nothing changed, up from 69–72%.
+
 - Compare [10,000 random programs](HISTORY.md#step-97-10000-random-programs)
   with gcc and clang. All of them agree.
 

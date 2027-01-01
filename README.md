@@ -592,16 +592,24 @@ programs and check things the test suite cannot see.
 These results measure how long each compiler took to build the programs.
 Each report identifies the revision tested.
 
-The [v0.1.0 baselines](HISTORY.md#step-76-release-baselines)
-cover two runs on a Ryzen 9 9950X3D under WSL2. kqcc beat gcc and
-clang at `-O0` on all five serial inputs twice. It beat tcc only on
-Return 42.
+Two runs of v0.2.0 on a Ryzen 9 9950X3D under WSL2 gave these median
+times in milliseconds, with one process per source and caching off. Each
+cell has both runs.
 
-On Git, Redis and BusyBox, unchanged builds took 69–72% less time
-than clean builds. Single-source edits saved 68–71%. Only Redis met
-the [shared-header target](TODO.md#open-performance-goals) in both
-runs. Git and BusyBox took 19–26% longer than a clean build after
-a shared-header edit.
+| Input | kqcc | tcc | gcc -O0 | clang -O0 |
+|---|---:|---:|---:|---:|
+| [Return 42](tests/run/return_42.c) | 0.74, 0.60 | 0.97, 1.02 | 7.3, 8.1 | 16.1, 16.5 |
+| [stdio.h and output](tests/run/stdio.c) | 1.78, 1.61 | 1.68, 1.68 | 9.2, 10.1 | 18.2, 18.3 |
+| 3,000 generated functions | 96.0, 96.0 | 100.3, 98.4 | 8667, 8275 | 2662, 2432 |
+| Lua 5.4.8, 34 files | 169.8, 168.1 | 115.9, 114.7 | 1104, 1071 | 1022, 1003 |
+| SQLite 3.50.4, engine and shell | 115.4, 115.2 | 65.4, 65.8 | 2409, 2401 | 920, 914 |
+
+On Git, Redis and BusyBox, unchanged builds with `--incremental` took
+84–88% less time than clean builds, and builds after an edit of one
+source 82–87% less. After an edit of a shared header, Git took 4%
+and BusyBox 5–7% longer than a clean build, and Redis 18–20% less.
+[Step 99](HISTORY.md#step-99-performance-review) has the details and
+[TODO.md](TODO.md#open-performance-goals) the goals that were missed.
 
 ### Earlier serial benchmarks
 
@@ -651,8 +659,8 @@ headers, macro expansion and native multi-file builds separately.
 
 ## Roadmap
 
-Steps 1–84 are done and v0.1.0 is released. [ROADMAP.md](ROADMAP.md) lists
-the open steps for v0.2.0 and what is not planned. [HISTORY.md](HISTORY.md)
+Steps 1–99 are done. [ROADMAP.md](ROADMAP.md) lists what is open and
+what is not planned. [HISTORY.md](HISTORY.md)
 has the completed steps with their measurements.
 
 ## Contributing

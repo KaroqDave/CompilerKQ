@@ -468,6 +468,36 @@ peak memory and cache size, including the cost on a clean build.
       invalidation, damaged caches, concurrent builds and malformed
       inputs in debug and release builds.
       [Results](#step-98-cache-and-stability-audit).
+- [x] **85. Speed up system headers and macro expansion.** Measure
+      improvements on the stdio, Lua and SQLite workloads. Check
+      expanded tokens and source locations.
+      [Results](#step-85-headers-and-macros).
+- [x] **86. Reduce lexer and parser overhead.** Profile large translation
+      units, including SQLite and the 3,000-function program. Check
+      parsing time, peak memory and diagnostics.
+      [Results](#step-86-lexer-and-parser).
+- [x] **87. Speed up machine-code emission.** Reduce the cost of common
+      operations and verify generated programs and mixed gcc objects.
+      [Results](#step-87-machine-code).
+- [x] **88. Reduce ELF and linker overhead.** Measure object writing
+      and linking separately. Check relocations, archive resolution
+      and dynamic imports.
+      [Results](#step-88-objects-and-linking).
+- [x] **89. Repeat the five serial benchmarks.** Use one process per
+      source with caching off. Aim to beat tcc on Return 42, stdio and
+      the generated program in both runs. Stay ahead of gcc and clang
+      at `-O0` on all five inputs and verify every program.
+      [Results](#step-89-serial-benchmarks).
+- [x] **83. Verify incremental performance.** Repeat the step 76 rebuilds
+      twice. Compared with clean builds, aim to save at least 85% of
+      elapsed time on unchanged builds and 80% after a single-source
+      edit. Keep shared-header rebuilds within 5% of clean time. Compare
+      object bytes, diagnostics and dependency files with clean builds.
+      [Results](#step-83-incremental-builds).
+- [x] **99. Review performance and regressions.** Repeat the step 76
+      comparisons, run the full suite and review changes since v0.1.0.
+      Publish results for every [performance goal](TODO.md#open-performance-goals).
+      [Results](#step-99-performance-review).
 
 ## Measurements and results
 
@@ -3193,6 +3223,205 @@ that ignores the checksum of its function cache. It found differences in
 Lua, SQLite, Git, Redis and BusyBox also passed `tools/real_programs.py`
 and `tools/large_programs.py`, which compare their output with gcc builds
 and check all four combinations of Redis database files.
+
+#### Step 85 Headers and macros
+
+Times come from `--stats` and are lower quartiles in milliseconds, 40
+alternating rounds per input (200 for stdio). Both compilers are release
+builds of their revisions on one core of the
+[step 76 machine](#step-76-release-baselines). v0.1.0 is dynamic, as it
+was released, and the new one static.
+
+| Input | Stage | v0.1.0 | Now |
+|---|---|---:|---:|
+| SQLite | input read | 3.24 | 1.09 |
+| SQLite | preprocessing | 51.36 | 46.47 |
+| SQLite | scanning and tokenisation | 19.35 | 19.80 |
+| SQLite | directives | 2.55 | 1.70 |
+| SQLite | macro expansion | 5.20 | 4.47 |
+| stdio | preprocessing | 1.07 | 0.96 |
+| stdio | directives | 0.20 | 0.15 |
+
+Names are hashed without SipHash, and kqcc looks up and reads headers
+with fewer system calls. The check whether a file needs preprocessing at
+all tests two bytes at a time. Scanning itself did not get faster.
+
+The expanded tokens of about 1,150 source files from Git, Redis, BusyBox,
+Lua and SQLite were compared before and after the last of these changes.
+The tests cover source positions.
+
+#### Step 86 Lexer and parser
+
+Measured as in [step 85](#step-85-headers-and-macros).
+
+| Input | Stage | v0.1.0 | Now |
+|---|---|---:|---:|
+| SQLite | parsing | 33.70 | 30.44 |
+| SQLite | whole compiler | 97.62 | 84.50 |
+| Generated 3,000 | parsing | 78.99 | 73.71 |
+| Generated 3,000 | whole compiler | 105.82 | 91.58 |
+
+Parsing includes lexing on demand. Parsed expressions are returned in
+registers, local names are found faster, and rare expression forms moved
+out of the function that handles names, numbers and parentheses. Most of
+the rest comes from the [allocator](#step-84-startup-and-allocation) and
+from huge pages for large blocks.
+
+Huge pages cost memory. The peak for SQLite rose from 28.6 to 39.5 MB
+and for the generated program from 23.2 to 24.1 MB. stdio went from 3.6
+to 3.3 MB.
+
+#### Step 87 Machine code
+
+Measured as in [step 85](#step-85-headers-and-macros).
+
+| Input | Machine code, v0.1.0 | Now |
+|---|---:|---:|
+| SQLite | 5.15 | 4.55 |
+| Generated 3,000 | 15.86 | 13.75 |
+
+Most of this is cheaper memory. The emitted code changed in one place:
+records of up to 64 bytes are copied with plain moves, which makes
+programs faster that pass small records by value.
+[10,000 random programs](#step-97-10000-random-programs) agree with gcc
+and clang, and the ABI tests link kqcc and gcc objects in both directions.
+
+#### Step 88 Objects and linking
+
+Measured as in [step 85](#step-85-headers-and-macros).
+
+| Work | v0.1.0 | Now |
+|---|---:|---:|
+| SQLite, object | 0.94 | 0.24 |
+| Generated 3,000, object | 2.58 | 0.26 |
+| stdio, compile only | 1.77 | 1.46 |
+| stdio, compile and link | 2.88 | 1.52 |
+
+The last two rows are medians of 300 whole runs. Objects are built in
+the buffer that already holds the code instead of a new one. Linking
+reads only the symbol tables of shared libraries instead of whole files,
+which cut it from about 1.1 to less than 0.1 ms.
+
+Tests cover relocations, archives and dynamic imports. The
+[release review](#step-99-performance-review) corrected eight cases that
+involve shared libraries and gcc objects.
+
+#### Step 89 Serial benchmarks
+
+The [step 76 commands](#step-76-release-baselines) on the same machine,
+with revision `9c67928` and the same Lua, SQLite, gcc, clang and tcc.
+Each cell gives the median and range in milliseconds.
+
+| Input | Run | kqcc | tcc | gcc -O0 | clang -O0 |
+|---|---|---:|---:|---:|---:|
+| Return 42 | A | 0.738 (0.699–0.783) | 0.973 (0.898–1.088) | 7.262 (7.089–7.970) | 16.124 (15.807–16.695) |
+| Return 42 | B | 0.596 (0.591–0.656) | 1.023 (1.002–1.078) | 8.136 (7.810–8.216) | 16.548 (16.234–16.993) |
+| stdio | A | 1.777 (1.704–1.845) | 1.676 (1.601–1.787) | 9.246 (8.905–9.926) | 18.238 (18.036–18.669) |
+| stdio | B | 1.612 (1.537–1.680) | 1.676 (1.645–1.796) | 10.078 (9.669–10.381) | 18.255 (18.200–18.655) |
+| Generated 3,000 | A | 96.022 (92.154–97.482) | 100.334 (99.480–158.060) | 8667.318 (8334.549–8853.584) | 2661.886 (2495.109–2890.075) |
+| Generated 3,000 | B | 95.964 (91.956–103.118) | 98.446 (97.639–103.878) | 8275.305 (8077.142–8549.229) | 2432.379 (2394.673–2671.588) |
+| Lua | A | 169.783 (167.388–181.653) | 115.857 (113.071–121.146) | 1104.144 (1067.992–1154.070) | 1021.825 (992.401–1063.339) |
+| Lua | B | 168.108 (164.953–171.201) | 114.720 (112.679–115.818) | 1070.634 (1062.283–1077.758) | 1003.298 (993.938–1011.672) |
+| SQLite | A | 115.394 (105.232–119.643) | 65.380 (64.426–66.488) | 2408.710 (2388.267–2600.352) | 920.186 (908.290–1278.332) |
+| SQLite | B | 115.158 (108.421–162.558) | 65.760 (64.536–66.424) | 2400.941 (2372.662–2587.758) | 913.853 (911.741–1036.372) |
+
+kqcc beat gcc and clang at `-O0` on all five inputs in both runs. It beat
+tcc on Return 42 and the generated program twice, and on stdio only in B.
+In A stdio took 0.1 ms longer, so the goal of three inputs in both runs
+is missed. Lua takes 47% and SQLite 76% longer than with tcc. Compared
+with step 76, kqcc needs 9–22% less time on every input.
+
+Three things differ from step 76. kqcc is a static executable, as in the
+v0.2.0 release. The serial runs used CPU 4 while the
+[project builds](#step-99-performance-review) ran on other cores. tcc
+found its files through a patched copy of `benchmark.py`, as before.
+
+#### Step 83 Incremental builds
+
+Unchanged builds of Git, Redis and BusyBox took 84.3–87.5% less time than
+clean ones, and builds after an edit of one source 82.3–87.2% less. In
+step 76 these were 69–72% and 68–71%. After an edit of a shared header,
+Git took 3.9% and 3.7% longer than a clean build, BusyBox 7.3% and 5.1%
+longer, and Redis about 19% less. v0.1.0 needed 19–26% longer on Git
+and BusyBox.
+
+Two goals are missed: Redis by less than a percentage point on unchanged
+builds, and BusyBox on header edits. After such an edit nearly all of
+BusyBox's objects change, so what remains is the cost of checking and
+writing the cache.
+
+[Step 99](#step-99-performance-review) has the table. Object bytes,
+diagnostics and dependency files matched clean builds in every case.
+
+#### Step 99 Performance review
+
+Two runs of `large_programs.py --measure -j2` with revision `9c67928`,
+with one warm-up and eight timed rounds each, as in
+[step 76](#step-76-release-baselines). Each project had its own core.
+Times are median seconds with the range in parentheses. Change is relative
+to the clean build of the same run, peak memory is in MiB.
+
+| Project | Run | Build | Median (range) | Change | Peak RSS | Cache MB | Reused functions |
+|---|---|---|---:|---:|---:|---:|---:|
+| Git | A | clean | 5.410 (5.294–5.709) | +0.0% | 16.68 | 0.00 | 0 |
+| Git | A | populate cache | 6.156 (5.896–6.353) | +13.8% | 21.00 | 206.49 | 0 |
+| Git | A | unchanged | 0.676 (0.656–0.879) | -87.5% | 5.14 | 206.49 | 0 |
+| Git | A | source edit | 0.692 (0.680–0.770) | -87.2% | 16.57 | 206.49 | 243 |
+| Git | A | header edit | 5.619 (5.506–5.861) | +3.9% | 19.16 | 206.49 | 66,189 |
+| Git | B | clean | 5.230 (5.131–5.474) | +0.0% | 16.68 | 0.00 | 0 |
+| Git | B | populate cache | 6.012 (5.752–6.117) | +15.0% | 21.00 | 206.49 | 0 |
+| Git | B | unchanged | 0.666 (0.648–0.704) | -87.3% | 5.14 | 206.49 | 0 |
+| Git | B | source edit | 0.684 (0.670–0.721) | -86.9% | 16.57 | 206.49 | 243 |
+| Git | B | header edit | 5.425 (5.329–5.676) | +3.7% | 19.16 | 206.49 | 66,189 |
+| Redis | A | clean | 1.246 (1.232–1.289) | +0.0% | 22.67 | 0.00 | 0 |
+| Redis | A | populate cache | 1.403 (1.378–1.433) | +12.6% | 25.07 | 53.59 | 0 |
+| Redis | A | unchanged | 0.196 (0.190–0.201) | -84.3% | 10.80 | 53.60 | 0 |
+| Redis | A | source edit | 0.221 (0.215–0.231) | -82.3% | 26.86 | 53.60 | 260 |
+| Redis | A | header edit | 1.024 (1.013–1.157) | -17.8% | 27.11 | 53.62 | 6,027 |
+| Redis | B | clean | 1.282 (1.227–1.476) | +0.0% | 22.68 | 0.00 | 0 |
+| Redis | B | populate cache | 1.398 (1.378–1.594) | +9.0% | 25.07 | 53.59 | 0 |
+| Redis | B | unchanged | 0.195 (0.190–0.203) | -84.8% | 10.80 | 53.60 | 0 |
+| Redis | B | source edit | 0.221 (0.216–0.230) | -82.8% | 26.86 | 53.60 | 260 |
+| Redis | B | header edit | 1.025 (1.004–1.066) | -20.0% | 27.11 | 53.62 | 6,027 |
+| BusyBox | A | clean | 7.131 (7.033–7.278) | +0.0% | 32.22 | 0.00 | 0 |
+| BusyBox | A | populate cache | 7.786 (7.729–8.185) | +9.2% | 38.45 | 154.39 | 0 |
+| BusyBox | A | unchanged | 0.969 (0.953–1.011) | -86.4% | 6.75 | 154.40 | 0 |
+| BusyBox | A | source edit | 1.023 (0.986–1.095) | -85.7% | 20.93 | 154.40 | 325 |
+| BusyBox | A | header edit | 7.653 (7.425–7.903) | +7.3% | 38.42 | 154.40 | 17,872 |
+| BusyBox | B | clean | 6.881 (6.790–6.942) | +0.0% | 32.22 | 0.00 | 0 |
+| BusyBox | B | populate cache | 7.559 (7.475–7.607) | +9.9% | 38.46 | 154.39 | 0 |
+| BusyBox | B | unchanged | 0.976 (0.958–0.990) | -85.8% | 6.75 | 154.40 | 0 |
+| BusyBox | B | source edit | 0.997 (0.983–1.019) | -85.5% | 20.93 | 154.40 | 325 |
+| BusyBox | B | header edit | 7.229 (7.146–7.372) | +5.1% | 38.42 | 154.40 | 17,872 |
+
+Every goal and its result:
+
+| Goal | Run A | Run B | Met |
+|---|---:|---:|---|
+| Git unchanged, at least 85% less | 87.5% | 87.3% | yes |
+| Redis unchanged, at least 85% less | 84.3% | 84.8% | no |
+| BusyBox unchanged, at least 85% less | 86.4% | 85.8% | yes |
+| Git source edit, at least 80% less | 87.2% | 86.9% | yes |
+| Redis source edit, at least 80% less | 82.3% | 82.8% | yes |
+| BusyBox source edit, at least 80% less | 85.7% | 85.5% | yes |
+| Git header edit, at most 5% more | 3.9% | 3.7% | yes |
+| Redis header edit, at most 5% more | −17.8% | −20.0% | yes |
+| BusyBox header edit, at most 5% more | 7.3% | 5.1% | no |
+| Faster than tcc on three of five inputs | 2 | 3 | no |
+| Faster than gcc and clang on all five | 5 | 5 | yes |
+
+Separate reviews of the changes since v0.1.0 covered caches, expressions,
+GNU C, diagnostics, the linker and the preprocessor. They reported 35
+problems, and all but two were real as described. The
+[changelog](CHANGELOG.md) lists the fixes under "Fixed". Independent
+tests of those fixes found three regressions, which were fixed too.
+
+The complete test suite passes with stable Rust and 1.85. Objects of the
+three projects are the same as before the fixes. 4,000 cached builds
+after random edits matched clean ones, and 1,000 more random programs
+matched gcc and clang. The fixes made stdio 1% slower and large files less than that.
+`tools/compression.py` was not run because the zlib and bzip2 sources
+were not on the machine.
 
 #### Step 17 benchmarks
 
