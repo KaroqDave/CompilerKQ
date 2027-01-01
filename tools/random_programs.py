@@ -94,6 +94,7 @@ static enum Mode mode = {rng.choice(["OFF", "ON"])};
 #define TAIL(a, ...) (int[]){{a, ##__VA_ARGS__}}
 static struct Mask {{ int n; int values[]; }} mask = {{ 2, {{ 1, 2 }} }};
 static void checked(int ok) {{ if (!ok) return exit(1); }}
+__attribute__(({rng.choice(['hot', 'cold, const', 'visibility("default")', 'noclone'])}))
 static Word inline scramble(Word x) {{ return (x << {shift}) ^ (x >> {64 - shift}); }}
 static int fold(int n, ...) {{
     va_list ap;

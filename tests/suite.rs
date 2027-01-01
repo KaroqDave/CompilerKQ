@@ -1744,6 +1744,36 @@ fn incremental_parsing_validates_declarations_and_replays_references() {
     check_incremental_object(&dir, 3);
 }
 
+#[test]
+fn command_line_macros_can_be_redefined_with_a_warning() {
+    let dir = incremental_dir("redefined-macro");
+    let header = "#define MODE\n#define SAME 1\n#define VALUE 5\n";
+    fs::write(dir.join("config.h"), header).unwrap();
+    let source =
+        "#include \"config.h\"\n#define VALUE 5\nint main(void) { return VALUE MODE + SAME; }\n";
+    fs::write(dir.join("input.c"), source).unwrap();
+    let args = ["-DMODE", "-DSAME", "-DVALUE=3", "input.c"];
+    let clean = driver(&dir, &args);
+    assert!(clean.status.success(), "{}", text(&clean.stderr));
+    assert_eq!(
+        text(&clean.stderr),
+        "config.h:1: warning: redefinition of predefined or command-line macro 'MODE'\n\
+         config.h:3: warning: redefinition of predefined or command-line macro 'VALUE'\n"
+    );
+    assert_eq!(run_program(&dir.join("a.out")).status.code(), Some(6));
+    for _ in 0..2 {
+        let mut cached = args.to_vec();
+        cached.extend(["-c", "--incremental", "cache"]);
+        let cached = driver(&dir, &cached);
+        assert!(cached.status.success());
+        assert_eq!(text(&cached.stderr), text(&clean.stderr));
+    }
+    // A second change is still an error.
+    fs::write(dir.join("input.c"), "#define MODE 2\n#define MODE 3\n").unwrap();
+    let twice = driver(&dir, &["-DMODE", "-c", "input.c"]);
+    assert!(text(&twice.stderr).contains("error: redefinition of macro 'MODE'"));
+}
+
 // A cached build must agree with a clean one after each edit, whether the
 // edit changes an extension or only moves the functions that use it.
 #[test]

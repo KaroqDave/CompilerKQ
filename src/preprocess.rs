@@ -458,6 +458,8 @@ impl<'a> Preprocessor<'a> {
             "__LP64__ 1",
             "_LP64 1",
             "__KQCC__ 1",
+            // The parser only sees attributes that have to change something.
+            "__attribute__(ignored)",
             // Match glibc before BusyBox installs its empty fallback.
             "__restrict restrict",
             // Let glibc declare the C prototype and the ELF name separately.
@@ -543,6 +545,7 @@ impl<'a> Preprocessor<'a> {
                 return Err(Failure::at(loc, "expected a macro name after -U"));
             }
         }
+        self.macros.finish_predefined();
         Ok(())
     }
 
@@ -885,7 +888,16 @@ impl<'a> Preprocessor<'a> {
                     .ok_or_else(|| Failure::at(loc, "#endif without #if"))?;
             }
             _ if !active => {}
-            "define" => self.macros.define(args, loc, frame.system)?,
+            "define" => {
+                if self.macros.define(args, loc, frame.system)? {
+                    self.warnings.push(format!(
+                        "{}:{}: warning: redefinition of predefined or command-line macro '{}'",
+                        frame.filename,
+                        i64::from(loc.line) + frame.delta,
+                        args[0].text
+                    ));
+                }
+            }
             "undef" => self.macros.undef(identifier()?),
             "include" | "include_next" => {
                 let (name, quoted) = self.header(args, &builtins, loc)?;
