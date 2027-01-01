@@ -285,17 +285,21 @@ fn append(out: &mut Vec<u8>, value: &[u8]) {
 
 // A concurrent writer may already have published a new update. Check
 // the trailer on the same open file before reading a possibly stale payload.
-fn read_changes(path: &Path, base_sum: &[u8], changes: &mut Vec<u8>) -> io::Result<()> {
-    let file = fs::File::open(path)?;
+// Return whether there is an update at all.
+fn read_changes(path: &Path, base_sum: &[u8], changes: &mut Vec<u8>) -> io::Result<bool> {
+    let file = match fs::File::open(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        file => file?,
+    };
     let Some(len) = file.metadata()?.len().checked_sub(8) else {
-        return Ok(());
+        return Ok(true);
     };
     let mut sum = [0; 8];
     file.read_exact_at(&mut sum, len)?;
     if sum == base_sum {
         file.take(len).read_to_end(changes)?;
     }
-    Ok(())
+    Ok(true)
 }
 
 fn decode<'a>(bytes: &'a [u8], header: &[u8], base: &'a [u8]) -> Option<Snapshot<'a>> {
@@ -359,10 +363,9 @@ impl<'a> Cache<'a> {
         let path = dir.join(format!("{id:016x}.kqcc"));
         let [base, changes] = buffers;
         let pending = header(MAGIC)?;
-        let present = path.is_file();
-        if present {
-            *base = fs::read(&path)?;
-        }
+        let found = crate::cache::read(&path)?;
+        let present = found.is_some();
+        *base = found.unwrap_or_default();
         drop(read);
         let unpack = |bytes, base| {
             Metric::CacheDecode.time(|| {
@@ -379,12 +382,12 @@ impl<'a> Cache<'a> {
         };
         let read = Metric::CacheRead.start();
         let update = path.with_extension("changes");
-        let changes = if !snapshot.entries.is_empty() && update.is_file() {
-            read_changes(&update, &base[base.len() - 8..], changes)?;
-            drop(read);
+        let updated = !snapshot.entries.is_empty()
+            && read_changes(&update, &base[base.len() - 8..], changes)?;
+        drop(read);
+        let changes = if updated {
             unpack(changes, snapshot.declarations)
         } else {
-            drop(read);
             Snapshot::default()
         };
         let declarations = Vec::with_capacity(snapshot.declarations.len() + 1024);

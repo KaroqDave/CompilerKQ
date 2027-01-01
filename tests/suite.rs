@@ -2472,6 +2472,58 @@ fn cache_limit_removes_the_least_recently_used_sources() {
     assert_eq!(cache_files(&dir), ["kqcc-usage"]);
 }
 
+// An entry can vanish between any two steps of a build.
+#[test]
+fn vanishing_cache_entries_are_misses() {
+    let dir = incremental_dir("cache-vanish");
+    let source = |n: usize| {
+        let mut text = String::new();
+        for i in 0..40 {
+            text.push_str(&format!("int f{i}(int x) {{ return x * {i} + 1; }}\n"));
+        }
+        text + &format!("int main(void) {{ return {n}; }}\n")
+    };
+    // The second build adds a file of changes to the first.
+    for n in 0..2 {
+        fs::write(dir.join("a.c"), source(n)).unwrap();
+        let result = driver(&dir, &["--incremental", "cache", "a.c"]);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+    }
+    let names = cache_files(&dir);
+    assert_eq!(names.len(), 2, "{names:?}");
+    let saved = dir.join("saved");
+    let _ = fs::remove_dir_all(&saved);
+    fs::rename(dir.join("cache"), &saved).unwrap();
+    fs::create_dir(dir.join("cache")).unwrap();
+    // Large enough for --cache-limit to fold it.
+    fs::write(saved.join("kqcc-usage"), "1 1\n".repeat(20_000)).unwrap();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let results = std::thread::scope(|scope| {
+        for name in names.iter().map(String::as_str).chain(["kqcc-usage"]) {
+            let (from, to) = (saved.join(name), dir.join("cache").join(name));
+            let done = &done;
+            scope.spawn(move || {
+                while !done.load(Ordering::Relaxed) {
+                    let _ = fs::hard_link(&from, &to);
+                    let _ = fs::remove_file(&to);
+                }
+            });
+        }
+        let results = (2..150)
+            .map(|n| {
+                fs::write(dir.join("a.c"), source(n)).unwrap();
+                let limit = ["--incremental", "cache", "--cache-limit", "1G"];
+                driver(&dir, &[&limit[..], &["a.c"]].concat())
+            })
+            .collect::<Vec<_>>();
+        done.store(true, Ordering::Relaxed);
+        results
+    });
+    for result in results {
+        assert!(result.status.success(), "{}", text(&result.stderr));
+    }
+}
+
 // Clean up constantly while other processes use the same directory.
 #[test]
 fn cache_cleanup_is_safe_during_concurrent_builds() {

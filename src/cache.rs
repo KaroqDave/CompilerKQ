@@ -45,6 +45,15 @@ pub fn header(magic: &[u8]) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Read a file that another build or a cleanup can remove at any time.
+pub fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 pub fn write(inputs: &InputFiles, kind: &str, path: &Path, bytes: &[u8]) -> Result<(), String> {
     let write = || crate::write_output(inputs, path, bytes, crate::Output::Cache);
     write()
