@@ -396,13 +396,18 @@ impl<'a> Parser<'a, '_> {
                 0
             };
             if let Some(&(_, ty)) = self.tags[start..].iter().rev().find(|e| e.0 == name) {
-                if definition || !ty.integer() {
+                let forward = definition && self.forward_enums.contains(name);
+                if definition && !forward || !ty.integer() {
                     return Err(Error::at(t.start, "conflicting enum tag"));
                 }
-                return Ok(ty);
-            }
-            if !definition {
-                return Err(Error::at(t.start, "unknown enum tag"));
+                if !definition {
+                    return Ok(ty);
+                }
+            } else if !definition {
+                // GNU C: the type of most enums. Check it at the definition.
+                self.tags.push((name, Ty::UINT));
+                self.forward_enums.insert(name);
+                return Ok(Ty::UINT);
             }
         } else if !definition {
             return Err(self.unexpected("an enum name or '{'"));
@@ -449,7 +454,14 @@ impl<'a> Parser<'a, '_> {
             }
         }
         if let Some(t) = tag {
-            self.tags.push((self.text(t), ty));
+            let name = self.text(t);
+            if self.forward_enums.remove(name) && ty != Ty::UINT {
+                return Err(Error::at(
+                    t.start,
+                    "an enum used before its definition must have type unsigned int",
+                ));
+            }
+            self.tags.push((name, ty));
         }
         Ok(ty)
     }
@@ -545,6 +557,9 @@ impl<'a> Parser<'a, '_> {
         use TokenKind::*;
         let token = self.bump()?;
         let union = token.kind == KwUnion;
+        let pragma = self.tok.kind == KwOther
+            && self.lexer.bytes(self.tok) == crate::preprocess::PACKED
+            && self.bump().is_ok();
         let (packed, requested) = self.record_attribute(ast)?;
         let pos = token.start;
         let ty = if self.tok.kind == Ident {
@@ -739,7 +754,7 @@ impl<'a> Parser<'a, '_> {
         if end.div_ceil(8).next_multiple_of(u64::from(align)) > i32::MAX as u64 {
             return Err(Error::at(pos, "struct is too large"));
         }
-        if tail_packed || packed {
+        if tail_packed || packed || pragma {
             if let Some(start) = aligned_field {
                 return Err(Error::at(
                     start,

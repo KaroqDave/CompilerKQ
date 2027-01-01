@@ -202,6 +202,30 @@ fn preprocessing_preserves_unsupported_attributes() {
 }
 
 #[test]
+fn expanded_text_keeps_packed_records() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("expanded_pack");
+    fs::create_dir_all(&dir).unwrap();
+    let source = "\
+#pragma pack(push, 1)
+struct a { char c; int n; }; union b { struct a a; long n; } b = {{1, 2}};
+#pragma pack(pop)
+struct c { char c; int n; } c = {3, 4};
+_Pragma(\"pack(1)\") struct d { char c; int n; } d = {5, 6};
+";
+    fs::write(dir.join("input.c"), source).unwrap();
+    for args in [
+        ["-E", "input.c", "-o", "expanded.c"],
+        ["-c", "input.c", "-o", "direct.o"],
+        ["-c", "expanded.c", "-o", "expanded.o"],
+    ] {
+        let result = driver(&dir, &args);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+    }
+    let direct = fs::read(dir.join("direct.o")).unwrap();
+    assert_eq!(direct, fs::read(dir.join("expanded.o")).unwrap());
+}
+
+#[test]
 fn expanded_text_and_direct_tokens_produce_the_same_object() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("token_boundaries");
     fs::create_dir_all(&dir).unwrap();
@@ -1833,6 +1857,14 @@ fn incremental_builds_follow_edits_to_gnu_extensions() {
         (
             "int f(int n) { switch (n) { case 1 ... 5: return 1; } return 0; }",
             "int f(int n) { switch (n) { case 1 ... 6: return 1; } return 0; }",
+        ),
+        (
+            "#pragma pack(1)\nstruct s { char a; int b; };\nint f(struct s *s) { return s->b; }",
+            "#pragma pack()\nstruct s { char a; int b; };\nint f(struct s *s) { return s->b; }",
+        ),
+        (
+            "enum e; int f(enum e *p); enum e { A, B }; int g(void) { return B; }",
+            "enum e; int f(enum e *p); enum e { A, C, B }; int g(void) { return B; }",
         ),
         (
             "typedef int T; int f(long a, T *r) { return __builtin_add_overflow(a, 1, r); }",

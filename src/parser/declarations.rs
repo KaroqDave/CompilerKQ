@@ -46,6 +46,9 @@ enum Declarator {
     RuntimeType,
 }
 
+/// A page, to which both linkers align segments.
+const STATIC_ALIGNMENT: u32 = 4096;
+
 #[derive(Default)]
 struct Parameters {
     bindings: Vec<(Ty, u32, Option<usize>)>,
@@ -63,6 +66,7 @@ pub struct HeaderTypes<'a> {
     incomplete: Vec<Ty>,
     tags: Vec<(&'a str, Ty)>,
     names: specifiers::Names<'a>,
+    forward_enums: HashSet<&'a str>,
     declarators: Declarators,
 }
 
@@ -88,6 +92,7 @@ impl<'a> HeaderTypes<'a> {
         let mut parser = Parser::with_types(lexer, tok, types);
         parser.tags = std::mem::take(&mut self.tags);
         parser.names = std::mem::take(&mut self.names);
+        parser.forward_enums = std::mem::take(&mut self.forward_enums);
         parser.declarators = std::mem::take(&mut self.declarators);
         let accepted = matches!(parser.next_function(&mut self.ast, None), Ok(None));
         if !accepted {
@@ -101,6 +106,7 @@ impl<'a> HeaderTypes<'a> {
         self.types = Some(parser.types);
         self.tags = parser.tags;
         self.names = parser.names;
+        self.forward_enums = parser.forward_enums;
         accepted
     }
 }
@@ -159,8 +165,12 @@ impl<'a> Parser<'a, '_> {
                 continue;
             }
 
+            let mut leading = 1;
             if !self.starts_type() {
-                return Err(self.unexpected("a function"));
+                leading = self.object_alignment(ast, STATIC_ALIGNMENT)?;
+                if leading == 1 || !self.starts_type() {
+                    return Err(self.unexpected("a function"));
+                }
             }
             let mut spec = Storage::default();
             let base = self.specifiers(ast, Some(&mut spec))?;
@@ -187,6 +197,12 @@ impl<'a> Parser<'a, '_> {
                     trace.borrow_mut().name(self.text(token));
                 }
                 let is_function = matches!(self.types[ty].kind, Kind::Function(_));
+                if leading > 1 && (is_function || typedef) {
+                    return Err(Error::at(
+                        token.start,
+                        "this alignment attribute requires an object",
+                    ));
+                }
                 spec.check_function(is_function, token.start)?;
                 if !typedef {
                     self.file_name(token, storage == Some(TokenKind::KwStatic))?;
@@ -232,7 +248,7 @@ impl<'a> Parser<'a, '_> {
                         return Err(self.unexpected("'{' or ';'"));
                     }
                 } else {
-                    let align = self.object_alignment(ast)?;
+                    let align = self.object_alignment(ast, STATIC_ALIGNMENT)?.max(leading);
                     let name = self.text(token);
                     let align = self.global_alignment(token, align)?;
                     self.check_thread(token, spec.thread)?;
@@ -286,7 +302,7 @@ impl<'a> Parser<'a, '_> {
         Ok(old.max(align))
     }
 
-    fn object_alignment(&mut self, ast: &mut Ast) -> Result<u32, Error> {
+    fn object_alignment(&mut self, ast: &mut Ast, max: u32) -> Result<u32, Error> {
         use TokenKind::*;
         if self.tok.kind != Ident || self.text(self.tok) != "__attribute__" {
             return Ok(1);
@@ -298,7 +314,7 @@ impl<'a> Parser<'a, '_> {
             return Err(self.unexpected("an object alignment attribute"));
         }
         self.bump()?;
-        let align = self.alignment_value(ast, 16)?;
+        let align = self.alignment_value(ast, max)?;
         self.expect(RParen, "')'")?;
         self.expect(RParen, "')'")?;
         Ok(align)
@@ -1068,7 +1084,7 @@ impl<'a> Parser<'a, '_> {
                 if !self.globals.contains_key(name) {
                     self.block_only.insert(name);
                 }
-                let align = self.object_alignment(ast)?;
+                let align = self.object_alignment(ast, STATIC_ALIGNMENT)?;
                 self.global_alignment(token, align)?;
                 self.check_thread(token, storage.thread)?;
                 self.declare_object(token, ty, false, storage.thread)?;
@@ -1077,7 +1093,8 @@ impl<'a> Parser<'a, '_> {
             } else if let Kind::Vla(_, size) = self.types[ty].kind {
                 self.allocate_vla(ast, token, ty, size)?;
             } else {
-                let align = self.object_alignment(ast)?;
+                let max = if persistent { STATIC_ALIGNMENT } else { 16 };
+                let align = self.object_alignment(ast, max)?;
                 if !storage.thread {
                     self.object(ast, Some(token), ty, token.start, persistent, align)?;
                 } else if persistent {

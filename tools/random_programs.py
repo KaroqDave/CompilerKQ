@@ -76,6 +76,7 @@ class Generator:
         shared_op = rng.choice(["+=", "-=", "&=", "|=", "^=", "="])
         overflow = rng.choice(["add", "sub", "mul"])
         narrow = rng.choice(["signed char", "unsigned short", "int", "unsigned", "long", "Word"])
+        squeezed = rng.choice(["short", "int", "Word", "double"])
         thread = rng.choice(["__thread", "_Thread_local"])
         wide_type, wide_text = rng.choice([
             ("int", 'L"é—" "b"'), ("unsigned", 'U"\\x12345\\n🌍"'),
@@ -91,6 +92,9 @@ typedef unsigned long long Word;
 union Choice {{ Word wide; double real; }};
 struct __attribute__((aligned(64))) Pending {{ Word n; }};
 static struct Pending pending[2];
+#pragma pack(push, 1)
+struct Squeezed {{ unsigned char tag; {squeezed} value; struct {{ char c; Word w; }} inner; }};
+#pragma pack(pop)
 struct PackedEntry {{ unsigned char tag; Word value __attribute__((packed)); }};
 struct Parts {{ unsigned low : {bits}; signed long high : 7; Word part : {wide}; }};
 enum Mode {{ OFF, ON }};
@@ -184,6 +188,8 @@ done:
     int (*row)[cols] = (int (*)[cols])matrix + rows - 1;
     (*row)[cols - 1] = n & 255;
     n += sizeof(matrix) + matrix[rows - 1][cols - 1];
+    struct Squeezed squeezed = {{1, word & 1023, {{2, word}}}};
+    n += sizeof(squeezed) + (int)squeezed.value + (squeezed.inner.w == word);
     struct PackedEntry entries[2] = {{{{1, word}}, {{2, scramble(word)}}}};
     unsigned long mask = ({{ unsigned long bit = {shift}; 1UL << bit; }});
     n += __builtin_clzl((entries[{index % 2}].value >> {shift}) | mask);

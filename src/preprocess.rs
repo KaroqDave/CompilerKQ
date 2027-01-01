@@ -92,7 +92,12 @@ struct Output {
     aliases: Vec<crate::types::Ty>,
     locations: Vec<(u32, Loc)>,
     last_line: Option<u32>,
+    packed: bool,
 }
+
+/// Follows the keyword of each record while `#pragma pack(1)` is active. No
+/// source token has this spelling, and it can only affect a definition.
+pub const PACKED: &[u8] = b"#pragma pack";
 
 impl Output {
     fn position(&self) -> u32 {
@@ -145,6 +150,16 @@ impl Output {
                 start: self.position(),
                 len: spelling.len() as u32,
             });
+            if self.packed && matches!(kind, TokenKind::KwStruct | TokenKind::KwUnion) {
+                self.bytes.extend_from_slice(spelling);
+                self.tokens.push(lexer::Token {
+                    kind: TokenKind::KwOther,
+                    start: self.position(),
+                    len: PACKED.len() as u32,
+                });
+                self.bytes.extend_from_slice(PACKED);
+                return Ok(());
+            }
         }
         self.bytes.extend_from_slice(spelling);
         Ok(())
@@ -326,6 +341,7 @@ pub struct Preprocessor<'a> {
     rescan: macros::Rescan,
     macros: Macros,
     once: HashSet<PathBuf>,
+    packs: Vec<bool>,
     guards: HashMap<PathBuf, Spelling>,
     local_headers: HashMap<PathBuf, Rc<Text>>,
     found_headers: std::cell::RefCell<HashMap<String, (PathBuf, bool)>>,
@@ -416,6 +432,7 @@ impl<'a> Preprocessor<'a> {
             rescan: macros::Rescan::default(),
             macros: Macros::default(),
             once: HashSet::default(),
+            packs: Vec::new(),
             guards: HashMap::default(),
             local_headers: HashMap::default(),
             found_headers: Default::default(),
@@ -601,7 +618,39 @@ impl<'a> Preprocessor<'a> {
         canonical
     }
 
-    fn pragma(&mut self, text: &str, loc: Loc) -> Result<(), Failure> {
+    /// Only byte alignment has a counterpart in the parser.
+    fn pack(&mut self, text: &str, loc: Loc, raw: bool) -> Result<(), Failure> {
+        let packed = &mut self.output.packed;
+        let args: String = text.split_whitespace().collect();
+        match args.as_str() {
+            "()" => *packed = false,
+            "(1)" => *packed = true,
+            "(push)" => self.packs.push(*packed),
+            "(push,1)" => self.packs.push(std::mem::replace(packed, true)),
+            "(pop)" => {
+                *packed = self
+                    .packs
+                    .pop()
+                    .ok_or_else(|| Failure::at(loc, "#pragma pack(pop) without a push"))?;
+            }
+            _ => {
+                return Err(Failure::at(
+                    loc,
+                    "only #pragma pack with an alignment of 1 is supported",
+                ));
+            }
+        }
+        if raw {
+            let out = &mut self.output;
+            if out.last_line.take().is_some() {
+                out.bytes.push(b'\n');
+            }
+            out.bytes.extend(format!("#pragma pack{args}\n").bytes());
+        }
+        Ok(())
+    }
+
+    fn pragma(&mut self, text: &str, loc: Loc, raw: bool) -> Result<(), Failure> {
         // Comments inside the string of an _Pragma survive line scanning.
         let mut text = text.trim_start();
         while let Some(comment) = text.strip_prefix("/*") {
@@ -616,7 +665,8 @@ impl<'a> Preprocessor<'a> {
                 let path = PathBuf::from(&self.files[loc.file as usize].name);
                 self.once.insert(self.once_path(&path));
             }
-            "pack" | "ms_struct" | "scalar_storage_order" => {
+            "pack" => self.pack(&text["pack".len()..], loc, raw)?,
+            "ms_struct" | "scalar_storage_order" => {
                 return Err(Failure::at(loc, format!("#pragma {name} is not supported")));
             }
             _ => {}
@@ -733,7 +783,7 @@ impl<'a> Preprocessor<'a> {
                 if open.kind != TokenKind::LParen || close.kind != TokenKind::RParen {
                     return Err(invalid());
                 }
-                self.pragma(value, token.loc)?;
+                self.pragma(value, token.loc, raw)?;
             } else if frame.system && !raw {
                 self.headers.feed(token, &mut self.output)?;
             } else {
@@ -756,7 +806,7 @@ impl<'a> Preprocessor<'a> {
                     input.stop_recording(source, &frame.aliases);
                 }
             }
-            let include = crate::stats::time_directive(|| self.directive(&mut frame))?;
+            let include = crate::stats::time_directive(|| self.directive(&mut frame, raw))?;
             if let Some(recorder) = &mut frame.input.recorder {
                 recorder.directive_done(&self.macros);
             }
@@ -765,7 +815,8 @@ impl<'a> Preprocessor<'a> {
             self.stack.push(frame);
             if let Some(mut child) = include {
                 // Lookup, guard, once and depth checks have already run.
-                if !raw && self.rescan.idle() {
+                // Recorded tokens lack the markers of an active pack.
+                if !raw && self.rescan.idle() && !self.output.packed {
                     let contents = &self.files[child.input.file as usize].contents;
                     child.input.recorder = contents.recorder();
                     let once = contents.replay(
@@ -813,7 +864,7 @@ impl<'a> Preprocessor<'a> {
         Ok(())
     }
 
-    fn directive(&mut self, frame: &mut Frame) -> Result<Option<Frame>, Failure> {
+    fn directive(&mut self, frame: &mut Frame, raw: bool) -> Result<Option<Frame>, Failure> {
         let path = &frame.path;
         let line = &frame.input.line;
         if line.len() == 1 {
@@ -949,7 +1000,7 @@ impl<'a> Preprocessor<'a> {
                 i64::from(loc.line) + frame.delta,
                 spell(args)
             )),
-            "pragma" => self.pragma(&spell(args), loc)?,
+            "pragma" => self.pragma(&spell(args), loc, raw)?,
             "line" => {
                 let args = self.macros.expand(args.to_vec(), &builtins)?;
                 let number = args
