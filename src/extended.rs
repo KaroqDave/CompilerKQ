@@ -45,6 +45,10 @@ impl Extended {
         })
     }
 
+    fn nan(self) -> bool {
+        self.sign_exp & !SIGN == !SIGN && self.significand << 1 != 0
+    }
+
     pub fn negated(mut self) -> Self {
         self.sign_exp ^= SIGN;
         self
@@ -105,6 +109,10 @@ impl Extended {
             BinaryOp::Mul => calculate!("fmulp"),
             BinaryOp::Div => calculate!("fdivp"),
             _ => return None,
+        }
+        // As for double, gcc folds an invalid operation to a positive NaN.
+        if result.nan() && !self.nan() && !rhs.nan() {
+            result.sign_exp &= !SIGN;
         }
         Some(result)
     }

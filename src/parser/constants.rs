@@ -49,7 +49,7 @@ impl Value {
                 (Extended(n), _) => n.rounded(width == Width::Float),
                 (Address(..), _) => return None,
             };
-            return n.is_finite().then_some(Floating(n));
+            return Some(Floating(n));
         }
         if width == Width::Pointer {
             return match self {
@@ -60,6 +60,8 @@ impl Value {
         }
         let n = match self {
             Integer(n) => n,
+            // A Rust cast would turn a NaN into zero.
+            Floating(n) if n.is_nan() => return None,
             Floating(n) => n as i128,
             Extended(n) => n.integer()?,
             Address(None, n) => i128::from(n),
@@ -226,7 +228,8 @@ fn integer_op(op: BinaryOp, a: i128, b: i128, width: Width) -> Option<Value> {
 
 fn float_op<T>(op: BinaryOp, a: T, b: T) -> Option<Value>
 where
-    T: PartialOrd
+    T: Copy
+        + PartialOrd
         + Into<f64>
         + std::ops::Add<Output = T>
         + std::ops::Sub<Output = T>
@@ -248,7 +251,14 @@ where
         _ => return None,
     }
     .into();
-    result.is_finite().then_some(Value::Floating(result))
+    // An invalid operation yields a negative NaN on x86. gcc folds it to a
+    // positive one, and printf shows the sign.
+    let invalid = result.is_nan() && !a.into().is_nan() && !b.into().is_nan();
+    Some(Value::Floating(if invalid {
+        f64::from_bits(0x7ff8 << 48)
+    } else {
+        result
+    }))
 }
 
 fn pointer_op(op: BinaryOp, symbol: Option<DataRef>, offset: i64, rhs: Value) -> Option<Value> {
