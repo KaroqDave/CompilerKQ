@@ -157,13 +157,15 @@ impl Preprocessor<'_> {
     // The file and line that a source position claims to be at.
     fn presumed(&self, loc: Loc) -> (&str, u32) {
         let src = &self.files[loc.file as usize];
-        src.remaps
-            .iter()
-            .rev()
-            .find(|r| r.0 <= loc.line)
-            .map_or((src.name.as_str(), loc.line), |(start, number, name)| {
-                (name.as_str(), number + (loc.line - start))
-            })
+        // Line tables ask for every statement, and generated files can have
+        // a directive for each.
+        match src.remaps.partition_point(|r| r.0 <= loc.line) {
+            0 => (&src.name, loc.line),
+            i => {
+                let (start, number, name) = &src.remaps[i - 1];
+                (name, number + (loc.line - start))
+            }
+        }
     }
 
     fn lines(&self, rows: &[(usize, u32)]) -> crate::dwarf::Lines {
