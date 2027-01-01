@@ -279,16 +279,22 @@ fn pointer_op(op: BinaryOp, symbol: Option<DataRef>, offset: i64, rhs: Value) ->
         }
         return None;
     }
+    // Generated code compares whole addresses as unsigned. An offset from
+    // a symbol can be negative.
+    let order = match symbol {
+        None => (offset as u64).cmp(&(right as u64)),
+        Some(_) => offset.cmp(&right),
+    };
     Some(match op {
         PtrDiff(size) => {
             Value::Integer(i128::from(offset.checked_sub(right)?).checked_div(size.into())?)
         }
         PtrEq => Value::boolean(offset == right),
         PtrNe => Value::boolean(offset != right),
-        PtrLt => Value::boolean(offset < right),
-        PtrLe => Value::boolean(offset <= right),
-        PtrGt => Value::boolean(offset > right),
-        PtrGe => Value::boolean(offset >= right),
+        PtrLt => Value::boolean(order.is_lt()),
+        PtrLe => Value::boolean(order.is_le()),
+        PtrGt => Value::boolean(order.is_gt()),
+        PtrGe => Value::boolean(order.is_ge()),
         _ => return None,
     })
 }
