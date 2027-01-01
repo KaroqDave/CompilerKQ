@@ -623,6 +623,24 @@ impl Expansion<'_> {
         Cow::Owned(plain)
     }
 
+    // Without hints, an argument or replacement loses the blanks at both ends.
+    // Its first token then takes the blank of what it replaces. Hints must not
+    // bring the others back.
+    fn trim(&self, items: &mut [Item]) {
+        if self.macros.notes.is_none() {
+            return;
+        }
+        for item in items.iter_mut() {
+            item.token.space = false;
+            if !is_hint(item) {
+                break;
+            }
+        }
+        for item in items.iter_mut().rev().take_while(|item| is_hint(item)) {
+            item.token.space = false;
+        }
+    }
+
     fn charge(&mut self, loc: Loc, bytes: usize) -> Result<(), Failure> {
         self.remaining = self
             .remaining
@@ -728,10 +746,19 @@ impl Expansion<'_> {
                 let next = pending.last().or(state.lookahead.as_ref());
                 if next.is_none_or(|t| t.token.kind != TokenKind::LParen) {
                     if next.is_some_and(is_hint) {
-                        // The '(' can still follow.
+                        // The '(' can still follow. Move the hint before the
+                        // name, but leave its blank where it is.
                         let hint = pending.pop().or_else(|| state.lookahead.take());
+                        let mut hint = hint.expect("a hint follows");
+                        if pending.is_empty() {
+                            state.lookahead = source()?;
+                        }
+                        if let Some(next) = pending.last_mut().or(state.lookahead.as_mut()) {
+                            next.token.space |= hint.token.space;
+                        }
+                        hint.token.space = false;
                         pending.push(item);
-                        pending.extend(hint);
+                        pending.push(hint);
                         continue;
                     }
                     return Ok(Some(item));
@@ -777,6 +804,7 @@ impl Expansion<'_> {
             let start = pending.len();
             self.substitute(def, arguments, &item, depth, pending)?;
             let replacement = &mut pending[start..];
+            self.trim(replacement);
             if let Some(first) = replacement.first_mut() {
                 first.token.space = item.token.space;
                 replacement.reverse();
@@ -980,6 +1008,7 @@ impl Expansion<'_> {
             }
             if out.len() > mid {
                 if mid == group {
+                    self.trim(&mut out[mid..]);
                     out[mid].token.space = space;
                 } else {
                     let right = out.remove(mid);

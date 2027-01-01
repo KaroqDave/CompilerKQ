@@ -162,6 +162,33 @@ fn warnings_do_not_change_the_object() {
     }
 }
 
+// Attributes in macro arguments are remembered only for warnings.
+#[test]
+fn warnings_do_not_change_strings() {
+    let dir = directory("strings");
+    let source = r#"#define UNUSED __attribute__((unused))
+#define NOT_UNUSED
+#define QUOTE(...) #__VA_ARGS__
+#define TEXT(...) QUOTE(__VA_ARGS__)
+#define ID(x) x
+#define PAREN(x) (x)
+#define TAIL(x) [x x ]
+const char *text[] = {
+    TEXT(PAREN(int a UNUSED)), TEXT(PAREN(UNUSED int a)), TEXT(PAREN( NOT_UNUSED UNUSED b)),
+    TEXT(PAREN(ID UNUSED (e))), TEXT(QUOTE UNUSED (f) UNUSED g), TEXT(ID UNUSED h),
+    TEXT(ID(a UNUSED )ID(b)), TEXT(ID(UNUSED) c), TEXT(TAIL(NOT_UNUSED)), TEXT(TAIL(d UNUSED)),
+};
+"#;
+    fs::write(dir.join("input.c"), source).unwrap();
+    let plain = run(KQCC, &dir, &["-E", "input.c"]);
+    let warned = run(KQCC, &dir, &["-E", "-Wall", "-Wextra", "input.c"]);
+    assert!(plain.status.success(), "{}", text(&plain));
+    assert_eq!(
+        String::from_utf8_lossy(&plain.stdout),
+        String::from_utf8_lossy(&warned.stdout)
+    );
+}
+
 #[test]
 fn options_choose_what_is_reported() {
     let dir = directory("options");
