@@ -4,6 +4,7 @@
 use super::*;
 
 impl Parser<'_, '_> {
+    #[inline(always)]
     pub(super) fn node(
         &self,
         ast: &mut Ast,
@@ -12,15 +13,7 @@ impl Parser<'_, '_> {
         height: u16,
     ) -> Result<ParsedExpr, Error> {
         debug_assert_eq!(ty, ty.unqualified());
-        Self::check_depth(self.depth + u32::from(height), self.tok.start)?;
-        let place = matches!(expr, Expr::Local(..) | Expr::Global(..) | Expr::Deref(..));
-        Ok(ParsedExpr {
-            id: ast.add_expr(expr),
-            ty,
-            height,
-            form: if place { Form::PLACE } else { Form::VALUE },
-            bitfield: None,
-        })
+        self.qualified_node(ast, expr, ty, Quals::NONE, height)
     }
 
     // An object keeps the qualifiers it was declared with, until its value
@@ -32,9 +25,30 @@ impl Parser<'_, '_> {
         ty: Ty,
         height: u16,
     ) -> Result<ParsedExpr, Error> {
-        let mut value = self.node(ast, expr, ty.unqualified(), height)?;
-        value.form = value.form.with(ty.quals());
-        Ok(value)
+        self.qualified_node(ast, expr, ty.unqualified(), ty.quals(), height)
+    }
+
+    // Most expressions end here. A call from each binary operator was
+    // measurably slower.
+    #[inline(always)]
+    fn qualified_node(
+        &self,
+        ast: &mut Ast,
+        expr: Expr,
+        ty: Ty,
+        quals: Quals,
+        height: u16,
+    ) -> Result<ParsedExpr, Error> {
+        Self::check_depth(self.depth + u32::from(height), self.tok.start)?;
+        let place = matches!(expr, Expr::Local(..) | Expr::Global(..) | Expr::Deref(..));
+        let form = if place { Form::PLACE } else { Form::VALUE };
+        Ok(ParsedExpr {
+            id: ast.add_expr(expr),
+            ty,
+            height,
+            form: form.with(quals),
+            bitfield: None,
+        })
     }
 
     // C11 6.3.2.1: const objects and records with a const member are not
@@ -43,7 +57,8 @@ impl Parser<'_, '_> {
         if target.form.quals().contains(Quals::CONST) {
             return Err(Error::at(pos, "cannot modify a const object"));
         }
-        if self.types.read_only(target.ty) {
+        if matches!(self.types[target.ty].kind, Kind::Struct(_)) && self.types.read_only(target.ty)
+        {
             return Err(Error::at(
                 pos,
                 "cannot assign to a record with a const member",
@@ -947,10 +962,10 @@ impl Parser<'_, '_> {
             let bytes = self.lexer.bytes(tok);
             if !bytes.starts_with(b"__") && bytes != b"alloca" {
                 if let Some(local) = self.local(bytes) {
-                    if local.ty.unqualified() == Ty::INT && local.data.is_none() {
-                        let (slot, ty) = (local.slot, local.ty);
+                    if local.ty == Ty::INT && local.data.is_none() {
+                        let slot = local.slot;
                         self.bump()?;
-                        let value = self.object_node(ast, Expr::Local(slot, Width::Int), ty, 0)?;
+                        let value = self.node(ast, Expr::Local(slot, Width::Int), Ty::INT, 0)?;
                         if self.tok.kind == TokenKind::LParen {
                             return self.call(ast, value, tok);
                         }

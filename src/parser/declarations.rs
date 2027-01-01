@@ -956,9 +956,10 @@ impl<'a> Parser<'a, '_> {
             self.declarators.parts.push(Derived::Array(count, pos));
         }
         // The last star is closest to the name.
-        let Declarators { parts, stars, .. } = &mut self.declarators;
-        let stars = stars.drain(first_star..).rev();
-        parts.extend(stars.map(|(quals, pos)| Derived::Pointer(quals, pos)));
+        while self.declarators.stars.len() > first_star {
+            let (quals, pos) = self.declarators.stars.pop().unwrap();
+            self.declarators.parts.push(Derived::Pointer(quals, pos));
+        }
         Ok(name)
     }
 

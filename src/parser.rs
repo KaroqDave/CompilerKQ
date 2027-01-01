@@ -127,9 +127,9 @@ struct Form(u8);
 
 impl Form {
     const VALUE: Self = Self(0);
+    const PLACE: Self = Self(1);
     /// An integer constant zero cast to `void *`.
-    const NULL_CAST: Self = Self(1);
-    const PLACE: Self = Self(2);
+    const NULL_CAST: Self = Self(2);
     /// A string literal is also a place.
     const STRING: Self = Self(3);
 
@@ -142,7 +142,7 @@ impl Form {
     }
 
     fn place(self) -> bool {
-        self.0 & 2 != 0
+        self.0 & 1 != 0
     }
 }
 

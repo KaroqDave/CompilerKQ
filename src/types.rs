@@ -421,14 +421,17 @@ impl<'a> Types<'a> {
         if quals == Quals::NONE {
             return ty;
         }
+        match self[ty].kind {
+            Kind::Array(..) | Kind::Vla(..) => {}
+            Kind::Function(_) => return ty,
+            _ => return ty.with(quals),
+        }
         let mut arrays = Vec::new();
         while let Kind::Array(element, _) | Kind::Vla(element, _) = self[ty].kind {
             arrays.push(self[ty]);
             ty = element;
         }
-        if !matches!(self[ty].kind, Kind::Function(_)) {
-            ty = ty.with(quals);
-        }
+        ty = ty.with(quals);
         while let Some(array) = arrays.pop() {
             let kind = match array.kind {
                 Kind::Array(_, count) => Kind::Array(ty, count),
@@ -760,24 +763,24 @@ impl<'a> Types<'a> {
     }
 
     // Anonymous members expose their names in the enclosing record, but
-    // initializers must still visit each containing union in the path. Also
-    // return the qualifiers that the member gets from those records.
+    // initializers must still visit each containing union in the path. The
+    // member also gets the qualifiers of the records around it.
     pub fn find_field(
         &self,
         ty: Ty,
         name: &str,
-        visit: &mut impl FnMut(u32),
-    ) -> Option<(Field<'a>, Quals)> {
+        visit: &mut impl FnMut(u32, Quals),
+    ) -> Option<Field<'a>> {
         for (i, &field) in self.fields(ty).iter().enumerate() {
             if field.name == name {
-                visit(i as u32);
-                return Some((field, Quals::NONE));
+                visit(i as u32, Quals::NONE);
+                return Some(field);
             }
             if field.name.is_empty() {
-                if let Some((mut nested, quals)) = self.find_field(field.ty, name, visit) {
+                if let Some(mut nested) = self.find_field(field.ty, name, visit) {
                     nested.offset += field.offset;
-                    visit(i as u32);
-                    return Some((nested, quals | field.ty.quals()));
+                    visit(i as u32, field.ty.quals());
+                    return Some(nested);
                 }
             }
         }
@@ -787,7 +790,7 @@ impl<'a> Types<'a> {
     pub fn field(
         &mut self,
         ty: Ty,
-        quals: Quals,
+        mut quals: Quals,
         name: &str,
         pos: u32,
     ) -> Result<Field<'a>, Error> {
@@ -795,10 +798,10 @@ impl<'a> Types<'a> {
             return Err(Error::at(pos, "member access requires a struct"));
         }
         self[ty].complete_size(pos)?;
-        let (mut field, outer) = self
-            .find_field(ty, name, &mut |_| {})
+        let mut field = self
+            .find_field(ty, name, &mut |_, outer| quals |= outer)
             .ok_or_else(|| Error::at(pos, format!("no member named '{name}'")))?;
-        field.ty = self.qualified(field.ty, quals | outer);
+        field.ty = self.qualified(field.ty, quals);
         Ok(field)
     }
 }
