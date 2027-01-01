@@ -33,6 +33,10 @@ pub(super) struct Export {
 
 pub(super) struct Library {
     pub soname: String,
+    /// The libraries that the loader adds for this one, and the directories
+    /// where it looks for them first.
+    pub needed: Vec<String>,
+    pub directories: Vec<String>,
     // Names that the library expects from elsewhere, and whether it can
     // work without them.
     imported: HashMap<String, bool>,
@@ -72,14 +76,26 @@ impl Sections {
         self.read(long(section, 24), long(section, 32))
     }
 
-    fn soname(&self) -> Result<Option<String>, String> {
+    // What the loader knows about the library by name.
+    fn dynamic(&self, library: &mut Library) -> Result<(), String> {
         let section = self.find(SHT_DYNAMIC).ok_or("missing dynamic section")?;
-        let tags = self.contents(section)?;
-        let Some(tag) = tags.chunks_exact(16).find(|tag| long(tag, 0) == 14) else {
-            return Ok(None);
-        };
         let strings = self.strings(section)?;
-        Ok(Some(name(&strings, long(tag, 8) as u32)?.to_owned()))
+        let mut old = Vec::new();
+        for tag in self.contents(section)?.chunks_exact(16) {
+            let text = || name(&strings, long(tag, 8) as u32).map(str::to_owned);
+            match long(tag, 0) {
+                0 => break,
+                1 => library.needed.push(text()?),
+                14 => library.soname = text()?,
+                15 => old.push(text()?), // DT_RPATH
+                29 => library.directories.push(text()?),
+                _ => {}
+            }
+        }
+        if library.directories.is_empty() {
+            library.directories = old;
+        }
+        Ok(())
     }
 
     fn strings(&self, section: &[u8]) -> Result<Vec<u8>, String> {
@@ -117,10 +133,9 @@ impl Library {
         }
         let optional = |kind| elf.find(kind).map(|s| elf.contents(s)).transpose();
         let mut library = Self {
-            soname: match soname {
-                Some(name) => name.to_owned(),
-                None => elf.soname()?.unwrap_or_else(|| name.to_owned()),
-            },
+            soname: soname.unwrap_or(name).to_owned(),
+            needed: Vec::new(),
+            directories: Vec::new(),
             imported: HashMap::default(),
             symbols: elf.contents(table)?,
             strings: elf.strings(table)?,
@@ -129,6 +144,10 @@ impl Library {
             headers: Vec::new(),
             indices: HashMap::default(),
         };
+        // The libraries that kqcc knows by name only need each other.
+        if soname.is_none() {
+            elf.dynamic(&mut library)?;
+        }
         if let Some(section) = elf.find(SHT_GNU_VERDEF) {
             let (records, strings) = (elf.contents(section)?, elf.strings(section)?);
             library.define_versions(&records, &strings, place, versions)?;
@@ -191,6 +210,12 @@ impl Library {
             }
         }
         Ok(names)
+    }
+
+    /// The names that the library cannot do without.
+    pub(super) fn required(&self) -> impl Iterator<Item = &str> {
+        let names = self.imported.iter().filter(|(_, weak)| !**weak);
+        names.map(|(name, _)| name.as_str())
     }
 
     pub(super) fn needs(&self, symbol: &str) -> bool {

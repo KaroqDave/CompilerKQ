@@ -1141,6 +1141,83 @@ fn shared_libraries_see_the_symbols_of_the_program() {
     assert_eq!(program(&dir, "a.out"), "11\n");
 }
 
+// Build a shared library from one line of C.
+fn library(dir: &Path, name: &str, source: &str, args: &[&str]) {
+    let (file, output) = (format!("{name}.c"), format!("lib{name}.so"));
+    write(dir, &file, source);
+    let base = ["-shared", "-fPIC", &file, "-o", &output];
+    succeed("gcc", dir, &[&base[..], args].concat());
+}
+
+#[test]
+fn libraries_kept_for_other_libraries() {
+    let dir = folder("kept");
+    // Neither library says that it needs the next one.
+    library(
+        &dir,
+        "foo",
+        "int bar(void); int foo(void) { return bar(); }",
+        &[],
+    );
+    library(
+        &dir,
+        "bar",
+        "int last(void); int bar(void) { return last(); }",
+        &[],
+    );
+    library(&dir, "last", "int last(void) { return 0; }", &[]);
+    library(&dir, "more", "int last(void) { return 1; }", &[]);
+    library(
+        &dir,
+        "whole",
+        "int bar(void); int foo(void) { return bar(); }",
+        &["-L.", "-lbar"],
+    );
+    write(
+        &dir,
+        "main.c",
+        "int foo(void); int main(void) { return foo(); }",
+    );
+    write(
+        &dir,
+        "own.c",
+        "int bar(void) { return 0; } int foo(void); int main(void) { return foo(); }",
+    );
+    for (source, libraries, kept) in [
+        (
+            "main.c",
+            &["-lfoo", "-Wl,--as-needed", "-lbar", "-lmore", "-llast"][..],
+            &["foo", "bar", "more"][..],
+        ),
+        (
+            "main.c",
+            &["-lfoo", "-Wl,--as-needed", "-lbar", "-llast", "-lmore"],
+            &["foo", "bar", "last"],
+        ),
+        ("own.c", &["-lfoo", "-Wl,--as-needed", "-lbar"], &["foo"]),
+        (
+            "main.c",
+            &["-lwhole", "-Wl,--as-needed", "-lbar", "-llast"],
+            &["whole"],
+        ),
+    ] {
+        let base = [source, "-L.", "-Wl,-rpath,$ORIGIN"];
+        for compiler in [KQCC, "gcc"] {
+            // ld does not accept the missing symbol in the last case.
+            let extra = &["-Wl,--allow-shlib-undefined"][..usize::from(compiler == "gcc")];
+            succeed(compiler, &dir, &[&base[..], extra, libraries].concat());
+            let out = text(&succeed("readelf", &dir, &["-dW", "a.out"]).stdout);
+            let mut needed = Vec::new();
+            for line in out.lines().filter(|line| line.contains("(NEEDED)")) {
+                let name = line.split("[lib").nth(1).unwrap();
+                needed.push(name.split_once(".so").unwrap().0);
+            }
+            assert_eq!(needed.pop(), Some("c"));
+            assert_eq!(needed, kept, "{compiler} {libraries:?}");
+        }
+    }
+}
+
 #[test]
 fn copied_objects_keep_the_alignment_of_the_library() {
     let dir = folder("alignment");

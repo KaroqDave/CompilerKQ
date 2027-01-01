@@ -136,6 +136,50 @@ impl<'a> Imports<'a> {
         self.libraries.iter().any(|library| library.needs(name))
     }
 
+    // A library that is only loaded as needed can also be needed by another
+    // one that does not name it.
+    fn keep_for_libraries(
+        &mut self,
+        definitions: &HashMap<&'a str, Definition<'a>>,
+    ) -> Result<(), String> {
+        let mut index = 0;
+        while index < self.libraries.len() {
+            if self.kept[index] || !self.completes_another(index, definitions)? {
+                index += 1;
+            } else {
+                // Its own references can need an earlier one.
+                self.kept[index] = true;
+                index = 0;
+            }
+        }
+        Ok(())
+    }
+
+    fn completes_another(
+        &self,
+        index: usize,
+        definitions: &HashMap<&'a str, Definition<'a>>,
+    ) -> Result<bool, String> {
+        let (earlier, library) = (&self.libraries[..index], &self.libraries[index]);
+        let kept = || self.libraries.iter().zip(&self.kept).filter(|(_, k)| **k);
+        if kept().any(|(other, _)| other.needed.contains(&library.soname)) {
+            return Ok(false);
+        }
+        for name in kept().flat_map(|(other, _)| other.required()) {
+            if !library.defines(name)? || definitions.get(name).is_some_and(|d| d.visible) {
+                continue;
+            }
+            let mut first = true;
+            for other in earlier {
+                first = first && !other.defines(name)?;
+            }
+            if first {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Let libraries find the program's own symbols. A program that defines
     /// malloc or a callback replaces or completes what the libraries use.
     pub(super) fn export(
@@ -143,6 +187,7 @@ impl<'a> Imports<'a> {
         definitions: &HashMap<&'a str, Definition<'a>>,
         everything: bool,
     ) -> Result<(), String> {
+        self.keep_for_libraries(definitions)?;
         for (&name, def) in definitions.iter().filter(|(_, def)| def.visible) {
             let mut wanted = everything;
             for library in &self.libraries {
