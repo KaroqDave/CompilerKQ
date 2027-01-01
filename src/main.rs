@@ -324,6 +324,7 @@ fn compile(
         }
         Metric::Functions.add(1);
     }
+    Metric::Emit.time(|| codegen.remove_unused(&parser.internal_inline(), parser.data()));
     let lines = debug.map(|input| Metric::Emit.time(|| parser.lines(input, &codegen.lines)));
     let unit = Metric::Parse.time(|| parser.finish(object))?;
     Metric::Emit.time(|| match unit {

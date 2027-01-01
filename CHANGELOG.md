@@ -116,6 +116,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Leave `static inline` functions that nothing uses out of objects, as gcc
+  does. Headers often define some that call functions which the program
+  does not link.
+
 - Start faster and link small programs in about half the time. Release
   binaries are static, and kqcc reads only the symbol tables of system
   libraries. Project builds take [5–10% less time](HISTORY.md#step-84-startup-and-allocation)

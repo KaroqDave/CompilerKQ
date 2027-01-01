@@ -247,7 +247,9 @@ impl<'a> Parser<'a, '_> {
                     let inline_only = spec.inline
                         && storage != Some(TokenKind::KwExtern)
                         && !self.internal.contains(self.text(token));
-                    self.funcs[id.0 as usize].inline_only &= inline_only;
+                    let info = &mut self.funcs[id.0 as usize];
+                    info.inline_only &= inline_only;
+                    info.inline |= spec.inline;
                     if first && self.tok.kind == TokenKind::LBrace {
                         let Declarator::External(Some(params)) = context else {
                             return Err(Error::at(
@@ -504,6 +506,7 @@ impl<'a> Parser<'a, '_> {
             ty,
             defined: false,
             called: false,
+            inline: false,
             inline_only: true,
         });
         self.func_ids.insert(name, id);

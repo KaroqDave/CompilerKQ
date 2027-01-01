@@ -3026,6 +3026,115 @@ fn ordered_diagnostics_from_workers() {
 }
 
 #[test]
+fn unused_inline_functions_are_removed() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("unused-inline");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let source = |result: &str| {
+        format!(
+            "#include <stdio.h>
+int missing(int); extern int absent;
+static inline int unused(int n) {{ return missing(n) + absent; }}
+static inline int odd(int n);
+static inline int even(int n) {{ return n ? odd(n - 1) : missing(n); }}
+static inline int odd(int n) {{ return n ? even(n - 1) : 0; }}
+static int kept(int n) {{ return n + 1; }}
+static inline int leaf(int n) {{ return n * 2; }}
+static inline int table_entry(int n) {{ return leaf(n) + 1; }}
+static inline int local_entry(int n) {{ return n + 30; }}
+static inline int by_address(int n) {{ return n + 400; }}
+static inline int jumps(int n) {{
+    static void *to[] = {{&&one, &&two}};
+    goto *to[n];
+one: return missing(1);
+two: return 2;
+}}
+static inline int used_jumps(int n) {{
+    static void *to[] = {{&&one, &&two}};
+    goto *to[n];
+one: return 1000;
+two: return 2000;
+}}
+static int later(int n);
+static inline int late(int n) {{ return later(n); }}
+int (*table[])(int) = {{table_entry}};
+inline int shared(int n) {{ return n; }}
+int main(void) {{
+    static int (*local)(int) = local_entry;
+    int (*address)(int) = by_address;
+    int sum = table[0](1) + local(0) + address(0) + used_jumps(1);
+    printf(\"%d\\n\", sum + {result});
+    return 0;
+}}
+static inline int after(int n) {{ return missing(n); }}
+static int later(int n) {{ return n; }}
+"
+        )
+    };
+    fs::write(dir.join("input.c"), source("0")).unwrap();
+    let ours = |args: &[&str]| {
+        let out = driver(&dir, args);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    };
+    let functions = |object: &str| {
+        let symbols = tool(&dir, "nm", &[object]);
+        let code = symbols.lines().filter_map(|line| {
+            let (kind, name) = line.get(17..)?.split_once(' ')?;
+            matches!(kind, "t" | "T" | "U").then(|| name.to_owned())
+        });
+        let mut names: Vec<_> = code.collect();
+        names.sort();
+        names
+    };
+    let gcc = run(Command::new("gcc")
+        .current_dir(&dir)
+        .args(["-O0", "-fno-pie", "-c", "input.c", "-o", "gcc.o"]));
+    assert!(gcc.status.success(), "{}", text(&gcc.stderr));
+    ours(&["-c", "input.c", "-o", "plain.o"]);
+    assert_eq!(functions("plain.o"), functions("gcc.o"));
+    assert!(!functions("plain.o").contains(&"missing".to_owned()));
+    for args in [&[][..], &["-g"]] {
+        ours(&[args, &["input.c", "-o", "program"]].concat());
+        let out = run_program(&dir.join("program"));
+        assert_eq!(text(&out.stdout), "2433\n");
+    }
+    ours(&["-g", "-c", "input.c", "-o", "debug.o"]);
+    let lines = tool(&dir, "objdump", &["-dl", "debug.o"]);
+    let call = lines.split("<by_address>:\n").nth(1).unwrap();
+    assert!(
+        call.lines().take(3).any(|l| l.ends_with("input.c:11")),
+        "{call}"
+    );
+
+    // An edit can need a function that was removed, and the other way round.
+    for result in ["0", "late(3)", "even(0) - missing(0) + late(1)", "0"] {
+        let mut text = source(result);
+        if result.contains("missing") {
+            text = text.replace("int missing(int);", "int missing(int n) { return n; }");
+        }
+        fs::write(dir.join("input.c"), &text).unwrap();
+        ours(&["-c", "input.c", "-o", "clean.o"]);
+        for check in [&[][..], &["--verify-objects"]] {
+            let cache = ["--incremental", "cache", "-c", "input.c", "-o", "warm.o"];
+            ours(&[&cache[..], check].concat());
+            let read = |name| fs::read(dir.join(name)).unwrap();
+            assert!(read("clean.o") == read("warm.o"), "{result}");
+        }
+        assert_eq!(
+            functions("clean.o").contains(&"late".to_owned()),
+            result != "0"
+        );
+    }
+    // A program without the C library is written without a linker.
+    let small =
+        "static inline int none(void) { return 1; } static inline int one(void) { return 7; }
+                 int main(void) { return one(); } static inline int last(void) { return none(); }";
+    fs::write(dir.join("small.c"), small).unwrap();
+    ours(&["small.c", "-o", "small"]);
+    assert_eq!(run_program(&dir.join("small")).status.code(), Some(7));
+}
+
+#[test]
 fn thread_local_objects_interoperate_with_gcc() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("thread-objects");
     fs::create_dir_all(&dir).unwrap();
@@ -4371,9 +4480,12 @@ fn debug_sections_are_well_formed() {
             assert!(!dump.contains(bad), "{program}: {dump}");
         }
         let source = tool(&dir, "objdump", &["-dl", program]);
-        for line in ["main.c:13", "util.h:4", "gen.y:102"] {
+        for line in ["main.c:13", "gen.y:102"] {
             assert!(source.contains(line), "{program}: {line}");
         }
+        // objdump does not find this line in an object from gcc.
+        let header = |line: &str| line.starts_with("util.h ") && line.contains(" 4 ");
+        assert!(dump.lines().any(header), "{program}");
         // strip drops whatever no section covers.
         tool(&dir, "strip", &[program]);
         assert_eq!(run_program(&dir.join(program)).stdout, b"total 9\n");

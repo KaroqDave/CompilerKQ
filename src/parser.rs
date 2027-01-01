@@ -170,6 +170,7 @@ struct FuncInfo<'a> {
     ty: Ty,
     defined: bool,
     called: bool,
+    inline: bool,
     inline_only: bool,
 }
 
@@ -278,6 +279,19 @@ impl<'a, 'input> Parser<'a, 'input> {
 
     pub fn lines(&self, input: &str, rows: &[(usize, u32)]) -> crate::dwarf::Lines {
         self.lexer.lines(input, rows)
+    }
+
+    pub fn data(&self) -> &Data {
+        &self.data
+    }
+
+    /// The `static inline` functions. Only this file can refer to them.
+    pub fn internal_inline(&self) -> Vec<FuncId> {
+        let functions = self.funcs.iter().enumerate();
+        functions
+            .filter(|(_, f)| f.inline && f.defined && self.internal.contains(f.name))
+            .map(|(i, _)| FuncId(i as u32))
+            .collect()
     }
 
     pub fn finish(mut self, object: bool) -> Result<TranslationUnit<'a>, Error> {

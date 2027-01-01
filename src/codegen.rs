@@ -36,6 +36,7 @@ const SYS_EXIT_GROUP: i32 = 231;
 mod abi;
 mod cache;
 mod edits;
+mod unused;
 
 pub use cache::{Cache, Cached, current_cache};
 
