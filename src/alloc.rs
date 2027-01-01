@@ -15,8 +15,9 @@ const ALIGN: usize = 16;
 const FINE: usize = 1 << 10;
 const MAX: usize = 64 << 10;
 const CLASSES: usize = FINE / ALIGN + 4 * (MAX / FINE).ilog2() as usize;
-const FIRST_CHUNK: usize = 128 << 10;
-const MAX_CHUNK: usize = 1 << 20;
+// Mapping fills a chunk with zeros, so a large one would waste more time
+// on a small input than the calls it saves on a big one.
+const CHUNK: usize = 128 << 10;
 
 #[derive(Clone, Copy)]
 struct Class {
@@ -45,7 +46,6 @@ struct Local {
     free: [Cell<*mut u8>; CLASSES],
     next: Cell<*mut u8>,
     left: Cell<usize>,
-    chunk: Cell<usize>,
 }
 
 thread_local! {
@@ -54,7 +54,6 @@ thread_local! {
             free: [const { Cell::new(null_mut()) }; CLASSES],
             next: Cell::new(null_mut()),
             left: Cell::new(0),
-            chunk: Cell::new(FIRST_CHUNK),
         }
     };
 }
@@ -86,14 +85,12 @@ impl Local {
 
     #[cold]
     fn grow(&self) -> bool {
-        let size = self.chunk.get();
-        let chunk = linux::map_pages(size);
+        let chunk = linux::map_pages(CHUNK);
         if chunk.is_null() {
             return false;
         }
         self.next.set(chunk);
-        self.left.set(size);
-        self.chunk.set((size * 2).min(MAX_CHUNK));
+        self.left.set(CHUNK);
         true
     }
 
