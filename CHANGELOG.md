@@ -175,6 +175,78 @@ All notable changes to this project are documented here. The format follows
   This covers assignment, arguments, results, `va_arg` and `va_copy`.
   Programs that pass small records by value run faster.
 
+### Fixed
+
+Found in a review before the release. Each has a regression test.
+
+- **Preprocessor:** support `#pragma push_macro` and `pop_macro`, which
+  were ignored. `#pragma weak` and `redefine_extname` are errors now
+  instead of giving symbols the wrong binding or name.
+
+- A backslash continues a line even if blanks follow it, as in gcc.
+  Before, the next line of a `//` comment was compiled.
+
+- `#include_next` works for names with a folder, such as
+  `<sys/types.h>`, and for directories given twice.
+
+- `#ifdef __has_include` is true, and macros in `#if` can expand to
+  `defined` or `__has_include`.
+
+- In the gnu modes, `, ##__VA_ARGS__` drops the comma when a macro's only
+  argument is missing.
+
+- `-E` keeps pragmas in its output.
+
+- **Constants:** compare constant addresses as unsigned, fold left shifts
+  of negative values, and accept infinities and NaN in initialisers, such
+  as `static double x = INFINITY;`.
+
+- `__builtin_types_compatible_p` tells distinct enums apart.
+
+- Accept `_Static_assert` and barriers in statement expressions and
+  `__extension__` before anonymous members.
+
+- Computed gotos no longer use up the nesting limit of a file, and have
+  line information with `-g`.
+
+- **Linker:** reject static `ifunc` functions of gcc objects. Calls
+  reached the function that picks the implementation.
+
+- Export program symbols to all shared libraries that use them: those
+  without exports of their own and those that only other libraries load.
+  kqcc looks for the latter in the directories of `-rpath-link`, `-rpath`
+  and `LD_LIBRARY_PATH` and warns if it cannot find one.
+
+- Keep a library after `--as-needed` if another library needs it, and
+  search `--start-group` archives for what the group's last library needs.
+
+- Keep alignments above 64 bytes of objects imported from libraries, and
+  import functions with protected visibility.
+
+- Write an index of the unwinding tables of gcc objects, so that
+  `pthread_exit`, cancellation and `backtrace` pass through them.
+
+- Report a damaged object size in a shared library instead of running out
+  of memory.
+
+- **Warnings:** check the formats of `warn`, `err`, `syslog` and similar
+  functions only if a system header declares them, and accept `%b`.
+
+- `-Wreturn-type` respects case ranges and `noreturn` function pointers.
+  `-Wunused-value` accepts statements such as `debug && (flags |= 4);`.
+
+- Keep `unused`, `noreturn` and `format` attributes in macro arguments.
+
+- Report 20,000 warnings in about 0.05 seconds instead of 2.
+
+- **Output and caches:** write through symbolic links as gcc does.
+  `-o /dev/stdout` could replace the link itself. Refuse to overwrite a
+  shared library that is being linked.
+
+- A build no longer fails when another build or a cleanup removes a cache
+  entry at the same moment. `--cache-limit` counts every reuse of an
+  entry as a use.
+
 ## 0.1.0 - 2026-12-29
 
 ### Changed

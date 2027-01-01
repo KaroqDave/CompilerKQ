@@ -213,6 +213,8 @@ the same with kqcc, gcc and clang.
   `const struct { int a; };`.
 - Conversions that discard a qualifier are accepted without a warning.
 - `-g` does not describe types and variables, so gdb cannot print them.
+- Functions compiled by kqcc have no unwinding tables. `backtrace`, thread
+  cancellation and C++ exceptions cannot pass through them.
 - Some projects choose other code without `__GNUC__`.
 - A parameter list written `()` means no parameters, as `(void)` does. That is
   the C23 rule, and what gcc 15 and later do by default.
