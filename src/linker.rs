@@ -8,6 +8,7 @@ mod input;
 mod library;
 mod relocatable;
 pub mod search;
+mod unwind;
 
 use crate::hash::{HashMap, HashSet};
 use crate::{codegen, elf};
@@ -179,6 +180,7 @@ struct Linker<'a> {
     multiple_definitions: bool,
     fixups: Vec<Fixup<'a>>,
     debug: debug::Debug<'a>,
+    unwind: unwind::Unwind,
 }
 
 pub struct Linked {
@@ -352,6 +354,8 @@ impl<'a> Linker<'a> {
             warnings = imports.export(&self.definitions, options)?;
             Some(start)
         };
+        // Only the C library has use for the index.
+        let unwind = start.and_then(|_| self.unwind.reserve(&mut self.data));
         let stubs = stubs..self.code.len();
         self.code.extend(codegen::startup(main, start));
         let entry = elf::CODE_ADDR + stubs.end as u64;
@@ -398,10 +402,16 @@ impl<'a> Linker<'a> {
                 }
             }
         }
+        if let Some(index) = unwind.clone() {
+            self.unwind.write(&mut self.data, index)?;
+        }
         let dynamic = tables.as_ref().map(|t| t.dynamic.clone());
+        let interpreter = elf::interpreter_at(unwind.is_some());
         let segment =
             (!thread.is_empty()).then(|| [image, thread.len(), thread_align].map(|n| n as u64));
-        let bytes = elf::linked(&self.code, &self.data, self.bss, entry, dynamic, segment);
+        let bytes = elf::linked(
+            &self.code, &self.data, self.bss, entry, dynamic, segment, unwind,
+        );
         let bytes = self.debug.write(
             bytes,
             &debug::Layout {
@@ -414,6 +424,7 @@ impl<'a> Linker<'a> {
                 bss,
                 bss_len: self.bss,
                 tables,
+                interpreter,
             },
             &self.definitions,
             debug,

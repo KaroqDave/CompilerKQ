@@ -189,6 +189,11 @@ impl<'a> Linker<'a> {
                     let start = segment.len().next_multiple_of(align);
                     segment.resize(start, 0);
                     segment.extend(contents);
+                    if label == ".eh_frame" {
+                        self.unwind
+                            .add(contents, start)
+                            .map_err(|e| format!("{e} in section '{label}'"))?;
+                    }
                     base(start)
                 }
                 // GNU property notes do not contain executable bytes.

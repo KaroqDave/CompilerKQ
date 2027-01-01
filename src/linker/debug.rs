@@ -55,6 +55,8 @@ pub(super) struct Layout {
     pub bss: u64,
     pub bss_len: usize,
     pub tables: Option<Tables>,
+    /// The place of the interpreter's name in the file.
+    pub interpreter: usize,
 }
 
 impl<'a> Debug<'a> {
@@ -261,7 +263,7 @@ fn headers(out: &[u8], layout: &Layout) -> (Headers, Sections) {
     let Range { start, end } = layout.stubs;
     // Tools that rewrite the file keep only what a section covers.
     if layout.tables.is_some() {
-        let file = elf::INTERPRETER_AT..elf::INTERPRETER_AT + elf::INTERPRETER.len();
+        let file = layout.interpreter..layout.interpreter + elf::INTERPRETER.len();
         let address = elf::BASE_ADDR + file.start as u64;
         headers.add(".interp", SHT_PROGBITS, SHF_ALLOC, address, file, 1);
     }

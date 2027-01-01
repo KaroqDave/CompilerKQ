@@ -161,8 +161,11 @@ fn program_header(
 /// space for the interpreter name and program headers in hosted executables.
 pub const CODE_ADDR: u64 = BASE_ADDR + PAGE_SIZE;
 pub const INTERPRETER: &[u8] = b"/lib64/ld-linux-x86-64.so.2\0";
-/// The interpreter's name follows up to seven program headers.
-pub const INTERPRETER_AT: usize = EHDR_SIZE as usize + 7 * PHDR_SIZE as usize;
+/// The interpreter's name follows up to seven program headers, or eight with
+/// the index for unwinding.
+pub fn interpreter_at(unwind: bool) -> usize {
+    EHDR_SIZE as usize + (7 + usize::from(unwind)) * PHDR_SIZE as usize
+}
 
 pub fn linked(
     code: &[u8],
@@ -172,7 +175,9 @@ pub fn linked(
     dynamic: Option<std::ops::Range<usize>>,
     // The offset, size and alignment of the thread-local image in data.
     thread: Option<[u64; 3]>,
+    unwind: Option<std::ops::Range<usize>>,
 ) -> Vec<u8> {
+    const PT_GNU_EH_FRAME: u32 = 0x6474_E550;
     const PT_TLS: u32 = 7;
     const PT_DYNAMIC: u32 = 2;
     const PT_INTERP: u32 = 3;
@@ -184,7 +189,9 @@ pub fn linked(
     let count = 2
         + u16::from(writable)
         + u16::from(thread.is_some())
+        + u16::from(unwind.is_some())
         + if dynamic.is_some() { 3 } else { 0 };
+    let interpreter = interpreter_at(unwind.is_some());
     let mut out = Vec::with_capacity((offset + len) as usize);
     header(&mut out, entry, count);
     if dynamic.is_some() {
@@ -192,7 +199,7 @@ pub fn linked(
         let start = u64::from(EHDR_SIZE);
         program_header(&mut out, PT_PHDR, PF_R, start, size, size, 8);
         let n = INTERPRETER.len() as u64;
-        let at = INTERPRETER_AT as u64;
+        let at = interpreter as u64;
         program_header(&mut out, PT_INTERP, PF_R, at, n, n, 1);
     }
     program_header(
@@ -227,10 +234,14 @@ pub fn linked(
     if let Some([start, size, align]) = thread {
         program_header(&mut out, PT_TLS, PF_R, offset + start, size, size, align);
     }
+    if let Some(range) = unwind {
+        let (at, size) = (offset + range.start as u64, range.len() as u64);
+        program_header(&mut out, PT_GNU_EH_FRAME, PF_R, at, size, size, 4);
+    }
     program_header(&mut out, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 16);
     if dynamic.is_some() {
-        debug_assert!(out.len() <= INTERPRETER_AT);
-        out.resize(INTERPRETER_AT, 0);
+        debug_assert!(out.len() <= interpreter);
+        out.resize(interpreter, 0);
         out.extend(INTERPRETER);
     }
     out.resize(PAGE_SIZE as usize, 0);

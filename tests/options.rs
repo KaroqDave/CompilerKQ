@@ -1141,6 +1141,74 @@ fn shared_libraries_see_the_symbols_of_the_program() {
     assert_eq!(program(&dir, "a.out"), "11\n");
 }
 
+#[test]
+fn unwinding_passes_functions_compiled_by_gcc() {
+    let dir = folder("unwind");
+    // Cancellation and exceptions run the cleanup of every function between.
+    write(
+        &dir,
+        "frames.c",
+        "#include <execinfo.h>\n#include <pthread.h>\n#include <stdio.h>
+         static _Thread_local int local = 5;
+         static void done(int *p) { printf(\"cleanup %d %d\\n\", *p, local); }
+         __attribute__((noinline)) static void leave(int n) {
+             __attribute__((cleanup(done))) int x = n;
+             if (n) leave(n - 1); else pthread_exit(0);
+             local = 6;
+         }
+         void *thread(void *a) { leave(2); return a; }
+         __attribute__((noinline)) int depth(int n) {
+             void *list[20]; int result = n ? depth(n - 1) : backtrace(list, 20);
+             __asm__(\"\"); return result;
+         }\n",
+    );
+    write(
+        &dir,
+        "main.c",
+        "#include <pthread.h>\n#include <stdio.h>\nvoid *thread(void *); int depth(int);
+         int main(void) {
+             pthread_t t; pthread_create(&t, 0, thread, 0); pthread_join(t, 0);
+             printf(\"%d\\n\", depth(6) >= 7); return 0;
+         }\n",
+    );
+    let expected = "cleanup 0 5\ncleanup 1 5\ncleanup 2 5\n1\n";
+    for level in ["-O0", "-O2"] {
+        let compile = ["-c", "-fno-pic", "-fexceptions", level, "frames.c"];
+        succeed("gcc", &dir, &compile);
+        for extra in [&[][..], &["-g"], &["-s"]] {
+            let args = ["main.c", "frames.o", "-l:libgcc_s.so.1"];
+            kqcc(&dir, &[&args[..], extra].concat());
+            assert_eq!(program(&dir, "a.out"), expected, "{level} {extra:?}");
+        }
+    }
+    let headers = |dir: &Path| text(&succeed("readelf", dir, &["-lW", "a.out"]).stdout);
+    assert!(headers(&dir).contains("GNU_EH_FRAME"));
+    // Other programs do not grow by an index.
+    write(
+        &dir,
+        "plain.c",
+        "#include <stdio.h>\nint main(void) { return puts(\"\") < 0; }",
+    );
+    kqcc(&dir, &["plain.c"]);
+    assert!(!headers(&dir).contains("GNU_EH_FRAME"));
+
+    for (table, message) in [
+        ("20, 0", "truncated ELF file in section '.eh_frame'"),
+        ("12, 9, 0, 1", "invalid record in section '.eh_frame'"),
+        (
+            "8, 0, 1, 12, 16, 0, 1",
+            "unsupported kind of address in section '.eh_frame'",
+        ),
+    ] {
+        let source =
+            format!("__asm__(\".section .eh_frame,\\\"a\\\"; .long {table}; .text\"); int unused;");
+        write(&dir, "bad.c", &source);
+        let flags = ["-c", "-fno-asynchronous-unwind-tables", "bad.c"];
+        succeed("gcc", &dir, &flags);
+        refuse(&dir, &["plain.c", "bad.o"], 1, message);
+    }
+}
+
 // Build a shared library from one line of C.
 fn library(dir: &Path, name: &str, source: &str, args: &[&str]) {
     let (file, output) = (format!("{name}.c"), format!("lib{name}.so"));
