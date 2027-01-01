@@ -223,76 +223,88 @@ impl Parser<'_, '_> {
 
     pub(super) fn assignment(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         self.enter()?;
-        let mut left = self.conditional(ast)?;
-        if let Some(op) = assign_op(self.tok.kind) {
-            let pos = self.tok.start;
-            if !left.place() || matches!(self.types[left.ty].kind, Kind::Array(..) | Kind::Vla(..))
-            {
-                return Err(Error::at(
-                    pos,
-                    "the left side of an assignment must be a variable",
-                ));
-            }
-            self.modifiable(left, pos)?;
-            self.bump()?;
-            if self.lints.is_some() && op.is_none() {
-                self.lint_target(left.id);
-            }
-            let mut right = self.assignment(ast)?;
-            right.ty = self.types.decay(right.ty);
-            if matches!(self.types[left.ty].kind, Kind::Atomic(..)) {
-                self.depth -= 1;
-                let value = self.atomic_assignment(ast, left, op, right, pos)?;
-                if self.lints.is_some() && op.is_none() {
-                    self.lint_assignment(value.id);
-                }
-                return Ok(value);
-            }
-            let expr = if let Some(op) = op {
-                let (op, common) = match self.types[left.ty].kind {
-                    Kind::Pointer(element) if right.ty.integer() => {
-                        let stride = self.pointer_offset(ast, element, &mut right, pos)?;
-                        let op = match op {
-                            BinaryOp::Add => BinaryOp::PtrAdd(stride),
-                            BinaryOp::Sub => BinaryOp::PtrSub(stride),
-                            _ => {
-                                return Err(Error::at(
-                                    pos,
-                                    "invalid compound assignment to pointer",
-                                ));
-                            }
-                        };
-                        (op, Width::Pointer)
-                    }
-                    _ if left.ty.arithmetic() && right.ty.arithmetic() => {
-                        let (ty, field) = self.arithmetic_type(op, left, right, pos)?;
-                        right = self.arithmetic_operand(ast, ty, field, right)?;
-                        (op, field.map_or(self.types[ty].width(), Width::Bits))
-                    }
-                    _ => return Err(Error::at(pos, "invalid operands for compound assignment")),
-                };
-                Expr::AssignOp(op, left.id, right.id, common)
-            } else {
-                right = self.convert(ast, left.ty, right, pos)?;
-                Expr::Assign(left.id, right.id, self.types[left.ty].width())
-            };
-            let field = left.bitfield;
-            left = self.node(ast, expr, left.ty, 1 + left.height.max(right.height))?;
-            left.bitfield = field;
-            if self.lints.is_some() && op.is_none() {
-                self.lint_assignment(left.id);
-            }
-        }
+        let left = self.conditional(ast)?;
+        let value = match assign_op(self.tok.kind) {
+            Some(op) => self.assign(ast, left, op)?,
+            None => left,
+        };
         self.depth -= 1;
+        Ok(value)
+    }
+
+    fn assign(
+        &mut self,
+        ast: &mut Ast,
+        mut left: ParsedExpr,
+        op: Option<BinaryOp>,
+    ) -> Result<ParsedExpr, Error> {
+        let pos = self.tok.start;
+        if !left.place() || matches!(self.types[left.ty].kind, Kind::Array(..) | Kind::Vla(..)) {
+            return Err(Error::at(
+                pos,
+                "the left side of an assignment must be a variable",
+            ));
+        }
+        self.modifiable(left, pos)?;
+        self.bump()?;
+        if self.lints.is_some() && op.is_none() {
+            self.lint_target(left.id);
+        }
+        let mut right = self.assignment(ast)?;
+        right.ty = self.types.decay(right.ty);
+        if matches!(self.types[left.ty].kind, Kind::Atomic(..)) {
+            let value = self.atomic_assignment(ast, left, op, right, pos)?;
+            if self.lints.is_some() && op.is_none() {
+                self.lint_assignment(value.id);
+            }
+            return Ok(value);
+        }
+        let expr = if let Some(op) = op {
+            let (op, common) = match self.types[left.ty].kind {
+                Kind::Pointer(element) if right.ty.integer() => {
+                    let stride = self.pointer_offset(ast, element, &mut right, pos)?;
+                    let op = match op {
+                        BinaryOp::Add => BinaryOp::PtrAdd(stride),
+                        BinaryOp::Sub => BinaryOp::PtrSub(stride),
+                        _ => {
+                            return Err(Error::at(pos, "invalid compound assignment to pointer"));
+                        }
+                    };
+                    (op, Width::Pointer)
+                }
+                _ if left.ty.arithmetic() && right.ty.arithmetic() => {
+                    let (ty, field) = self.arithmetic_type(op, left, right, pos)?;
+                    right = self.arithmetic_operand(ast, ty, field, right)?;
+                    (op, field.map_or(self.types[ty].width(), Width::Bits))
+                }
+                _ => return Err(Error::at(pos, "invalid operands for compound assignment")),
+            };
+            Expr::AssignOp(op, left.id, right.id, common)
+        } else {
+            right = self.convert(ast, left.ty, right, pos)?;
+            Expr::Assign(left.id, right.id, self.types[left.ty].width())
+        };
+        let field = left.bitfield;
+        left = self.node(ast, expr, left.ty, 1 + left.height.max(right.height))?;
+        left.bitfield = field;
+        if self.lints.is_some() && op.is_none() {
+            self.lint_assignment(left.id);
+        }
         Ok(left)
     }
 
     fn conditional(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         let cond = self.binary(ast, 1)?;
-        let pos = self.tok.start;
-        if !self.eat(TokenKind::Question)? {
+        if self.tok.kind != TokenKind::Question {
             return Ok(cond);
         }
+        self.arms(ast, cond)
+    }
+
+    /// The rest of a conditional expression.
+    #[inline(never)]
+    fn arms(&mut self, ast: &mut Ast, cond: ParsedExpr) -> Result<ParsedExpr, Error> {
+        let pos = self.bump()?.start;
         let (cond, mut then) = if self.tok.kind == TokenKind::Colon {
             // GNU a ?: b tests a before the usual conversions. Save the
             // original value so a call or volatile load happens just once.
@@ -736,53 +748,69 @@ impl Parser<'_, '_> {
         )
     }
 
+    // Every operand passes through here, and its frame stays on the stack
+    // for everything nested in it. Keep the rarer forms out of it.
     fn unary(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
+        let value = match self.tok.kind {
+            TokenKind::Ident | TokenKind::Number => self.primary(ast)?,
+            TokenKind::LParen => {
+                // Casts, compound literals and grouped expressions all
+                // consume the opening parenthesis. Decide between them on
+                // the next token.
+                let pos = self.bump()?.start;
+                if self.tok.kind == TokenKind::LBrace {
+                    self.statement_expression(ast)?
+                } else if self.is_type_token() {
+                    return self.cast_expression(ast, pos);
+                } else {
+                    self.finish_paren_expr(ast)?
+                }
+            }
+            _ => return self.operator(ast),
+        };
+        self.postfix(ast, value)
+    }
+
+    #[inline(never)]
+    fn cast_expression(&mut self, ast: &mut Ast, pos: u32) -> Result<ParsedExpr, Error> {
         use TokenKind::*;
-        // Casts, compound literals and grouped expressions all consume
-        // the opening parenthesis. Decide between them on the next token.
-        if self.tok.kind == LParen {
-            let pos = self.bump()?.start;
-            if self.tok.kind == LBrace {
-                let value = self.statement_expression(ast)?;
-                return self.postfix(ast, value);
-            }
-            if !self.is_type_token() {
-                let value = self.finish_paren_expr(ast)?;
-                return self.postfix(ast, value);
-            }
-            self.enter_at(pos)?;
-            let bottom = self.pending_stmts.len();
-            let ty = self.runtime_type(ast)?;
-            self.expect(RParen, "')'")?;
-            if self.tok.kind == LBrace {
-                let value = self.compound_literal(ast, ty, pos)?;
-                self.depth -= 1;
-                return self.postfix(ast, value);
-            }
-            let ty = ty.unqualified();
-            let arg = self.unary(ast)?;
+        self.enter_at(pos)?;
+        let bottom = self.pending_stmts.len();
+        let ty = self.runtime_type(ast)?;
+        self.expect(RParen, "')'")?;
+        if self.tok.kind == LBrace {
+            let value = self.compound_literal(ast, ty, pos)?;
             self.depth -= 1;
-            let src = self.types.decay(arg.ty);
-            let ptr = |ty| matches!(self.types[ty].kind, Kind::Pointer(_));
-            if ty != Ty::VOID
-                && !(ty.arithmetic() && src.arithmetic()
-                    || ptr(ty) && (src.integer() || ptr(src))
-                    || ty.integer() && ptr(src))
-            {
-                return Err(Error::at(pos, "invalid cast"));
-            }
-            let mut result = self.cast(ast, ty, arg)?;
-            if self.pending_stmts.len() != bottom {
-                let list = ast.add_stmt_list(&self.pending_stmts[bottom..]);
-                self.pending_stmts.truncate(bottom);
-                return self.node(ast, Expr::Sequence(list, result.id), ty, result.height + 1);
-            }
-            // C11 6.3.2.3 also permits an integer constant zero cast to void *.
-            if self.types[ty].kind == Kind::Pointer(Ty::VOID) && src.integer() && arg.is_null(ast) {
-                result.form = Form::NULL_CAST;
-            }
-            return Ok(result);
+            return self.postfix(ast, value);
         }
+        let ty = ty.unqualified();
+        let arg = self.unary(ast)?;
+        self.depth -= 1;
+        let src = self.types.decay(arg.ty);
+        let ptr = |ty| matches!(self.types[ty].kind, Kind::Pointer(_));
+        if ty != Ty::VOID
+            && !(ty.arithmetic() && src.arithmetic()
+                || ptr(ty) && (src.integer() || ptr(src))
+                || ty.integer() && ptr(src))
+        {
+            return Err(Error::at(pos, "invalid cast"));
+        }
+        let mut result = self.cast(ast, ty, arg)?;
+        if self.pending_stmts.len() != bottom {
+            let list = ast.add_stmt_list(&self.pending_stmts[bottom..]);
+            self.pending_stmts.truncate(bottom);
+            return self.node(ast, Expr::Sequence(list, result.id), ty, result.height + 1);
+        }
+        // C11 6.3.2.3 also permits an integer constant zero cast to void *.
+        if self.types[ty].kind == Kind::Pointer(Ty::VOID) && src.integer() && arg.is_null(ast) {
+            result.form = Form::NULL_CAST;
+        }
+        Ok(result)
+    }
+
+    #[inline(never)]
+    fn operator(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
+        use TokenKind::*;
         if !matches!(
             self.tok.kind,
             Plus | Minus | Bang | Tilde | Star | Amp | PlusPlus | MinusMinus | KwSizeof | KwAlignof
