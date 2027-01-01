@@ -13,7 +13,14 @@ pub(super) struct Notes {
     calls: HashMap<Loc, bool>,
     // Attributes that expanded to nothing, and the offset of the next token.
     hints: Vec<(u32, Hint)>,
+    // What the hint tokens in macro arguments stand for, each once.
+    known: Vec<Hint>,
 }
+
+/// The text of a token that stands for an attribute in a macro argument
+/// until its offset is known. No name has a space. The file number of such a
+/// token is its index in `known`.
+pub(super) const HINT: &str = "__hint ";
 
 /// An attribute that matters for warnings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,30 +45,34 @@ impl Notes {
 
     /// Projects define names such as NORETURN as nothing for compilers
     /// other than gcc. The name still says what the author meant.
-    pub fn empty_macro(&mut self, name: &Spelling, at: u32) {
+    pub fn empty_macro(name: &Spelling) -> Vec<Hint> {
         let name = name.to_ascii_lowercase();
         if name.contains("unused") {
-            self.hints.push((at, Hint::Unused));
+            vec![Hint::Unused]
         } else if name.contains("noreturn") {
-            self.hints.push((at, Hint::Noreturn));
+            vec![Hint::Noreturn]
+        } else {
+            Vec::new()
         }
     }
 
     /// The tokens between the outer parentheses of `__attribute__`.
-    pub fn attributes(&mut self, tokens: &[Token], at: u32) {
+    pub fn attributes(tokens: &[Token]) -> Vec<Hint> {
+        let mut hints = Vec::new();
         for (i, token) in tokens.iter().enumerate() {
             match token.text.trim_matches('_') {
-                "unused" => self.hints.push((at, Hint::Unused)),
-                "noreturn" => self.hints.push((at, Hint::Noreturn)),
+                "unused" => hints.push(Hint::Unused),
+                "noreturn" => hints.push(Hint::Noreturn),
                 "format" => {
                     let args = tokens.get(i + 1..).unwrap_or_default();
                     if let Some(format) = format(args) {
-                        self.hints.push((at, Hint::Format(format)));
+                        hints.push(Hint::Format(format));
                     }
                 }
                 _ => {}
             }
         }
+        hints
     }
 }
 
@@ -87,6 +98,31 @@ fn format(tokens: &[Token]) -> Option<Format> {
 impl Macros {
     pub(super) fn take_notes(&mut self) {
         self.notes = Some(Default::default());
+    }
+
+    pub(super) fn hint_token(&self, hint: Hint, loc: Loc) -> Token {
+        let mut file = 0;
+        if let Some(notes) = &self.notes {
+            let known = &mut notes.borrow_mut().known;
+            file = known
+                .iter()
+                .position(|old| *old == hint)
+                .unwrap_or_else(|| {
+                    known.push(hint);
+                    known.len() - 1
+                });
+        }
+        let file = file as u32;
+        Token::new(TokenKind::Ident, HINT, false, Loc { file, ..loc })
+    }
+
+    /// Notes what a hint token stands for, before the token at `at`.
+    #[cold]
+    pub(super) fn record(&self, token: &Token, at: u32) {
+        if let Some(notes) = &self.notes {
+            let notes = &mut *notes.borrow_mut();
+            notes.hints.push((at, notes.known[token.loc.file as usize]));
+        }
     }
 }
 

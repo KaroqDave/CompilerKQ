@@ -190,4 +190,14 @@ int out_of_range(void) {
     }
 } // control reaches end of non-void function [-Wreturn-type]
 
+#define SAME(...) __VA_ARGS__
+#define UNUSED __attribute__((unused))
+SAME(int arguments(int x UNUSED, int y) { return 0; }) // unused parameter 'y' [-Wunused-parameter]
+int shared(SAME(int x UNUSED), int y) { // unused parameter 'y' [-Wunused-parameter]
+    SAME(int a UNUSED; int b;) // unused variable 'b' [-Wunused-variable]
+    int c; // unused variable 'c' [-Wunused-variable]
+    return 0;
+}
+SAME(static int first UNUSED;) static int second; // 'second' defined but not used [-Wunused-variable]
+
 static int main(void) { return 0; } // 'main' is normally a non-static function [-Wmain] // 'main' defined but not used [-Wunused-function]

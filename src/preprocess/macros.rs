@@ -1,17 +1,19 @@
 //! Macro definitions, argument substitution and rescanning (C11 6.10.3).
 
 use crate::hash::{HashMap, HashSet};
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use super::warn::{HINT, Hint, Notes};
 use super::{Builtins, Failure, Loc, Spelling, Token, TokenKind, is_ident, tokenize};
 use crate::stats::Metric;
 
 #[derive(Default)]
 pub(super) struct Macros {
     pub(super) trace: Option<crate::ripple::Trace>,
-    pub(super) notes: Option<std::cell::RefCell<super::warn::Notes>>,
+    pub(super) notes: Option<std::cell::RefCell<Notes>>,
     definitions: HashMap<Spelling, (usize, Arc<Definition>)>,
     initials: [u64; 32],
     next_id: usize,
@@ -282,8 +284,10 @@ impl Macros {
     }
 
     pub(super) fn builtin(&self, name: &str) -> bool {
-        matches!(name, "__LINE__" | "__FILE__" | "__DATE__" | "__TIME__")
-            && !self.undefined_builtins.contains(name)
+        matches!(
+            name,
+            "__LINE__" | "__FILE__" | "__DATE__" | "__TIME__" | HINT
+        ) && !self.undefined_builtins.contains(name)
     }
 
     pub(super) fn defined(&self, name: &str) -> bool {
@@ -580,8 +584,43 @@ struct Expansion<'a> {
 impl Expansion<'_> {
     // Declarations of a system header may still be dropped, so their
     // attributes have no reliable position.
-    fn notes(&self) -> Option<&std::cell::RefCell<super::warn::Notes>> {
-        self.macros.notes.as_ref().filter(|_| !self.builtins.system)
+    fn notes(&self) -> bool {
+        self.macros.notes.is_some() && !self.builtins.system
+    }
+
+    /// Notes attributes that expand to nothing. In the argument of a macro
+    /// the offset of the next token is not known yet, so leave tokens there.
+    #[cold]
+    fn hint(&self, hints: Vec<Hint>, loc: Loc, depth: usize, out: &mut Vec<Item>) {
+        for hint in hints {
+            let token = self.macros.hint_token(hint, loc);
+            if depth == 0 {
+                self.macros.record(&token, self.builtins.position);
+            } else {
+                out.push(Item {
+                    token,
+                    hidden: self.macros.empty.clone(),
+                });
+            }
+        }
+    }
+
+    /// The tokens that # and ## may see.
+    fn plain<'i>(&self, items: &'i [Item]) -> Cow<'i, [Item]> {
+        if self.macros.notes.is_none() || !items.iter().any(is_hint) {
+            return Cow::Borrowed(items);
+        }
+        let mut space = false;
+        let mut plain = Vec::new();
+        for item in items {
+            space |= item.token.space;
+            if !is_hint(item) {
+                let mut item = item.clone();
+                item.token.space = std::mem::take(&mut space);
+                plain.push(item);
+            }
+        }
+        Cow::Owned(plain)
     }
 
     fn charge(&mut self, loc: Loc, bytes: usize) -> Result<(), Failure> {
@@ -641,6 +680,14 @@ impl Expansion<'_> {
             let loc = item.token.loc;
             Metric::Lookups.add(1);
             if name.as_bytes().starts_with(b"__") && self.macros.builtin(name) {
+                if name.as_bytes() == HINT.as_bytes() {
+                    if depth > 0 {
+                        return Ok(Some(item));
+                    }
+                    self.macros.record(&item.token, self.builtins.position);
+                    state.space = item.token.space;
+                    continue;
+                }
                 let _timer = (depth == 0).then(|| Metric::Expand.start());
                 Metric::Expansions.add(1);
                 let b = self.builtins;
@@ -678,11 +725,15 @@ impl Expansion<'_> {
                 if pending.is_empty() && state.lookahead.is_none() {
                     state.lookahead = source()?;
                 }
-                if pending
-                    .last()
-                    .or(state.lookahead.as_ref())
-                    .is_none_or(|t| t.token.kind != TokenKind::LParen)
-                {
+                let next = pending.last().or(state.lookahead.as_ref());
+                if next.is_none_or(|t| t.token.kind != TokenKind::LParen) {
+                    if next.is_some_and(is_hint) {
+                        // The '(' can still follow.
+                        let hint = pending.pop().or_else(|| state.lookahead.take());
+                        pending.push(item);
+                        pending.extend(hint);
+                        continue;
+                    }
                     return Ok(Some(item));
                 }
             }
@@ -753,6 +804,9 @@ impl Expansion<'_> {
             match item.token.kind {
                 TokenKind::LParen => nesting += 1,
                 TokenKind::RParen if nesting == 0 => {
+                    if self.macros.notes.is_some() && count < 2 && current.raw.iter().all(is_hint) {
+                        current.raw.clear();
+                    }
                     // F() supplies one empty argument unless F takes none.
                     if count != 0 || !args.is_empty() || !current.raw.is_empty() {
                         args.push(current);
@@ -813,8 +867,10 @@ impl Expansion<'_> {
         {
             // An empty fallback must not erase a change to the ABI.
             // Expand aliases and token pastes before checking the list.
-            let attributes: Vec<Token> =
+            let mut attributes: Vec<Item> =
                 self.rescan(args.pop().unwrap().raw.into_iter(), depth + 1)?;
+            attributes.retain(|item| !is_hint(item));
+            let attributes: Vec<Token> = attributes.into_iter().map(Token::from).collect();
             if matches!(attributes.as_slice(), [outer, name, open, args @ .., close, end]
                 if matches!(name.text.as_ref(), "aligned" | "__aligned__")
                     && outer.kind == TokenKind::LParen && open.kind == TokenKind::LParen
@@ -836,9 +892,8 @@ impl Expansion<'_> {
                     });
                 }
             } else if ignorable_attributes(&attributes) {
-                if let Some(notes) = self.notes() {
-                    let at = self.builtins.position;
-                    notes.borrow_mut().attributes(&attributes, at);
+                if self.notes() {
+                    self.hint(Notes::attributes(&attributes), loc, depth, out);
                 }
             } else {
                 // Keep unsupported attributes for -E. The declaration probe
@@ -853,11 +908,8 @@ impl Expansion<'_> {
             }
             return Ok(());
         }
-        if def.body.is_empty() {
-            if let Some(notes) = self.notes() {
-                let at = self.builtins.position;
-                notes.borrow_mut().empty_macro(&call.token.text, at);
-            }
+        if def.body.is_empty() && self.notes() {
+            self.hint(Notes::empty_macro(&call.token.text), loc, depth, out);
         }
         let start = out.len();
         let mut parts = def.body.iter().peekable();
@@ -877,7 +929,7 @@ impl Expansion<'_> {
             let mid = out.len();
             if def.parameters.is_some() && is_hash(&part.text) {
                 let index = parts.next().unwrap().parameter.unwrap();
-                let value = stringify(&args[index].raw);
+                let value = stringify(&self.plain(&args[index].raw));
                 self.charge(loc, value.len())?;
                 out.push(Item {
                     token: Token::new(TokenKind::StringLiteral, value, space, loc),
@@ -899,12 +951,14 @@ impl Expansion<'_> {
                     group = mid;
                 }
                 let arg = &mut args[index];
-                let value = if paste
-                    || parts.peek().is_some_and(|next| is_paste(&next.text))
-                    || (arg.expanded.is_none()
-                        && !arg.raw.iter().any(|t| self.macros.expandable(&t.token)))
+                let plain;
+                let value = if paste || parts.peek().is_some_and(|next| is_paste(&next.text)) {
+                    plain = self.plain(&arg.raw);
+                    plain.as_ref()
+                } else if arg.expanded.is_none()
+                    && !arg.raw.iter().any(|t| self.macros.expandable(&t.token))
                 {
-                    &arg.raw
+                    arg.raw.as_slice()
                 } else {
                     // Prescan lazily: unused, stringified and pasted arguments
                     // need not even contain well-formed macro invocations.
@@ -976,6 +1030,10 @@ impl Expansion<'_> {
         }
         Ok(())
     }
+}
+
+fn is_hint(item: &Item) -> bool {
+    item.token.text.as_bytes() == HINT.as_bytes()
 }
 
 fn ignorable_attributes(tokens: &[Token]) -> bool {

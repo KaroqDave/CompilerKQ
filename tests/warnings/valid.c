@@ -172,6 +172,31 @@ void known(int n, unsigned *flags, struct bits *s) {
     n && (s->flags |= 2);
 }
 
+// Attributes in the argument of a macro belong to the same declaration.
+#define SAME(...) __VA_ARGS__
+#define TWO(a, b) a b
+#define UNUSED __attribute__((unused))
+SAME(int in_argument(int n, int x UNUSED, int y UNUSED) { return n; })
+SAME(SAME(int nested(int x UNUSED) { int a = 1; int b UNUSED = a; return 0; }))
+int around(SAME(int x) UNUSED, SAME(int y UNUSED), SAME(SAME(UNUSED) int z)) { return 0; }
+int split(TWO(int x, UNUSED), int y SAME(UNUSED)) { return 0; }
+int variables(void) { SAME(UNUSED) int x; SAME(UNUSED int) y; SAME(int z UNUSED;) return 0; }
+TWO(static int SAME(joined) UNUSED;, static int UNUSED alone;)
+SAME(void quits(const char *, ...) __attribute__((noreturn, format(printf, 1, 2)));)
+int quitting(int n) { if (n) return 1; quits("%d", n); }
+
+// Nor do they get in the way of other macros.
+#define NOT_UNUSED
+#define ONE() 1
+#define CALL(macro, ...) macro(__VA_ARGS__)
+#define QUOTE(x) #x
+#define TEXT(x) QUOTE(x)
+#define JOIN(a, b) a##b
+#define JOINED(a, b) JOIN(a, b)
+int calls = SAME(ONE NOT_UNUSED) () + CALL(ONE, NOT_UNUSED);
+_Static_assert(sizeof TEXT(a NOT_UNUSED b) == sizeof "a b", "text");
+_Static_assert(JOINED(NOT_UNUSED 1 NOT_UNUSED, NOT_UNUSED 2) == 12, "number");
+
 // A pointer can have the attribute as well.
 extern void (*quit)(const char *) __attribute__((noreturn));
 struct operations { void (*fail)(int) __attribute__((noreturn)); };
