@@ -21,6 +21,8 @@ const MAGIC: &[u8] = b"kqcc\x06";
 // An update whose declarations match the base stores this length only.
 const SAME: u64 = u64::MAX;
 
+const NEGLIGIBLE: usize = 64;
+
 // Retain the complete stream of discriminants, lengths and integer fields.
 // A collision in the table hash must never select another function's code.
 #[derive(Default)]
@@ -380,12 +382,13 @@ impl<'a> Cache<'a> {
             drop(read);
             Snapshot::default()
         };
+        let declarations = Vec::with_capacity(snapshot.declarations.len() + 1024);
         Ok(Self {
             trace: None,
             path,
             snapshot,
             changes,
-            declarations: Vec::new(),
+            declarations,
             prefix: 0,
             source_start: 0,
             starts: Vec::new(),
@@ -620,7 +623,10 @@ impl<'a> Cache<'a> {
     }
 
     pub fn finish(mut self) -> Option<(PathBuf, Vec<u8>)> {
-        if self.pending.len() == self.header_len {
+        // Writing a file takes longer than compiling a small function again.
+        // The snapshot stays valid, so leave it alone until more has changed.
+        let new = self.pending.len() - self.header_len;
+        if new == 0 || new < self.base.len() / NEGLIGIBLE {
             return None;
         }
         // Keep small edits in one separate file. Once it would cover

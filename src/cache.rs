@@ -46,11 +46,20 @@ pub fn header(magic: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 pub fn write(inputs: &InputFiles, kind: &str, path: &Path, bytes: &[u8]) -> Result<(), String> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path.parent().expect("cache file has a directory"))
-        .and_then(|()| crate::write_output(inputs, path, bytes, None))
+    let write = || crate::write_output(inputs, path, bytes, None);
+    write()
+        .or_else(|e| {
+            // Only the first write has to create the directory.
+            if e.kind() != io::ErrorKind::NotFound {
+                return Err(e);
+            }
+            let dir = path.parent().expect("cache file has a directory");
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)?;
+            write()
+        })
         .map_err(|e| {
             format!(
                 "kqcc: error: cannot write {kind} cache '{}': {e}",
