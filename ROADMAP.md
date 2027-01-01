@@ -41,12 +41,6 @@ flags and source changes each one still needs.
 
 ### Reliability and release
 
-- [ ] **97. Expand differential testing.** Compare 10,000 generated
-      programs with gcc and clang. Record failing seeds and reduce
-      discrepancies to regression tests.
-- [ ] **98. Audit cache correctness and compiler stability.** Exercise
-      invalidation, damaged caches, concurrent builds and malformed
-      inputs in debug and release builds.
 - [ ] **99. Review performance and regressions.** Repeat the step 76
       comparisons, run the full suite and review changes since v0.1.0.
       Publish results for every [performance goal](TODO.md#open-performance-goals).

@@ -460,6 +460,14 @@ peak memory and cache size, including the cost on a clean build.
       BusyBox and CPython. Record build and test results, required
       adjustments and remaining blockers for each project.
       [Results](#step-96-upstream-makefiles).
+- [x] **97. Expand differential testing.** Compare 10,000 generated
+      programs with gcc and clang. Record failing seeds and reduce
+      discrepancies to regression tests.
+      [Results](#step-97-10000-random-programs).
+- [x] **98. Audit cache correctness and compiler stability.** Exercise
+      invalidation, damaged caches, concurrent builds and malformed
+      inputs in debug and release builds.
+      [Results](#step-98-cache-and-stability-audit).
 
 ## Measurements and results
 
@@ -3145,6 +3153,46 @@ What still needs an adjustment:
   default `gnu17` declares.
 - CPython finds its atomic operations and includes `string.h` in one file
   only under `__GNUC__`, which kqcc does not define.
+
+#### Step 97 10,000 random programs
+
+`tools/random_programs.py` generated 10,000 programs (seeds 1,000,000 to
+1,009,999). Each was built with kqcc, gcc 13.3 and clang 18.1 and gave the
+same output and exit status with all three. No seed failed, so there was
+nothing to reduce to a regression test. The run took two minutes on 32
+threads:
+
+```sh
+tools/random_programs.py --count 10000 --seed 1000000 -j 20 --clang clang
+```
+
+Since step 76 the generator has learned atomics, thread-local storage,
+computed `goto`, statement expressions, qualifiers, ranges in `case` and
+in initialisers, and the GNU builtins that kqcc supports.
+
+#### Step 98 cache and stability audit
+
+The new script `tools/cached_edits.py` generates small projects and edits
+them before every build: constants, macros, struct layouts, new and
+removed functions, blank lines, mistakes, options and returns to earlier
+versions. A quarter of the builds start with damaged cache files, and some
+run several compilers on one cache while another cleans it. Every build is
+compared with one without a cache: objects, dependency files, messages and
+exit status.
+
+| Check | Release build | Debug build |
+| --- | --- | --- |
+| Cached builds of edited projects | 8,000, none differ | 4,800, none differ |
+| Malformed inputs | 40,000, no crash | 32,000, no crash |
+
+About 70% of the edited projects compile; the others check that errors
+are repeated correctly. To test the script itself, it ran with a compiler
+that ignores the checksum of its function cache. It found differences in
+11 of 64 projects.
+
+Lua, SQLite, Git, Redis and BusyBox also passed `tools/real_programs.py`
+and `tools/large_programs.py`, which compare their output with gcc builds
+and check all four combinations of Redis database files.
 
 #### Step 17 benchmarks
 

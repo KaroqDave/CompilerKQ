@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Add `tools/cached_edits.py`, which compares
+  [incremental builds](HISTORY.md#step-98-cache-and-stability-audit) with
+  clean ones after random edits, with damaged caches and in parallel.
+
 - Support the `__atomic` and `__sync` builtins on objects of 1 to 8
   bytes, `_Atomic` and `<stdatomic.h>`.
 
@@ -119,6 +123,9 @@ All notable changes to this project are documented here. The format follows
   rebuilds, including memory, cache sizes and function reuse.
 
 ### Changed
+
+- Compare [10,000 random programs](HISTORY.md#step-97-10000-random-programs)
+  with gcc and clang. All of them agree.
 
 - Build Git, nginx, curl, BusyBox, Redis and CPython with their
   [own makefiles](HISTORY.md#step-96-upstream-makefiles) and no source
