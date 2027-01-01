@@ -273,16 +273,9 @@ impl<'a, 'input> Lexer<'a, 'input> {
         };
         match token.kind {
             // Validate only on consumption. A system declaration containing
-            // an unsupported literal can still be discarded by its probe.
+            // an unknown byte can still be discarded by its probe.
             TokenKind::Invalid => {
-                let c = self.bytes(token)[0];
-                if c.is_ascii_alphabetic() {
-                    return Err(Error::at(
-                        token.start,
-                        "prefixed literals are not supported yet",
-                    ));
-                }
-                return Err(unexpected(token.start, c));
+                return Err(unexpected(token.start, self.bytes(token)[0]));
             }
             TokenKind::StringLiteral | TokenKind::CharLiteral => {
                 let bytes = self.bytes(token);
@@ -321,13 +314,10 @@ impl<'a, 'input> Lexer<'a, 'input> {
                 self.pos = literal_end(self.src, start)?;
                 literal_kind(c)
             }
-            b'L' if self.src.get(start + 1) == Some(&b'\'') => {
-                self.pos = literal_end(self.src, start + 1)?;
-                TokenKind::CharLiteral
-            }
-            b'u' if literal_prefix(&self.src[start..]) != 0 => {
-                self.pos = literal_end(self.src, start + 2)?;
-                TokenKind::StringLiteral
+            b'L' | b'u' | b'U' if literal_prefix(&self.src[start..]) != 0 => {
+                let quote = start + literal_prefix(&self.src[start..]);
+                self.pos = literal_end(self.src, quote)?;
+                literal_kind(self.src[quote])
             }
             b'0'..=b'9' => self.number(),
             b'.' if self.src.get(start + 1).is_some_and(u8::is_ascii_digit) => self.number(),
@@ -463,10 +453,11 @@ impl<'a, 'input> Lexer<'a, 'input> {
 }
 
 fn literal_prefix(bytes: &[u8]) -> usize {
-    if bytes.starts_with(b"L'") {
-        return 1;
+    match bytes {
+        [b'L' | b'u' | b'U', b'\'' | b'"', ..] => 1,
+        [b'u', b'8', b'"', ..] => 2,
+        _ => 0,
     }
-    if bytes.starts_with(b"u8\"") { 2 } else { 0 }
 }
 
 fn literal_end(src: &[u8], start: usize) -> Result<usize, Error> {
@@ -504,42 +495,82 @@ fn unexpected(pos: u32, c: u8) -> Error {
 }
 
 pub fn character(bytes: &[u8], token: Token) -> Result<i32, Error> {
-    if !bytes.starts_with(b"L'") {
+    if bytes[0] == b'\'' {
+        // Like gcc, shift each further character of 'abcd' in from the
+        // right. A single one is a char, which is signed.
+        let mut count = 0;
         let mut value = 0;
-        decode_literal(bytes, token, |byte| value = byte as i8 as i32)?;
-        return Ok(value);
+        decode_literal(bytes, token, |byte| {
+            count += 1;
+            value = value << 8 | i32::from(byte);
+        })?;
+        return Ok(if count == 1 {
+            i32::from(value as i8)
+        } else {
+            value
+        });
     }
-    let body = &bytes[2..bytes.len() - 1];
-    let invalid = || Error::at(token.start, "expected a single wide character");
-    if let Some(hex) = body.strip_prefix(b"\\x") {
-        return u32::from_str_radix(std::str::from_utf8(hex).map_err(|_| invalid())?, 16)
-            .map(|n| n as i32)
-            .map_err(|_| invalid());
-    }
-    if let [b'\\', b'0'..=b'7', ..] = body {
-        if body.len() > 4 {
-            return Err(invalid());
-        }
-        return i32::from_str_radix(std::str::from_utf8(&body[1..]).map_err(|_| invalid())?, 8)
-            .map_err(|_| invalid());
-    }
-    let mut decoded = Vec::new();
-    decode_literal(
-        bytes,
-        Token {
-            kind: TokenKind::StringLiteral,
-            ..token
-        },
-        |b| decoded.push(b),
-    )?;
-    let mut chars = std::str::from_utf8(&decoded)
-        .map_err(|_| invalid())?
-        .chars();
-    let value = chars.next().ok_or_else(invalid)?;
-    if chars.next().is_some() {
-        return Err(invalid());
-    }
+    let mut units = Vec::new();
+    decode_wide(bytes, token, |unit| units.push(unit))?;
+    let [value] = units[..] else {
+        return Err(Error::at(token.start, "expected a single wide character"));
+    };
     Ok(value as i32)
+}
+
+/// Decodes one token with an L, u or U prefix into units of 32 bits, or 16
+/// bits after u. Numeric escapes are units and anything else a character.
+pub fn decode_wide(spelling: &[u8], token: Token, mut emit: impl FnMut(u32)) -> Result<(), Error> {
+    let short = spelling[0] == b'u';
+    let body = std::str::from_utf8(&spelling[2..spelling.len() - 1]).expect("checked literal");
+    let mut rest = body;
+    while let Some(mut c) = rest.chars().next() {
+        let pos = token.start + (2 + body.len() - rest.len()) as u32;
+        let mut len = c.len_utf8();
+        if c == '\\' {
+            let (skip, limit, radix) = match rest.as_bytes()[1] {
+                b'x' => (2, rest.len(), 16),
+                b'0'..=b'7' => (1, 3, 8),
+                b'u' => (6, 0, 0),
+                b'U' => (10, 0, 0),
+                _ => (2, 0, 0),
+            };
+            if limit != 0 {
+                let digits = rest[skip..].chars().take(limit);
+                len = skip + digits.take_while(|d| d.is_digit(radix)).count();
+                let unit = u32::from_str_radix(&rest[skip..len], radix)
+                    .ok()
+                    .filter(|&n| !short || n <= 0xFFFF)
+                    .ok_or_else(|| Error::at(pos, "invalid numeric escape sequence"))?;
+                emit(unit);
+                rest = &rest[len..];
+                continue;
+            }
+            // Any other escape names one character, as in a plain string.
+            let escape = rest.get(..skip).unwrap_or(rest);
+            let mut bytes = Vec::new();
+            let literal = Token {
+                kind: TokenKind::StringLiteral,
+                start: pos - 1,
+                len: token.len,
+            };
+            decode_literal(format!("\"{escape}\"").as_bytes(), literal, |b| {
+                bytes.push(b);
+            })?;
+            let text = String::from_utf8(bytes).expect("a character");
+            c = text.chars().next().expect("a character");
+            len = escape.len();
+        }
+        if short {
+            for &unit in &*c.encode_utf16(&mut [0; 2]) {
+                emit(unit.into());
+            }
+        } else {
+            emit(c.into());
+        }
+        rest = &rest[len..];
+    }
+    Ok(())
 }
 
 /// Decode one quoted token. Adjacent strings share a single terminator,
@@ -574,6 +605,7 @@ pub fn decode_literal(
             b'n' => b'\n',
             b'r' => b'\r',
             b't' => b'\t',
+            b'e' | b'E' => 27,
             b'v' => 11,
             b'u' | b'U' => {
                 let digits = if code == b'u' { 4 } else { 8 };
@@ -635,13 +667,8 @@ pub fn decode_literal(
     if token.kind == TokenKind::CharLiteral {
         match count {
             0 => return Err(Error::at(token.start, "empty character constant")),
-            1 => {}
-            _ => {
-                return Err(Error::at(
-                    token.start,
-                    "multi-character constants are not supported yet",
-                ));
-            }
+            1..=4 => {}
+            _ => return Err(Error::at(token.start, "character constant is too long")),
         }
     }
     Ok(())

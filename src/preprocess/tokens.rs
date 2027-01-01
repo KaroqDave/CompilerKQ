@@ -132,7 +132,7 @@ fn tokenize_into(line: &str, loc: Loc, out: &mut Vec<Token>) -> Result<(), Failu
             ..loc
         };
         // Prefixes are part of the preprocessing token, including when
-        // created by token pasting. The C lexer rejects unsupported widths.
+        // created by token pasting.
         if matches!(b[i], b'L' | b'U' | b'u') {
             if matches!(b.get(i + 1), Some(b'\'' | b'"')) {
                 i += 1;
@@ -158,7 +158,6 @@ fn tokenize_into(line: &str, loc: Loc, out: &mut Vec<Token>) -> Result<(), Failu
             }
             TokenKind::Number
         } else if matches!(c, b'\'' | b'"') {
-            let unsupported_prefix = i == start + 1 && !(b[start] == b'L' && c == b'\'');
             i += 1;
             loop {
                 if i >= b.len() {
@@ -180,11 +179,7 @@ fn tokenize_into(line: &str, loc: Loc, out: &mut Vec<Token>) -> Result<(), Failu
                     i += 1;
                 }
             }
-            if unsupported_prefix {
-                TokenKind::Invalid
-            } else {
-                lexer::literal_kind(c)
-            }
+            lexer::literal_kind(c)
         } else {
             let (kind, len) = punct(&line[i..]);
             i += len;

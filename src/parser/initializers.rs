@@ -77,17 +77,21 @@ impl Parser<'_, '_> {
         align: u32,
     ) -> Result<(Expr, Ty, u16), Error> {
         let init = name.is_none() || self.eat(TokenKind::Assign)?;
-        if init && self.tok.kind == TokenKind::StringLiteral && self.char_array(ty) {
+        if init
+            && self.tok.kind == TokenKind::StringLiteral
+            && self.string_fits(ty, self.literal_element(self.tok))
+        {
             // A standalone string can be the static object itself.
             let Kind::Array(element, count) = self.types[ty].kind else {
                 unreachable!()
             };
             // Inferred bounds are unknown until the string has been read.
             if persistent {
-                let align = if count.is_none_or(|n| n >= 16) {
+                let layout = self.types[element];
+                let align = if count.is_none_or(|n| n >= 16 / layout.size) {
                     16
                 } else {
-                    align as usize
+                    align.max(layout.align) as usize
                 };
                 self.data
                     .bytes
@@ -95,7 +99,8 @@ impl Parser<'_, '_> {
             }
             let (data, size) = self.string(count)?;
             if count.is_none() {
-                ty = self.types.array(element, Some(size), pos)?;
+                let count = size / self.types[element].size;
+                ty = self.types.array(element, Some(count), pos)?;
             }
             let width = Width::Block(size);
             let object = if persistent {
@@ -370,11 +375,14 @@ impl Parser<'_, '_> {
         Ok(())
     }
 
-    fn char_array(&self, ty: Ty) -> bool {
-        matches!(
-            self.types[ty].kind,
-            Kind::Array(Ty::CHAR | Ty::SCHAR | Ty::UCHAR, _)
-        )
+    // Any character type accepts a plain string. Wide ones need the exact
+    // type of the elements.
+    fn string_fits(&self, ty: Ty, element: Ty) -> bool {
+        match self.types[ty].kind {
+            Kind::Array(Ty::CHAR | Ty::SCHAR | Ty::UCHAR, _) => element == Ty::CHAR,
+            Kind::Array(ty, _) => element == ty,
+            _ => false,
+        }
     }
 
     fn braces(&mut self, ast: &mut Ast, list: &mut Initializer, root: Object) -> Result<(), Error> {
@@ -422,8 +430,8 @@ impl Parser<'_, '_> {
             if self.tok.kind == TokenKind::LBrace {
                 self.braces(ast, list, target)?;
             } else {
-                let string_root =
-                    (first && !designated && self.char_array(root.ty)).then_some(root);
+                let array = matches!(self.types[root.ty].kind, Kind::Array(..));
+                let string_root = (first && !designated && array).then_some(root);
                 let store = self.initializer_value(ast, list, target, true, string_root)?;
                 let target = store.target;
                 let size = match target.width {
@@ -456,8 +464,12 @@ impl Parser<'_, '_> {
         // A parenthesised string still initialises the entire array. Carry
         // this through parsing so we never have to rewind the token stream.
         let value = self.assignment(ast)?;
-        let literal = value.form == Form::String;
-        if let (true, Some(root)) = (literal, string_root) {
+        let literal = match self.types[value.ty].kind {
+            Kind::Array(element, _) if value.form == Form::String => Some(element),
+            _ => None,
+        };
+        let fits = |parser: &Self, ty| literal.is_some_and(|e| parser.string_fits(ty, e));
+        if let Some(root) = string_root.filter(|root| fits(self, root.ty)) {
             list.path.pop();
             target = root;
         }
@@ -465,21 +477,22 @@ impl Parser<'_, '_> {
         // can accept it. A struct expression or a string consumes a whole one.
         while braced
             && matches!(target.width, Width::Block(_))
-            && !(literal && self.char_array(target.ty))
+            && !fits(self, target.ty)
             && !(target.ty == value.ty && matches!(self.types[target.ty].kind, Kind::Struct(_)))
         {
             target = self
                 .child(list, target, 0, pos)?
                 .ok_or_else(|| Error::at(pos, "excess element in initializer"))?;
         }
-        let id = if let Kind::Array(_, count) = self.types[target.ty].kind {
-            if !literal || !self.char_array(target.ty) {
+        let id = if let Kind::Array(element, count) = self.types[target.ty].kind {
+            if !fits(self, target.ty) {
                 return Err(Error::at(
                     pos,
                     "array initializer must be a brace list or string literal",
                 ));
             }
-            let len = self.types[value.ty].size;
+            let unit = self.types[element].size;
+            let len = self.types[value.ty].size / unit;
             let size = if let Some(count) = count {
                 if len - 1 > count {
                     return Err(Error::at(pos, "string is too long for char array"));
@@ -490,7 +503,7 @@ impl Parser<'_, '_> {
                 list.bound = len;
                 len
             };
-            target.width = Width::Block(size);
+            target.width = Width::Block(size * unit);
             value.id
         } else {
             let value = self.convert(ast, target.ty, value, pos)?;

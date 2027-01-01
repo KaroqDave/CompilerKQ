@@ -120,7 +120,9 @@ impl Input<'_> {
                     _ => arg,
                 }
             }
-            text if text.starts_with('\'') || text.starts_with("L'") => character(first)?,
+            text if ["'", "L'", "u'", "U'"].iter().any(|p| text.starts_with(p)) => {
+                character(first)?
+            }
             text if text.as_bytes()[0].is_ascii_digit() => {
                 let (bits, suffix) =
                     parser::integer_literal(text).map_err(|msg| Failure::at(first.loc, msg))?;

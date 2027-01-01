@@ -968,11 +968,20 @@ impl Parser<'_, '_> {
             TokenKind::CharLiteral => {
                 self.bump()?;
                 let value = crate::lexer::character(self.lexer.bytes(tok), tok)?;
-                self.node(ast, Expr::Int(value), Ty::INT, 0)
+                match self.literal_element(tok) {
+                    ty @ (Ty::USHORT | Ty::UINT) => {
+                        let bits = u64::from(value as u32);
+                        self.node(ast, Expr::Number(bits, self.types[ty].width()), ty, 0)
+                    }
+                    // Both plain and L'x' constants have type int.
+                    _ => self.node(ast, Expr::Int(value), Ty::INT, 0),
+                }
             }
             TokenKind::StringLiteral => {
+                let element = self.literal_element(tok);
                 let (data, len) = self.string(None)?;
-                let ty = self.types.array(Ty::CHAR, Some(len), tok.start)?;
+                let count = len / self.types[element].size;
+                let ty = self.types.array(element, Some(count), tok.start)?;
                 let mut value = self.node(ast, Expr::Global(data, Width::Block(len)), ty, 0)?;
                 value.form = Form::String;
                 Ok(value)
@@ -1051,6 +1060,23 @@ impl Parser<'_, '_> {
                             ty,
                             arg.height + 1,
                         );
+                    }
+                }
+                // glibc's conversions between equal byte orders call inline
+                // functions, which kqcc does not import from its headers.
+                if is_call && name.starts_with("__uint") {
+                    let ty = match name {
+                        "__uint16_identity" => Some(Ty::USHORT),
+                        "__uint32_identity" => Some(Ty::UINT),
+                        "__uint64_identity" => Some(Ty::ULONG),
+                        _ => None,
+                    };
+                    if let Some(ty) = ty {
+                        self.bump()?;
+                        let pos = self.tok.start;
+                        let arg = self.assignment(ast)?;
+                        self.expect(TokenKind::RParen, "')'")?;
+                        return self.convert(ast, ty, arg, pos);
                     }
                 }
                 if is_call && name == "__builtin_offsetof" {

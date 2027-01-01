@@ -76,6 +76,9 @@ class Generator:
         shared_op = rng.choice(["+=", "-=", "&=", "|=", "^=", "="])
         overflow = rng.choice(["add", "sub", "mul"])
         narrow = rng.choice(["signed char", "unsigned short", "int", "unsigned", "long", "Word"])
+        wide_type, wide_text = rng.choice([
+            ("int", 'L"é—" "b"'), ("unsigned", 'U"\\x12345\\n🌍"'),
+            ("unsigned short", 'u"🌍é\\xffff" "a"'), ("static int", 'L"\\u9999\\0x"')])
         sync = rng.choice(["add", "sub", "and", "or", "xor", "nand"])
         return f"""
 #include <stdarg.h>
@@ -146,6 +149,9 @@ done:
     n += 128 * ((flags & 1) != 0);
     n += ({{ unsigned char byte = word >> {shift}; byte & 31; }});
     char text[] = u8"é—🌍" "水";
+    {wide_type} units[{rng.choice(["", "9"])}] = {wide_text};
+    for (unsigned i = 0; i < sizeof(units) / sizeof(units[0]); i++) n += units[i] & 1023;
+    n += sizeof(units) + ({wide_text})[1] + 'a{rng.choice("bcd")}';
     n += sizeof(text) + (unsigned char)text[{shift % 12}];
     int cols = 1 + (word & 7), rows = 1 + ((word >> {shift}) & 7);
     int matrix[rows][cols];

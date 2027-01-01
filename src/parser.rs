@@ -22,7 +22,7 @@ use crate::ast::{
     ResultValue, Slot, Stmt, StmtId, StmtList, UnaryOp, Width,
 };
 use crate::diag::Error;
-use crate::lexer::{Lexer, Token, TokenKind, decode_literal};
+use crate::lexer::{Lexer, Token, TokenKind, decode_literal, decode_wide};
 use crate::types::{Field, Kind, Ty, Types};
 
 /// How deep expressions and statements may nest, counting each operator in a

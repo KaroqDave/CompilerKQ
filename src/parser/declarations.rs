@@ -1093,11 +1093,73 @@ impl<'a> Parser<'a, '_> {
         Ok(stmt)
     }
 
+    /// The type of each element of a string, or of a u or U constant.
+    pub(super) fn literal_element(&self, token: Token) -> Ty {
+        match self.lexer.bytes(token) {
+            [b'L', ..] => Ty::INT,
+            [b'U', ..] => Ty::UINT,
+            [b'u', b'\'' | b'"', ..] => Ty::USHORT,
+            _ => Ty::CHAR,
+        }
+    }
+
+    fn wide_string(&mut self, element: Ty, count: Option<u32>) -> Result<(DataRef, u32), Error> {
+        let pos = self.tok.start;
+        let size = self.types[element].size as usize;
+        self.data.align = self.data.align.max(size as u32);
+        let start = self.data.bytes.len().next_multiple_of(size);
+        self.data.bytes.resize(start, 0);
+        while self.tok.kind == TokenKind::StringLiteral {
+            let token = self.bump()?;
+            let bytes = self.lexer.bytes(token);
+            let next = self.literal_element(token);
+            let mut push = |unit: u32| {
+                self.data
+                    .bytes
+                    .extend_from_slice(&unit.to_le_bytes()[..size]);
+            };
+            if next == element {
+                decode_wide(bytes, token, push)?;
+            } else if bytes[0] == b'"' {
+                // A plain string takes the prefix of the first one.
+                let prefix: &[u8] = if size == 2 { b"u" } else { b"L" };
+                let start = token.start.wrapping_sub(1);
+                let token = Token { start, ..token };
+                decode_wide(&[prefix, bytes].concat(), token, &mut push)?;
+            } else {
+                return Err(mixed_strings(token.start));
+            }
+        }
+        let count = count.map_or(usize::MAX, |n| n as usize * size);
+        let len = self.data.bytes.len() - start;
+        if len > count {
+            return Err(Error::at(pos, "string is too long for its array"));
+        }
+        let size = if count == usize::MAX {
+            len + size
+        } else {
+            count
+        };
+        if start + size > i32::MAX as usize || size - len > 64 << 20 {
+            return Err(Error::at(pos, "static storage is too large"));
+        }
+        self.data.bytes.resize(start + size, 0);
+        Ok((DataRef::Bytes(start as u32), size as u32))
+    }
+
+    /// Stores adjacent string literals, and returns their size in bytes.
     pub(super) fn string(&mut self, count: Option<u32>) -> Result<(DataRef, u32), Error> {
         let pos = self.tok.start;
+        let element = self.literal_element(self.tok);
+        if element != Ty::CHAR {
+            return self.wide_string(element, count);
+        }
         let start = self.data.bytes.len();
         while self.tok.kind == TokenKind::StringLiteral {
             let token = self.bump()?;
+            if self.literal_element(token) != Ty::CHAR {
+                return Err(mixed_strings(token.start));
+            }
             decode_literal(self.lexer.bytes(token), token, |byte| {
                 self.data.bytes.push(byte)
             })?;
@@ -1119,6 +1181,13 @@ impl<'a> Parser<'a, '_> {
         self.data.bytes.resize(start + size, 0);
         Ok((DataRef::Bytes(start as u32), size as u32))
     }
+}
+
+fn mixed_strings(pos: u32) -> Error {
+    Error::at(
+        pos,
+        "a string prefix must match the first of the adjacent literals",
+    )
 }
 
 #[cfg(test)]
