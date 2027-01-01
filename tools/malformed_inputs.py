@@ -37,6 +37,8 @@ TOKENS = [
     b"long double", b"0x1.0000000000000002p0L", b"1e4932L", b".5l", b"1.0LL",
     b"va_arg(ap, long double)", b"long double x = 1.0L;", b"LDBL_EPSILON",
     b"sizeof", b"_Alignof", b"_Static_assert", b"_Generic", b"_Bool", b"static", b"const",
+    b"const int *const volatile", b"int *restrict *const p;", b"int a[const restrict 2]", b"const Row",
+    b"struct S { const int n; } const;", b"(const int[2]){0}", b"int restrict", b"*(const int *)",
     b"_Noreturn", b"noreturn void done(void);", b"#include <stdnoreturn.h>",
     b"restrict", b"register", b"volatile", b"inline", b"auto", b"(*f)(int)", b": 3", b"[1] =",
     b"__builtin_va_list", b"__builtin_va_start(", b"__builtin_va_arg(", b"__builtin_va_copy(",

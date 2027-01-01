@@ -7,8 +7,42 @@ use std::ops::Index;
 use crate::ast::{Abi, AbiClass, BitField, Slot, Width};
 use crate::diag::Error;
 
+/// A set of type qualifiers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Quals(pub u8);
+
+impl Quals {
+    pub const NONE: Self = Self(0);
+    pub const CONST: Self = Self(1);
+    pub const VOLATILE: Self = Self(2);
+    pub const RESTRICT: Self = Self(4);
+
+    pub fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl std::ops::BitOr for Quals {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+impl std::ops::BitOrAssign for Quals {
+    fn bitor_assign(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+}
+
+/// The index of a layout, with qualifiers in the top bits. Those of an
+/// array belong to its elements (C11 6.7.3), and a function has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Ty(u32);
+
+const QUALS_SHIFT: u32 = 29;
+const INDEX: u32 = (1 << QUALS_SHIFT) - 1;
 
 impl Ty {
     // Integer types in increasing rank. After promotion signed/unsigned
@@ -31,11 +65,27 @@ impl Ty {
     pub const VOID: Self = Self(15);
     pub const VA_LIST: Self = Self(17);
 
+    pub fn quals(self) -> Quals {
+        Quals((self.0 >> QUALS_SHIFT) as u8)
+    }
+
+    pub fn unqualified(self) -> Self {
+        Self(self.0 & INDEX)
+    }
+
+    /// Only for types that are neither an array nor a function.
+    pub fn with(self, quals: Quals) -> Self {
+        Self(self.0 | u32::from(quals.0) << QUALS_SHIFT)
+    }
+
+    // The questions below are about values, which have no qualifiers.
     pub fn integer(self) -> bool {
+        debug_assert_eq!(self, self.unqualified());
         self.0 <= Self::ULLONG.0
     }
 
     pub fn arithmetic(self) -> bool {
+        debug_assert_eq!(self, self.unqualified());
         self.0 <= Self::LONG_DOUBLE.0
     }
 
@@ -142,6 +192,8 @@ impl Field<'_> {
 struct Record<'a> {
     union: bool,
     flexible: bool,
+    // Some member is const, perhaps inside a nested record.
+    read_only: bool,
     integer_bytes: u16,
     aligned_offsets: u16,
     classes: [AbiClass; 2],
@@ -174,7 +226,7 @@ impl Index<Ty> for Types<'_> {
     type Output = Layout;
 
     fn index(&self, ty: Ty) -> &Layout {
-        &self.layouts[ty.0 as usize]
+        &self.layouts[(ty.0 & INDEX) as usize]
     }
 }
 
@@ -256,6 +308,7 @@ impl<'a> Types<'a> {
             let record = &mut self.records[index];
             record.fields.clear();
             record.flexible = false;
+            record.read_only = false;
             record.integer_bytes = 0;
             record.aligned_offsets = 0;
             record.classes = [AbiClass::Empty; 2];
@@ -277,10 +330,13 @@ impl<'a> Types<'a> {
         if a == b {
             return Some(a);
         }
+        if a.quals() != b.quals() {
+            return None;
+        }
         match (self[a].kind, self[b].kind) {
             (Kind::Pointer(x), Kind::Pointer(y)) => {
                 let target = self.composite(x, y)?;
-                Some(self.pointer(target))
+                Some(self.pointer(target).with(a.quals()))
             }
             (Kind::Array(x, n), Kind::Array(y, m)) if n == m || n.is_none() || m.is_none() => {
                 let element = self.composite(x, y)?;
@@ -306,6 +362,98 @@ impl<'a> Types<'a> {
             }
             _ => None,
         }
+    }
+
+    /// Whether two types are compatible apart from qualifiers anywhere in
+    /// them. gcc only warns about such differences in a conversion.
+    pub fn similar(&self, mut a: Ty, mut b: Ty) -> bool {
+        loop {
+            (a, b) = (a.unqualified(), b.unqualified());
+            if a == b {
+                return true;
+            }
+            (a, b) = match (self[a].kind, self[b].kind) {
+                (Kind::Pointer(x), Kind::Pointer(y)) => (x, y),
+                (Kind::Array(x, n), Kind::Array(y, m)) if n == m || n.is_none() || m.is_none() => {
+                    (x, y)
+                }
+                (Kind::Vla(x, _), Kind::Vla(y, _) | Kind::Array(y, _))
+                | (Kind::Array(x, _), Kind::Vla(y, _)) => (x, y),
+                (Kind::Function(i), Kind::Function(j)) => {
+                    let (x, y) = (&self.signatures[i], &self.signatures[j]);
+                    if x.variadic != y.variadic
+                        || x.params.len() != y.params.len()
+                        || !x
+                            .params
+                            .iter()
+                            .zip(&y.params)
+                            .all(|(&x, &y)| self.similar(x, y))
+                    {
+                        return false;
+                    }
+                    (x.result, y.result)
+                }
+                _ => return false,
+            };
+        }
+    }
+
+    /// The type that several pointers to `a` or `b` can share once both
+    /// targets have the same qualifiers.
+    pub fn common_target(&mut self, a: Ty, b: Ty) -> Option<Ty> {
+        if a == b {
+            return Some(a);
+        }
+        let quals = self.target_quals(a) | self.target_quals(b);
+        let (a, b) = (self.qualified(a, quals), self.qualified(b, quals));
+        self.composite(a, b)
+    }
+
+    /// The qualifiers of an object type. An array has those of its elements.
+    pub fn target_quals(&self, mut ty: Ty) -> Quals {
+        while let Kind::Array(element, _) | Kind::Vla(element, _) = self[ty].kind {
+            ty = element;
+        }
+        ty.quals()
+    }
+
+    pub fn qualified(&mut self, mut ty: Ty, quals: Quals) -> Ty {
+        if quals == Quals::NONE {
+            return ty;
+        }
+        let mut arrays = Vec::new();
+        while let Kind::Array(element, _) | Kind::Vla(element, _) = self[ty].kind {
+            arrays.push(self[ty]);
+            ty = element;
+        }
+        if !matches!(self[ty].kind, Kind::Function(_)) {
+            ty = ty.with(quals);
+        }
+        while let Some(array) = arrays.pop() {
+            let kind = match array.kind {
+                Kind::Array(_, count) => Kind::Array(ty, count),
+                Kind::Vla(_, slot) => Kind::Vla(ty, slot),
+                _ => unreachable!(),
+            };
+            ty = self.intern(kind, array.size, array.align);
+        }
+        ty
+    }
+
+    /// Whether assignment to the whole object is an error (C11 6.3.2.1).
+    pub fn read_only(&self, mut ty: Ty) -> bool {
+        while let Kind::Array(element, _) = self[ty].kind {
+            ty = element;
+        }
+        ty.quals().contains(Quals::CONST)
+            || matches!(self[ty].kind, Kind::Struct(i) if self.records[i].read_only)
+    }
+
+    pub fn set_read_only(&mut self, ty: Ty) {
+        let Kind::Struct(index) = self[ty].kind else {
+            unreachable!()
+        };
+        self.records[index].read_only = true;
     }
 
     pub fn pointer(&mut self, target: Ty) -> Ty {
@@ -388,6 +536,7 @@ impl<'a> Types<'a> {
         self.records.push(Record {
             union,
             flexible: false,
+            read_only: false,
             integer_bytes: 0,
             aligned_offsets: 0,
             classes: [AbiClass::Empty; 2],
@@ -501,7 +650,7 @@ impl<'a> Types<'a> {
                     .step_by(stride)
                     .fold(0, |bits, i| bits | mask << i)
             }
-            _ if ty.floating() => 0,
+            _ if ty.unqualified().floating() => 0,
             _ => ((1u32 << size) - 1) as u16,
         }
     }
@@ -523,7 +672,7 @@ impl<'a> Types<'a> {
             }
             let parts = match self[ty].kind {
                 Kind::Struct(i) => self.records[i].classes,
-                _ if ty == Ty::LONG_DOUBLE => [X87; 2],
+                _ if ty.unqualified() == Ty::LONG_DOUBLE => [X87; 2],
                 _ => classify(layout.size, self.integer_bytes(ty)),
             };
             for (dest, part) in classes
@@ -611,31 +760,46 @@ impl<'a> Types<'a> {
     }
 
     // Anonymous members expose their names in the enclosing record, but
-    // initializers must still visit each containing union in the path.
-    pub fn find_field(&self, ty: Ty, name: &str, visit: &mut impl FnMut(u32)) -> Option<Field<'a>> {
+    // initializers must still visit each containing union in the path. Also
+    // return the qualifiers that the member gets from those records.
+    pub fn find_field(
+        &self,
+        ty: Ty,
+        name: &str,
+        visit: &mut impl FnMut(u32),
+    ) -> Option<(Field<'a>, Quals)> {
         for (i, &field) in self.fields(ty).iter().enumerate() {
             if field.name == name {
                 visit(i as u32);
-                return Some(field);
+                return Some((field, Quals::NONE));
             }
             if field.name.is_empty() {
-                if let Some(mut nested) = self.find_field(field.ty, name, visit) {
+                if let Some((mut nested, quals)) = self.find_field(field.ty, name, visit) {
                     nested.offset += field.offset;
                     visit(i as u32);
-                    return Some(nested);
+                    return Some((nested, quals | field.ty.quals()));
                 }
             }
         }
         None
     }
 
-    pub fn field(&self, ty: Ty, name: &str, pos: u32) -> Result<Field<'a>, Error> {
+    pub fn field(
+        &mut self,
+        ty: Ty,
+        quals: Quals,
+        name: &str,
+        pos: u32,
+    ) -> Result<Field<'a>, Error> {
         if !matches!(self[ty].kind, Kind::Struct(_)) {
             return Err(Error::at(pos, "member access requires a struct"));
         }
         self[ty].complete_size(pos)?;
-        self.find_field(ty, name, &mut |_| {})
-            .ok_or_else(|| Error::at(pos, format!("no member named '{name}'")))
+        let (mut field, outer) = self
+            .find_field(ty, name, &mut |_| {})
+            .ok_or_else(|| Error::at(pos, format!("no member named '{name}'")))?;
+        field.ty = self.qualified(field.ty, quals | outer);
+        Ok(field)
     }
 }
 

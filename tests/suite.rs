@@ -3370,6 +3370,99 @@ fn capsules_reparse_when_an_earlier_use_can_change() {
     }
 }
 
+// A skipped body has no expressions left to check, so an edit to the
+// qualifiers of anything it names must parse it again.
+#[test]
+fn capsules_recheck_bodies_after_qualifier_edits() {
+    for (before, after, body) in [
+        ("extern int x;", "extern const int x;", "x = 1;"),
+        ("int x = 1;", "const int x = 1;", "x++;"),
+        ("extern int *p;", "extern const int *p;", "*p = 1;"),
+        ("extern int *p;", "extern int *const p;", "p += 1;"),
+        ("int *get(void);", "const int *get(void);", "get()[1]--;"),
+        (
+            "struct S { int a; };",
+            "struct S { const int a; };",
+            "s->a = 1;",
+        ),
+        (
+            "struct S { int a; };",
+            "struct S { const int a; };",
+            "*s = *s;",
+        ),
+        (
+            "struct S { struct T { int a; } t; };",
+            "struct S { struct T { const int a; } t; };",
+            "*s = *s;",
+        ),
+        ("typedef int T;", "typedef const int T;", "t[1] = 1;"),
+        (
+            "typedef int B; typedef B T;",
+            "typedef const int B; typedef B T;",
+            "t[1] = 1;",
+        ),
+        ("#define Q", "#define Q const", "q = 1;"),
+        // These select other code without an error.
+        (
+            "extern int x;",
+            "extern volatile int x;",
+            "n = _Generic(&x, int *: 1, default: n);",
+        ),
+        (
+            "extern int *p;",
+            "extern int *restrict p;",
+            "n = _Generic(&p, int **: 1, default: n);",
+        ),
+    ] {
+        let later = "struct S; typedef struct S R; extern R *s;
+#ifdef Q
+extern Q int q;
+#endif
+";
+        let later = if before.contains('T') && !before.contains("struct") {
+            format!("{later}extern T t[2];\n")
+        } else {
+            later.to_string()
+        };
+        // Blank lines move the error without changing any token.
+        for prefix in ["", "#define STREAM 1\n", "\n\n"] {
+            let dir = incremental_dir("capsule-qualifiers");
+            let file = dir.join("input.c");
+            let functions = format!(
+                "int first(void) {{ return 1; }}
+int f(int n) {{ {body} return n; }}
+int last(void) {{ return 2; }}
+"
+            );
+            let source = |head: &str| format!("{head}\n{later}{functions}");
+            fs::write(&file, source(before)).unwrap();
+            check_incremental_object(&dir, 0);
+            check_incremental_object(&dir, 3);
+            fs::write(&file, format!("{prefix}{}", source(after))).unwrap();
+            // A failed build leaves the last snapshot in place.
+            let skipped = if body.contains("_Generic") {
+                check_incremental_object(&dir, 2);
+                2
+            } else {
+                check_incremental_error(&dir);
+                3
+            };
+            fs::write(&file, source(before)).unwrap();
+            check_incremental_object(&dir, skipped);
+        }
+    }
+
+    // The same edit in a header that the source includes.
+    let dir = incremental_dir("capsule-qualified-header");
+    let source = "#include \"input.h\"\nvoid f(struct S *s) { s->a = 1; }\n";
+    fs::write(dir.join("input.c"), source).unwrap();
+    fs::write(dir.join("input.h"), "struct S { int a; };\n").unwrap();
+    check_incremental_object(&dir, 0);
+    check_incremental_object(&dir, 1);
+    fs::write(dir.join("input.h"), "struct S { int const a; };\n").unwrap();
+    check_incremental_error(&dir);
+}
+
 #[test]
 fn replay_rechecks_nested_includes_guards_and_diagnostics() {
     let dir = incremental_dir("replay-nested");

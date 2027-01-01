@@ -71,7 +71,9 @@ impl Parser<'_, '_> {
         let mut offset = 0u64;
         loop {
             let member = self.expect(Ident, "a member name")?;
-            let field = self.types.field(ty, self.text(member), member.start)?;
+            let field = self
+                .types
+                .field(ty, Quals::NONE, self.text(member), member.start)?;
             if field.bits.is_some() {
                 return Err(Error::at(pos, "cannot take the offset of a bit-field"));
             }
@@ -110,7 +112,9 @@ impl Parser<'_, '_> {
         let address = self.assignment(ast)?;
         let pointer = self.types.decay(address.ty);
         let ty = match self.types[pointer].kind {
-            Kind::Pointer(ty) if ty.integer() && self.types[ty].size >= 4 => ty,
+            Kind::Pointer(ty) if ty.unqualified().integer() && self.types[ty].size >= 4 => {
+                ty.unqualified()
+            }
             _ => {
                 return Err(Error::at(
                     pos,
@@ -123,7 +127,8 @@ impl Parser<'_, '_> {
         if name == "__atomic_compare_exchange_n" {
             let pos = self.tok.start;
             let expected = self.assignment(ast)?;
-            if self.types.decay(expected.ty) != pointer {
+            let target = self.types.decay(expected.ty);
+            if !self.types.similar(target, pointer) {
                 return Err(Error::at(
                     pos,
                     "expected a pointer matching the atomic integer type",
@@ -212,7 +217,8 @@ impl Parser<'_, '_> {
     fn va_list(&mut self, ast: &mut Ast) -> Result<ParsedExpr, Error> {
         let pos = self.tok.start;
         let arg = self.assignment(ast)?;
-        if self.types.decay(arg.ty) != self.types.decay(Ty::VA_LIST) {
+        let (ty, list) = (self.types.decay(arg.ty), self.types.decay(Ty::VA_LIST));
+        if !self.types.similar(ty, list) {
             return Err(Error::at(pos, "expected a va_list"));
         }
         Ok(arg)
@@ -251,7 +257,7 @@ impl Parser<'_, '_> {
             "__builtin_va_arg" => {
                 self.expect(Comma, "','")?;
                 let pos = self.tok.start;
-                ty = self.type_name(ast)?;
+                ty = self.type_name(ast)?.unqualified();
                 if !(ty.integer() && ty.promote() == ty
                     || matches!(ty, Ty::DOUBLE | Ty::LONG_DOUBLE)
                     || matches!(self.types[ty].kind, Kind::Pointer(_) | Kind::Struct(_)))

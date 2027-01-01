@@ -70,6 +70,7 @@ class Generator:
         counter_type = rng.choice(["unsigned", "unsigned long", "Word"])
         operation = rng.choice(["fetch_add", "add_fetch", "sub_fetch"])
         order = rng.choice(["__ATOMIC_RELAXED", "__ATOMIC_SEQ_CST"])
+        outer, inner = (rng.choice(["", "const ", "volatile ", "const volatile "]) for _ in range(2))
         return f"""
 #include <stdarg.h>
 #ifndef __GNUC__
@@ -80,6 +81,9 @@ typedef unsigned long long Word;
 union Choice {{ Word wide; double real; }};
 struct __attribute__((aligned(64))) Pending {{ Word n; }};
 static struct Pending pending[2];
+typedef {inner}int Fixed[3];
+struct Labels {{ const int key; {inner}int seen; const char *const text; }};
+static const struct Labels labels[2] = {{{{ 3, 4, "ab" }}, {{ .text = "cd", .key = {bits} }}}};
 struct PackedEntry {{ unsigned char tag; Word value __attribute__((packed)); }};
 struct Parts {{ unsigned low : {bits}; signed long high : 7; Word part : {wide}; }};
 enum Mode {{ OFF, ON }};
@@ -148,6 +152,13 @@ done:
     unsigned long mask = ({{ unsigned long bit = {shift}; 1UL << bit; }});
     n += __builtin_clzl((entries[{index % 2}].value >> {shift}) | mask);
     n += sizeof(entries) + entries[1].tag;
+    {outer}Fixed fixed = {{ {shift}, {bits}, {wide} }};
+    {outer}int *{inner}cursor = fixed + {index % 3}, *restrict {outer}alias = &n;
+    n += *cursor + fixed[{index % 2}] + *alias % 2 + (cursor != fixed);
+    n += _Generic(&fixed[0], int *: 1, const int *: 2, volatile int *: 3, const volatile int *: 4);
+    n += _Generic(n ? cursor : alias, int *: 5, const int *: 6, volatile int *: 7, const volatile int *: 8);
+    const struct Labels *label = &labels[n & 1], copied = *label;
+    n += label->text[1] + copied.key + copied.seen;
     long double precise = ((long double)word + extra) * 0.5L;
     n += (Word)precise & 255;
     n += (precise * 2 - extra == (long double)word);

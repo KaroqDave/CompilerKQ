@@ -112,12 +112,14 @@ generator.
 |--------|----------------|------------|
 | [`random_programs.py`](tools/random_programs.py) | Generates random C programs and compares what they do when built with kqcc and with gcc, or with clang as well. | gcc |
 | [`check_alignment.py`](tools/check_alignment.py) | Steps through programs built by kqcc and checks that the stack is aligned whenever a function starts, as the ABI requires. Nothing else notices when it is not. | gdb |
+| [`qualifiers.py`](tools/qualifiers.py) | Generates small files that write through, redeclare, select and convert qualified types. kqcc must accept or reject each one like gcc, unless clang disagrees. | gcc, optionally clang |
 | [`malformed_inputs.py`](tools/malformed_inputs.py) | Mutates programs and generates random inputs. kqcc must either compile or report an error, never crash or hang. | |
 
 ```sh
 tools/random_programs.py --count 2000
 tools/random_programs.py --count 10000 -j16 --clang clang
 tools/check_alignment.py tests/run/calls.c tests/run/stack_arguments.c
+tools/qualifiers.py --count 5000
 tools/malformed_inputs.py
 tools/malformed_inputs.py --kqcc target/debug/kqcc
 ```

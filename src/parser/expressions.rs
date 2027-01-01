@@ -11,15 +11,45 @@ impl Parser<'_, '_> {
         ty: Ty,
         height: u16,
     ) -> Result<ParsedExpr, Error> {
+        debug_assert_eq!(ty, ty.unqualified());
         Self::check_depth(self.depth + u32::from(height), self.tok.start)?;
         let place = matches!(expr, Expr::Local(..) | Expr::Global(..) | Expr::Deref(..));
         Ok(ParsedExpr {
             id: ast.add_expr(expr),
             ty,
             height,
-            form: if place { Form::Place } else { Form::Value },
+            form: if place { Form::PLACE } else { Form::VALUE },
             bitfield: None,
         })
+    }
+
+    // An object keeps the qualifiers it was declared with, until its value
+    // is used (C11 6.3.2.1).
+    pub(super) fn object_node(
+        &self,
+        ast: &mut Ast,
+        expr: Expr,
+        ty: Ty,
+        height: u16,
+    ) -> Result<ParsedExpr, Error> {
+        let mut value = self.node(ast, expr, ty.unqualified(), height)?;
+        value.form = value.form.with(ty.quals());
+        Ok(value)
+    }
+
+    // C11 6.3.2.1: const objects and records with a const member are not
+    // modifiable. gcc also rejects this in an operand of sizeof.
+    fn modifiable(&self, target: ParsedExpr, pos: u32) -> Result<(), Error> {
+        if target.form.quals().contains(Quals::CONST) {
+            return Err(Error::at(pos, "cannot modify a const object"));
+        }
+        if self.types.read_only(target.ty) {
+            return Err(Error::at(
+                pos,
+                "cannot assign to a record with a const member",
+            ));
+        }
+        Ok(())
     }
 
     fn scalar(&self, ty: Ty, pos: u32) -> Result<(), Error> {
@@ -43,11 +73,12 @@ impl Parser<'_, '_> {
         }
     }
 
-    fn pointer_pair(&mut self, a: Ty, b: Ty) -> bool {
+    fn pointer_pair(&self, a: Ty, b: Ty) -> bool {
         let (Kind::Pointer(x), Kind::Pointer(y)) = (self.types[a].kind, self.types[b].kind) else {
             return false;
         };
-        x == Ty::VOID || y == Ty::VOID || self.types.composite(x, y).is_some()
+        // A difference in qualifiers deserves a warning but no error.
+        x.unqualified() == Ty::VOID || y.unqualified() == Ty::VOID || self.types.similar(x, y)
     }
 
     pub(super) fn convert(
@@ -81,7 +112,7 @@ impl Parser<'_, '_> {
         if from == to || ty == Ty::VOID {
             return Ok(ParsedExpr {
                 ty,
-                form: Form::Value,
+                form: Form::VALUE,
                 bitfield: None,
                 ..value
             });
@@ -157,6 +188,7 @@ impl Parser<'_, '_> {
                     "the left side of an assignment must be a variable",
                 ));
             }
+            self.modifiable(left, pos)?;
             self.bump()?;
             let mut right = self.assignment(ast)?;
             let expr = if let Some(op) = op {
@@ -239,10 +271,19 @@ impl Parser<'_, '_> {
             (a, None)
         } else if matches!(self.types[b].kind, Kind::Pointer(_)) && then.is_null(ast) {
             (b, None)
-        } else if let Some(composite) = self.types.composite(a, b) {
-            (composite, None)
-        } else if self.pointer_pair(a, b) {
-            (self.types.pointer(Ty::VOID), None)
+        } else if let (Kind::Pointer(x), Kind::Pointer(y)) =
+            (self.types[a].kind, self.types[b].kind)
+        {
+            // C11 6.5.15: the result has the qualifiers of both targets.
+            let target = match self.types.common_target(x, y) {
+                Some(target) => target,
+                None if self.pointer_pair(a, b) => {
+                    let quals = self.types.target_quals(x) | self.types.target_quals(y);
+                    Ty::VOID.with(quals)
+                }
+                None => return Err(Error::at(pos, "incompatible conditional operands")),
+            };
+            (self.types.pointer(target), None)
         } else {
             return Err(Error::at(pos, "incompatible conditional operands"));
         };
@@ -346,7 +387,7 @@ impl Parser<'_, '_> {
         pos: u32,
     ) -> Result<u32, Error> {
         *offset = self.cast(ast, Ty::LONG, *offset)?;
-        if element == Ty::VOID {
+        if element.unqualified() == Ty::VOID {
             return Ok(1);
         }
         if let Kind::Vla(_, slot) = self.types[element].kind {
@@ -422,11 +463,14 @@ impl Parser<'_, '_> {
                 )
             }
             (Kind::Pointer(target), Kind::Pointer(other))
-                if self.types.composite(left.ty, right.ty).is_some()
+                if self.types.similar(target, other)
                     && !matches!(self.types[target].kind, Kind::Function(_)) =>
             {
                 let op = match op {
-                    Sub if target == Ty::VOID => PtrDiff(1),
+                    Sub if self.types.common_target(target, other).is_none() => {
+                        return Err(invalid());
+                    }
+                    Sub if target.unqualified() == Ty::VOID => PtrDiff(1),
                     Sub => {
                         if let Kind::Vla(_, slot) = self.types[target].kind {
                             let bytes = ast.add_expr(Expr::Binary(
@@ -601,6 +645,7 @@ impl Parser<'_, '_> {
                 self.depth -= 1;
                 return self.postfix(ast, value);
             }
+            let ty = ty.unqualified();
             let arg = self.unary(ast)?;
             self.depth -= 1;
             let src = self.types.decay(arg.ty);
@@ -620,7 +665,7 @@ impl Parser<'_, '_> {
             }
             // C11 6.3.2.3 also permits an integer constant zero cast to void *.
             if self.types[ty].kind == Kind::Pointer(Ty::VOID) && src.integer() && arg.is_null(ast) {
-                result.form = Form::NullCast;
+                result.form = Form::NULL_CAST;
             }
             return Ok(result);
         }
@@ -705,7 +750,7 @@ impl Parser<'_, '_> {
         self.depth -= 1;
         let op = match tok.kind {
             Amp => {
-                let ty = self.types.pointer(operand.ty);
+                let ty = self.types.pointer(operand.declared());
                 if matches!(self.types[operand.ty].kind, Kind::Function(_)) {
                     return Ok(ParsedExpr { ty, ..operand });
                 }
@@ -759,14 +804,14 @@ impl Parser<'_, '_> {
         if matches!(self.types[element].kind, Kind::Function(_)) {
             return Ok(ParsedExpr {
                 ty: element,
-                form: Form::Value,
+                form: Form::VALUE,
                 ..pointer
             });
         }
         if !matches!(self.types[element].kind, Kind::Vla(..)) {
             self.types[element].complete_size(pos)?;
         }
-        self.node(
+        self.object_node(
             ast,
             Expr::Deref(pointer.id, self.types[element].width()),
             element,
@@ -808,9 +853,9 @@ impl Parser<'_, '_> {
                     if tok.kind == Arrow {
                         value = self.deref(ast, value, tok.start)?;
                     }
-                    let field = self
-                        .types
-                        .field(value.ty, self.text(member), member.start)?;
+                    let name = self.text(member);
+                    let quals = value.form.quals();
+                    let field = self.types.field(value.ty, quals, name, member.start)?;
                     let mut address = value.id;
                     let mut height = value.height;
                     if field.offset != 0 {
@@ -824,13 +869,15 @@ impl Parser<'_, '_> {
                         height += 1;
                     }
                     let place = value.place();
-                    value = self.node(
+                    value = self.object_node(
                         ast,
                         Expr::Deref(address, field.width(&self.types)),
                         field.ty,
                         height + 1,
                     )?;
-                    value.form = if place { Form::Place } else { Form::Value };
+                    if !place {
+                        value.form = Form::VALUE.with(value.form.quals());
+                    }
                     value.bitfield = field.bits;
                 }
                 _ => return Ok(value),
@@ -853,8 +900,9 @@ impl Parser<'_, '_> {
                 format!("the operand of '{}' must be a variable", self.text(op)),
             ));
         }
+        self.modifiable(operand, op.start)?;
         let (step, stride) = match self.types[operand.ty].kind {
-            Kind::Pointer(Ty::VOID) => (1, None),
+            Kind::Pointer(element) if element.unqualified() == Ty::VOID => (1, None),
             Kind::Pointer(element) => match self.types[element].kind {
                 Kind::Vla(_, slot) => (1, Some(slot)),
                 _ => (self.types[element].stride(op.start)? as i32, None),
@@ -899,10 +947,10 @@ impl Parser<'_, '_> {
             let bytes = self.lexer.bytes(tok);
             if !bytes.starts_with(b"__") && bytes != b"alloca" {
                 if let Some(local) = self.local(bytes) {
-                    if local.ty == Ty::INT && local.data.is_none() {
-                        let slot = local.slot;
+                    if local.ty.unqualified() == Ty::INT && local.data.is_none() {
+                        let (slot, ty) = (local.slot, local.ty);
                         self.bump()?;
-                        let value = self.node(ast, Expr::Local(slot, Width::Int), Ty::INT, 0)?;
+                        let value = self.object_node(ast, Expr::Local(slot, Width::Int), ty, 0)?;
                         if self.tok.kind == TokenKind::LParen {
                             return self.call(ast, value, tok);
                         }
@@ -926,13 +974,13 @@ impl Parser<'_, '_> {
                 let (data, len) = self.string(None)?;
                 let ty = self.types.array(Ty::CHAR, Some(len), tok.start)?;
                 let mut value = self.node(ast, Expr::Global(data, Width::Block(len)), ty, 0)?;
-                value.form = Form::String;
+                value.form = Form::STRING;
                 Ok(value)
             }
             TokenKind::KwGeneric => {
                 let mut value = self.generic(ast)?;
-                if value.form == Form::String {
-                    value.form = Form::Place;
+                if value.form == Form::STRING {
+                    value.form = Form::PLACE;
                 }
                 Ok(value)
             }
@@ -952,7 +1000,8 @@ impl Parser<'_, '_> {
                             self.data.bytes.push(0);
                             DataRef::Bytes(start as u32)
                         });
-                        let ty = self.types.array(Ty::CHAR, Some(size as u32), tok.start)?;
+                        let ty = Ty::CHAR.with(Quals::CONST);
+                        let ty = self.types.array(ty, Some(size as u32), tok.start)?;
                         return self.node(ast, Expr::Global(data, self.types[ty].width()), ty, 0);
                     }
                 }
@@ -1073,7 +1122,7 @@ impl Parser<'_, '_> {
                             self.mark_called(id);
                         }
                     }
-                    self.node(ast, expr, ty, 0)?
+                    self.object_node(ast, expr, ty, 0)?
                 } else if is_call {
                     return Err(undeclared_call(tok.start, name));
                 } else {
@@ -1189,11 +1238,16 @@ impl Parser<'_, '_> {
 
 impl ParsedExpr {
     fn place(self) -> bool {
-        matches!(self.form, Form::Place | Form::String)
+        self.form.place()
+    }
+
+    /// The type of the object, for `&` and `typeof`.
+    pub(super) fn declared(self) -> Ty {
+        self.ty.with(self.form.quals())
     }
 
     fn is_null(self, ast: &Ast) -> bool {
-        self.form == Form::NullCast
+        self.form == Form::NULL_CAST
             || self.ty.integer() && constants::integer(ast, self.id) == Some(0)
     }
 

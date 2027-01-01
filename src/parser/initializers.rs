@@ -6,6 +6,7 @@ use super::*;
 
 #[derive(Clone, Copy)]
 struct Object {
+    // Initialization ignores the qualifiers of the object itself.
     ty: Ty,
     offset: u32,
     width: Width,
@@ -55,15 +56,15 @@ impl Parser<'_, '_> {
         let bottom = self.pending_stmts.len();
         let (object, ty, height) = self.object(ast, None, ty, pos, self.scopes.is_empty(), 1)?;
         if matches!(object, Expr::Global(..)) {
-            return self.node(ast, object, ty, 0);
+            return self.object_node(ast, object, ty, 0);
         }
         // Initialize on each evaluation of the literal, not at the start of
         // the enclosing statement. The result is the object itself.
         let list = ast.add_stmt_list(&self.pending_stmts[bottom..]);
         self.pending_stmts.truncate(bottom);
         let local = ast.add_expr(object);
-        let mut literal = self.node(ast, Expr::Sequence(list, local), ty, height + 2)?;
-        literal.form = Form::Place;
+        let mut literal = self.object_node(ast, Expr::Sequence(list, local), ty, height + 2)?;
+        literal.form = Form::PLACE.with(ty.quals());
         Ok(literal)
     }
 
@@ -136,7 +137,7 @@ impl Parser<'_, '_> {
         }
 
         let root = Object {
-            ty,
+            ty: ty.unqualified(),
             offset: 0,
             width: self.types[ty].width(),
         };
@@ -372,7 +373,8 @@ impl Parser<'_, '_> {
     fn char_array(&self, ty: Ty) -> bool {
         matches!(
             self.types[ty].kind,
-            Kind::Array(Ty::CHAR | Ty::SCHAR | Ty::UCHAR, _)
+            Kind::Array(element, _)
+                if matches!(element.unqualified(), Ty::CHAR | Ty::SCHAR | Ty::UCHAR)
         )
     }
 
@@ -455,7 +457,7 @@ impl Parser<'_, '_> {
         // A parenthesised string still initialises the entire array. Carry
         // this through parsing so we never have to rewind the token stream.
         let value = self.assignment(ast)?;
-        let literal = value.form == Form::String;
+        let literal = value.form == Form::STRING;
         if let (true, Some(root)) = (literal, string_root) {
             list.path.pop();
             target = root;
@@ -581,7 +583,7 @@ impl Parser<'_, '_> {
                     list.bound = list.bound.max(index + 1);
                 }
                 Object {
-                    ty,
+                    ty: ty.unqualified(),
                     offset: parent.offset + index * layout.size,
                     width: layout.width(),
                 }
@@ -608,7 +610,7 @@ impl Parser<'_, '_> {
                     list.clear(parent, pos);
                 }
                 Object {
-                    ty: field.ty,
+                    ty: field.ty.unqualified(),
                     offset: parent.offset + field.offset,
                     width: field.width(&self.types),
                 }

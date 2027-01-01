@@ -21,7 +21,7 @@ use crate::ast::{
 };
 use crate::diag::Error;
 use crate::lexer::{Lexer, Token, TokenKind, decode_literal};
-use crate::types::{Field, Kind, Ty, Types};
+use crate::types::{Field, Kind, Quals, Ty, Types};
 
 /// How deep expressions and statements may nest, counting each operator in a
 /// chain such as `a + b + c` as one level. Parsing and code generation
@@ -108,6 +108,7 @@ struct NamedLabel {
 #[derive(Clone, Copy)]
 struct ParsedExpr {
     id: ExprId,
+    /// Without qualifiers of its own. Those of an object are in `form`.
     ty: Ty,
     height: u16,
     form: Form,
@@ -119,14 +120,30 @@ struct ParsedExpr {
 const _: () = assert!(size_of::<Result<ParsedExpr, Error>>() == 16);
 const _: () = assert!(MAX_DEPTH < u16::MAX as u32 / 2);
 
+/// What an expression can be used for, and above that the qualifiers of
+/// the object or member that it names.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Form {
-    Value,
-    Place,
-    /// A string literal is also a place.
-    String,
+struct Form(u8);
+
+impl Form {
+    const VALUE: Self = Self(0);
     /// An integer constant zero cast to `void *`.
-    NullCast,
+    const NULL_CAST: Self = Self(1);
+    const PLACE: Self = Self(2);
+    /// A string literal is also a place.
+    const STRING: Self = Self(3);
+
+    fn with(self, quals: Quals) -> Self {
+        Self(self.0 | quals.0 << 2)
+    }
+
+    fn quals(self) -> Quals {
+        Quals(self.0 >> 2)
+    }
+
+    fn place(self) -> bool {
+        self.0 & 2 != 0
+    }
 }
 
 struct FuncInfo<'a> {

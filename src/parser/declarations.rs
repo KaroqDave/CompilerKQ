@@ -9,6 +9,15 @@ pub enum Definition<'a, 'cache> {
     Cached(FuncId, Cached<'cache>),
 }
 
+fn qualifier(kind: TokenKind) -> Option<Quals> {
+    match kind {
+        TokenKind::KwConst => Some(Quals::CONST),
+        TokenKind::KwVolatile => Some(Quals::VOLATILE),
+        TokenKind::KwRestrict => Some(Quals::RESTRICT),
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Effects {
     pub(super) called: Vec<FuncId>,
@@ -18,7 +27,7 @@ pub(super) struct Effects {
 // Read from the name outwards, then apply in reverse: *a[3] is an array
 // of pointers, whereas (*a)[3] is a pointer to an array.
 enum Derived {
-    Pointer,
+    Pointer(Quals, u32),
     Array(Option<u32>, u32),
     Runtime(ExprId, u32),
     Unspecified(u32),
@@ -31,6 +40,8 @@ enum Derived {
 pub(super) struct Declarators {
     parts: Vec<Derived>,
     params: Vec<Ty>,
+    // The stars read so far, with their qualifiers and where to report them.
+    stars: Vec<(Quals, u32)>,
 }
 
 // Only the first declarator at file scope can introduce a function body.
@@ -40,7 +51,8 @@ enum Declarator {
     Named,
     Local,
     Member,
-    Parameter(Option<u32>),
+    // Where it has a [*] bound, and the qualifiers inside its brackets.
+    Parameter(Option<u32>, Quals),
     TypeName,
     RuntimeType,
 }
@@ -92,6 +104,7 @@ impl<'a> HeaderTypes<'a> {
         if !accepted {
             parser.declarators.parts.clear();
             parser.declarators.params.clear();
+            parser.declarators.stars.clear();
             parser.tags.truncate(before.0);
             parser.names.truncate(before.1);
             parser.types.rollback(checkpoint, &self.incomplete);
@@ -313,7 +326,7 @@ impl<'a> Parser<'a, '_> {
                 format!("'{name}' is already a function"),
             ));
         }
-        if ty == Ty::VOID {
+        if ty.unqualified() == Ty::VOID {
             return Err(Error::at(token.start, "an object cannot have type 'void'"));
         }
         if let Some(&(old, _)) = self.globals.get(name) {
@@ -387,7 +400,8 @@ impl<'a> Parser<'a, '_> {
             }
             let hosted = matches!(sig.params.as_slice(), [argc, argv]
                 if *argc == Ty::INT && matches!(self.types[*argv].kind,
-                    Kind::Pointer(p) if self.types[p].kind == Kind::Pointer(Ty::CHAR)));
+                    Kind::Pointer(p) if matches!(self.types[p].kind,
+                        Kind::Pointer(c) if c.unqualified() == Ty::CHAR)));
             if sig.variadic || (!sig.params.is_empty() && !hosted) {
                 return Err(Error::at(
                     token.start,
@@ -652,7 +666,14 @@ impl<'a> Parser<'a, '_> {
         while self.declarators.parts.len() > base {
             let part = self.declarators.parts.pop().unwrap();
             ty = match part {
-                Derived::Pointer => self.types.pointer(ty),
+                Derived::Pointer(quals, pos) => {
+                    let pointer = self.types.pointer(ty);
+                    if quals == Quals::NONE {
+                        pointer
+                    } else {
+                        self.qualify(pointer, quals, pos)?
+                    }
+                }
                 Derived::Unspecified(pos) => {
                     if !matches!(self.types[ty].kind, Kind::Vla(..)) {
                         self.types[ty].stride(pos)?;
@@ -664,14 +685,14 @@ impl<'a> Parser<'a, '_> {
                     if matches!(self.types[ty].kind, Kind::Vla(..))
                         && matches!(
                             context,
-                            Declarator::Local | Declarator::RuntimeType | Declarator::Parameter(_)
+                            Declarator::Local | Declarator::RuntimeType | Declarator::Parameter(..)
                         ) =>
                 {
                     let count = ast.add_expr(Expr::Number(n.into(), Width::ULong));
                     self.runtime_array(ast, ty, count, pos)?
                 }
                 Derived::Array(None, _)
-                    if matches!(context, Declarator::Parameter(_))
+                    if matches!(context, Declarator::Parameter(..))
                         && self.declarators.parts.len() == base
                         && matches!(self.types[ty].kind, Kind::Vla(..)) =>
                 {
@@ -684,6 +705,9 @@ impl<'a> Parser<'a, '_> {
                     self.types.array(ty, count, pos)?
                 }
                 Derived::Function(param_start, variadic, pos) => {
+                    // Like gcc, ignore the qualifiers of the result. It is
+                    // a value and has none (C11 DR 423).
+                    let ty = ty.unqualified();
                     let pos = name.map_or(pos, |token| token.start);
                     match self.types[ty].kind {
                         Kind::Array(..) | Kind::Vla(..) => {
@@ -753,12 +777,13 @@ impl<'a> Parser<'a, '_> {
                     return Err(self.unexpected("a parameter type"));
                 }
                 let base = self.specifier(ast)?;
-                let mut parameter = Declarator::Parameter(None);
+                let mut parameter = Declarator::Parameter(None, Quals::NONE);
                 let (param, ty) = self.derived(ast, base, &mut parameter)?;
-                if let Declarator::Parameter(Some(pos)) = parameter {
-                    params.star = Some(pos);
-                }
-                if ty == Ty::VOID {
+                let Declarator::Parameter(star, quals) = parameter else {
+                    unreachable!()
+                };
+                params.star = star.or(params.star);
+                if ty.unqualified() == Ty::VOID {
                     if register {
                         return Err(Error::at(pos, "'void' parameter cannot be 'register'"));
                     }
@@ -766,6 +791,9 @@ impl<'a> Parser<'a, '_> {
                         && param.is_none()
                         && self.tok.kind == TokenKind::RParen
                     {
+                        if ty != Ty::VOID {
+                            return Err(Error::at(pos, "'void' parameter cannot be qualified"));
+                        }
                         break;
                     }
                     return Err(Error::at(
@@ -773,12 +801,16 @@ impl<'a> Parser<'a, '_> {
                         "'void' must be the only parameter and have no name",
                     ));
                 }
-                let ty = self.types.decay(ty);
+                let declared = self.types.decay(ty);
+                let declared = self.types.qualified(declared, quals);
+                // Only the variable is qualified, not the type of the
+                // function (C11 6.7.6.3).
+                let ty = declared.unqualified();
                 if self.types.flexible(ty) {
                     return Err(Error::at(pos, "unsupported record parameter layout"));
                 }
                 let local = if let Some(token) = param {
-                    self.add_local(token, self.locals.len() as Slot + 1, ty)?;
+                    self.add_local(token, self.locals.len() as Slot + 1, declared)?;
                     Some(self.locals.len() - 1)
                 } else {
                     None
@@ -817,15 +849,17 @@ impl<'a> Parser<'a, '_> {
         base: usize,
         context: &mut Declarator,
     ) -> Result<Option<Token>, Error> {
-        let mut stars = 0;
-        while self.eat(TokenKind::Star)? {
-            stars += 1;
-            while matches!(
-                self.tok.kind,
-                TokenKind::KwConst | TokenKind::KwVolatile | TokenKind::KwRestrict
-            ) {
-                self.bump()?;
+        let first_star = self.declarators.stars.len();
+        while self.tok.kind == TokenKind::Star {
+            let mut star = (Quals::NONE, self.bump()?.start);
+            while let Some(quals) = qualifier(self.tok.kind) {
+                star.0 |= quals;
+                let token = self.bump()?;
+                if quals == Quals::RESTRICT {
+                    star.1 = token.start;
+                }
             }
+            self.declarators.stars.push(star);
         }
 
         let name = if self.tok.kind == TokenKind::LParen {
@@ -834,7 +868,7 @@ impl<'a> Parser<'a, '_> {
             // `(*)` groups a pointer. A typedef name counts as a type here.
             if matches!(
                 context,
-                Declarator::TypeName | Declarator::RuntimeType | Declarator::Parameter(_)
+                Declarator::TypeName | Declarator::RuntimeType | Declarator::Parameter(..)
             ) && (matches!(self.tok.kind, TokenKind::RParen | TokenKind::KwRegister)
                 || self.starts_type())
             {
@@ -864,18 +898,18 @@ impl<'a> Parser<'a, '_> {
             }
             let outermost = self.declarators.parts.len() == base;
             let mut minimum = false;
-            if outermost && matches!(context, Declarator::Parameter(_)) {
+            if let (true, Declarator::Parameter(_, quals)) = (outermost, &mut *context) {
                 loop {
-                    match self.tok.kind {
-                        TokenKind::KwStatic if !minimum => minimum = true,
-                        TokenKind::KwConst | TokenKind::KwRestrict | TokenKind::KwVolatile => {}
+                    match (self.tok.kind, qualifier(self.tok.kind)) {
+                        (TokenKind::KwStatic, _) if !minimum => minimum = true,
+                        (_, Some(more)) => *quals |= more,
                         _ => break,
                     }
                     self.bump()?;
                 }
             }
             let pos = self.tok.start;
-            if let Declarator::Parameter(star) = context {
+            if let Declarator::Parameter(star, _) = context {
                 if !minimum
                     && self.tok.kind == TokenKind::Star
                     && self.peek_kind()? == TokenKind::RBracket
@@ -896,7 +930,7 @@ impl<'a> Parser<'a, '_> {
                     return Err(Error::at(pos, "array bound must have integer type"));
                 }
                 match constants::integer(ast, bound.id) {
-                    None if matches!(context, Declarator::Local | Declarator::Parameter(_))
+                    None if matches!(context, Declarator::Local | Declarator::Parameter(..))
                         || matches!(context, Declarator::RuntimeType)
                             && !self.scopes.is_empty() =>
                     {
@@ -921,9 +955,10 @@ impl<'a> Parser<'a, '_> {
             self.expect(TokenKind::RBracket, "']'")?;
             self.declarators.parts.push(Derived::Array(count, pos));
         }
-        self.declarators
-            .parts
-            .extend((0..stars).map(|_| Derived::Pointer));
+        // The last star is closest to the name.
+        let Declarators { parts, stars, .. } = &mut self.declarators;
+        let stars = stars.drain(first_star..).rev();
+        parts.extend(stars.map(|(quals, pos)| Derived::Pointer(quals, pos)));
         Ok(name)
     }
 

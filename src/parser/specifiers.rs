@@ -197,6 +197,8 @@ impl<'a> Parser<'a, '_> {
         let mut base = None;
         let mut named = false;
         let mut enumeration = false;
+        let mut quals = Quals::NONE;
+        let mut restrict = pos;
         loop {
             match self.tok.kind {
                 KwTypedef | KwExtern | KwStatic | KwInline | KwNoreturn => {
@@ -211,7 +213,12 @@ impl<'a> Parser<'a, '_> {
                         return Err(Error::at(self.tok.start, "multiple storage classes"));
                     }
                 }
-                KwConst | KwVolatile | KwRestrict => (),
+                KwConst => quals |= Quals::CONST,
+                KwVolatile => quals |= Quals::VOLATILE,
+                KwRestrict => {
+                    quals |= Quals::RESTRICT;
+                    restrict = self.tok.start;
+                }
                 KwSigned | KwUnsigned if sign.is_none() => sign = Some(self.tok.kind == KwUnsigned),
                 KwShort if !short && longs == 0 => short = true,
                 KwLong if !short && longs < 2 => longs += 1,
@@ -240,7 +247,7 @@ impl<'a> Parser<'a, '_> {
                             if expr.bitfield.is_some() {
                                 return Err(Error::at(start, "typeof applied to a bit-field"));
                             }
-                            expr.ty
+                            expr.declared()
                         };
                         if parser.types.variably_modified(ty) {
                             return Err(Error::at(
@@ -280,9 +287,42 @@ impl<'a> Parser<'a, '_> {
             self.bump()?;
         }
         self.enum_specifier = enumeration;
-        if sign.is_none() && !short && longs == 0 {
-            return base.ok_or_else(|| self.unexpected("a type"));
+        let ty = if sign.is_none() && !short && longs == 0 {
+            base.ok_or_else(|| self.unexpected("a type"))?
+        } else {
+            Self::sized_type(pos, base, named, (sign, short, longs))?
+        };
+        if quals == Quals::NONE {
+            return Ok(ty);
         }
+        self.qualify(ty, quals, restrict)
+    }
+
+    // C11 6.7.3 only permits restrict on a pointer to an object.
+    pub(super) fn qualify(&mut self, ty: Ty, quals: Quals, pos: u32) -> Result<Ty, Error> {
+        if quals.contains(Quals::RESTRICT) {
+            let mut base = ty;
+            while let Kind::Array(element, _) | Kind::Vla(element, _) = self.types[base].kind {
+                base = element;
+            }
+            if !matches!(self.types[base].kind, Kind::Pointer(target)
+                if !matches!(self.types[target].kind, Kind::Function(_)))
+            {
+                return Err(Error::at(
+                    pos,
+                    "'restrict' requires a pointer to an object type",
+                ));
+            }
+        }
+        Ok(self.types.qualified(ty, quals))
+    }
+
+    fn sized_type(
+        pos: u32,
+        base: Option<Ty>,
+        named: bool,
+        (sign, short, longs): (Option<bool>, bool, i32),
+    ) -> Result<Ty, Error> {
         let unsigned = sign == Some(true);
         match base.unwrap_or(Ty::INT) {
             Ty::INT if !named => Ok(match (short, longs, unsigned) {
@@ -516,6 +556,7 @@ impl<'a> Parser<'a, '_> {
         let mut aligned_field = None;
         let mut end = 0u64;
         let mut integer_bytes = 0;
+        let mut read_only = false;
         let mut align = 1;
         while !self.eat(RBrace)? {
             if self.tok.kind == KwStaticAssert {
@@ -535,6 +576,7 @@ impl<'a> Parser<'a, '_> {
                         "struct member contains a flexible array member",
                     ));
                 }
+                read_only |= self.types.read_only(field_ty);
                 let layout = self.types[field_ty];
                 let (field_packed, field_align) = self.record_attribute(ast)?;
                 if field_align > 1 {
@@ -578,6 +620,7 @@ impl<'a> Parser<'a, '_> {
                         ));
                     }
                     bit_field.get_or_insert(start);
+                    let field_ty = field_ty.unqualified();
                     let value = self.assignment(ast)?;
                     let n = constants::integer(ast, value.id)
                         .and_then(|n| u8::try_from(n).ok())
@@ -651,6 +694,9 @@ impl<'a> Parser<'a, '_> {
             return Err(Error::at(pos, "a struct must have at least one member"));
         }
         self.defining.pop();
+        if read_only {
+            self.types.set_read_only(ty);
+        }
         // The definition can complete a tag introduced by a parameter.
         if let Some(effects) = &mut self.effects {
             effects.declares = true;
