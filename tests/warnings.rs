@@ -91,6 +91,58 @@ fn suspect_code_is_reported_as_by_gcc() {
 }
 
 #[test]
+fn pointers_may_differ_in_signedness() {
+    let dir = directory("signedness");
+    // gcc says for each kind of conversion where it happens.
+    let source = "void take(unsigned *, signed char *, const unsigned long *);
+unsigned *back(int *p) {
+    return p;
+}
+void all(int *i, char *c, long *l, unsigned char *u) {
+    take(i, 0, 0);
+    take(0, c, 0);
+    take(0, 0, l);
+    unsigned *first = i;
+    first = i;
+    c = u;
+    struct { char *text; } s = {u};
+    take((unsigned *)i, (void *)c, 0);
+    (void)first; (void)s;
+}
+";
+    let places = |found: Vec<String>| -> Vec<String> {
+        let place = |m: &String| {
+            let (line, _) = m.split_once(": ").unwrap();
+            format!("{line} {}", m.rsplit(' ').next().unwrap())
+        };
+        found.iter().map(place).collect()
+    };
+    let ours = messages(&dir, source, &["-Wall"]);
+    assert!(ours.contains(
+        &"3: pointer targets in conversion from 'int *' to 'unsigned int *' differ in signedness [-Wpointer-sign]".to_owned()
+    ));
+    let gcc = run("gcc", &dir, &["-std=gnu11", "-Wall", "-c", "input.c"]);
+    let ours = places(ours);
+    assert_eq!(ours, places(found(&text(&gcc))));
+    assert_eq!(ours.len(), 8);
+    for quiet in [&[][..], &["-Wall", "-Wno-pointer-sign"]] {
+        assert!(messages(&dir, source, quiet).is_empty());
+    }
+    for wrong in [
+        "int **from; unsigned **to;",
+        "int *from; unsigned long *to;",
+        "long *from; unsigned long long *to;",
+        "int (*from)[2]; unsigned (*to)[2];",
+        "float *from; int *to;",
+    ] {
+        let source = format!("void f(void) {{ {wrong} to = from; }}");
+        fs::write(dir.join("input.c"), source).unwrap();
+        let output = run(KQCC, &dir, &["-c", "input.c"]);
+        assert_eq!(output.status.code(), Some(1), "{wrong}");
+    }
+}
+
+#[test]
 fn valid_code_is_silent() {
     compare_with_gcc("valid", include_str!("warnings/valid.c"), &[]);
 }

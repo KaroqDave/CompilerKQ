@@ -14,6 +14,7 @@ pub enum Flag {
     FormatZeroLength,
     Main,
     Parentheses,
+    PointerSign,
     ReturnType,
     UnusedButSetParameter,
     UnusedButSetVariable,
@@ -28,7 +29,7 @@ pub enum Flag {
 use Flag::*;
 
 // In the order of the enum. An option with a level shows a trailing '='.
-const NAMES: [(Flag, &str); 20] = [
+const NAMES: [(Flag, &str); 21] = [
     (Macro, ""),
     (Cpp, "cpp"),
     (CharSubscripts, "char-subscripts"),
@@ -40,6 +41,7 @@ const NAMES: [(Flag, &str); 20] = [
     (FormatZeroLength, "format-zero-length"),
     (Main, "main"),
     (Parentheses, "parentheses"),
+    (PointerSign, "pointer-sign"),
     (ReturnType, "return-type"),
     (UnusedButSetParameter, "unused-but-set-parameter"),
     (UnusedButSetVariable, "unused-but-set-variable"),
@@ -94,7 +96,7 @@ const ACCEPTED: &str = "
     openmp-simd overflow overlength-strings override-init
     override-init-side-effects packed packed-bitfield-compat
     packed-not-aligned padded pedantic pointer-arith pointer-compare
-    pointer-sign pointer-to-int-cast pragmas prio-ctor-dtor psabi
+    pointer-to-int-cast pragmas prio-ctor-dtor psabi
     redundant-decls restrict return-local-addr scalar-storage-order
     sequence-point shadow shadow-compatible-local shadow-local
     shift-count-negative shift-count-overflow shift-negative-value
@@ -129,7 +131,7 @@ fn groups(flag: Flag) -> &'static [&'static str] {
     match flag {
         Macro | Cpp => &[],
         EmptyBody => &["extra"],
-        CharSubscripts | Main | Parentheses | ReturnType | Format => &["all"],
+        CharSubscripts | Main | Parentheses | PointerSign | ReturnType | Format => &["all"],
         DanglingElse => &["parentheses", "all"],
         FormatContainsNul | FormatExtraArgs | FormatZeroLength => &["format", "all"],
         UnusedConstVariable => &["unused-variable", "unused", "all"],

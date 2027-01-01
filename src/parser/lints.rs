@@ -152,6 +152,18 @@ impl<'a> Parser<'a, '_> {
         self.lexer.warn(flag, pos, None, msg);
     }
 
+    /// A pointer conversion that gcc accepts as well.
+    #[cold]
+    pub(super) fn lint_signedness(&mut self, from: Ty, to: Ty, pos: u32) {
+        if self.lints.is_some() {
+            let (from, to) = (self.describe(from), self.describe(to));
+            let msg = format!(
+                "pointer targets in conversion from '{from}' to '{to}' differ in signedness"
+            );
+            self.warn(Flag::PointerSign, pos, &msg);
+        }
+    }
+
     fn lints(&mut self) -> &mut Lints<'a> {
         self.lints.as_mut().expect("warnings are enabled")
     }

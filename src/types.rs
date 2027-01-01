@@ -100,6 +100,21 @@ impl Ty {
         )
     }
 
+    /// Whether two integer types differ in nothing but their sign.
+    pub fn sign_differs(self, other: Self) -> bool {
+        let class = |ty: Self| match ty.unqualified() {
+            Self::CHAR | Self::SCHAR | Self::UCHAR => Some(Self::CHAR),
+            Self::SHORT | Self::USHORT => Some(Self::SHORT),
+            Self::INT | Self::UINT => Some(Self::INT),
+            Self::LONG | Self::ULONG => Some(Self::LONG),
+            Self::LLONG | Self::ULLONG => Some(Self::LLONG),
+            _ => None,
+        };
+        self.unqualified() != other.unqualified()
+            && class(self).is_some()
+            && class(self) == class(other)
+    }
+
     pub fn promote(self) -> Self {
         Self(self.0.max(Self::INT.0))
     }

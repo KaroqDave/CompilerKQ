@@ -114,6 +114,14 @@ impl Parser<'_, '_> {
         {
             return self.cast(ast, ty, value);
         }
+        if let (Kind::Pointer(from), Kind::Pointer(to)) =
+            (self.types[source].kind, self.types[ty].kind)
+        {
+            if from.sign_differs(to) {
+                self.lint_signedness(source, ty, pos);
+                return self.cast(ast, ty, value);
+            }
+        }
         Err(self.incompatible(value.ty, ty, pos))
     }
 
