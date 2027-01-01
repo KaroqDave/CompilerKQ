@@ -282,7 +282,12 @@ impl Lines {
                 } else {
                     // Like gcc, allow blanks between the backslash and the
                     // end of the line.
-                    let part = part.trim_end_matches([' ', '\t', '\x0b', '\x0c']);
+                    let part = match part.as_bytes() {
+                        [.., b' ' | b'\t' | 0x0b | 0x0c] => {
+                            part.trim_end_matches([' ', '\t', '\x0b', '\x0c'])
+                        }
+                        _ => part,
+                    };
                     part.strip_suffix('\\')
                         .or_else(|| part.strip_suffix("??/").filter(|_| self.trigraphs))
                 };
