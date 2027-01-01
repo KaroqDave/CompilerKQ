@@ -754,8 +754,15 @@ impl<'a> Parser<'a, '_> {
 
 /// Whether an operand leaves no value but that of a constant. gcc does not
 /// complain about `n > 9 && (big = 1);`, as opposed to `(big = n)`, nor
-/// about a conditional operand.
+/// about a conditional operand. Incrementing a _Bool stores a constant 1,
+/// and after `flags |= 4` the value is known not to be zero.
 fn ends_in_constant(ast: &Ast, id: ExprId) -> bool {
+    let boolean = |id| match ast.expr(id) {
+        Expr::Local(_, width) | Expr::Global(_, width) | Expr::Deref(_, width) => {
+            width.scalar() == Width::Bool
+        }
+        _ => false,
+    };
     let constant = |id| {
         let expr = ast.expr(id);
         matches!(expr, Expr::Address(_) | Expr::Local(_, Width::Block(_)))
@@ -763,9 +770,16 @@ fn ends_in_constant(ast: &Ast, id: ExprId) -> bool {
             || ends_in_constant(ast, id)
     };
     match ast.expr(id) {
-        Expr::Assign(_, value, _) => constant(value),
+        Expr::Assign(_, value, _) | Expr::AssignOp(BinaryOp::BitOr, _, value, _) => constant(value),
         Expr::Comma(_, right) => constant(right),
+        Expr::Binary(BinaryOp::BitOr, left, right, _) => constant(left) || constant(right),
         Expr::Conditional(..) => true,
+        Expr::Increment {
+            target,
+            delta: 1,
+            postfix: false,
+            ..
+        } => boolean(target),
         Expr::Cast(inner, ..)
         | Expr::Unary(_, inner, _)
         | Expr::LogicalAnd(_, inner)

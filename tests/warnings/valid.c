@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <setjmp.h>
+#include <stdbool.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -158,6 +159,19 @@ int dropped(int n) {
     for (; n; 1 ? 0 : later(), n--) ;
     return (n++, 1 ? 0 : later()), n;
 }
+void booleans(int n, bool *b) {
+    bool set;
+    n && ++*b;
+    n && (set = true);
+    n && (set |= true);
+}
+struct bits { int flags : 7; };
+void known(int n, unsigned *flags, struct bits *s) {
+    n && (*flags |= 4);
+    n || (*flags = n | 1);
+    n && (s->flags |= 2);
+}
+
 // A pointer can have the attribute as well.
 extern void (*quit)(const char *) __attribute__((noreturn));
 struct operations { void (*fail)(int) __attribute__((noreturn)); };

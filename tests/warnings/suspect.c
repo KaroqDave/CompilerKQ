@@ -169,8 +169,13 @@ void library(void) {
 int folded(int n) {
     (1 ? 0 : n), n++; // left-hand operand of comma expression has no effect [-Wunused-value]
     (0 && folded(1)), n++; // value computed is not used [-Wunused-value]
+    n && (folded(1), ++n); // value computed is not used [-Wunused-value]
     1 ? 0 : folded(1), n++; n == 1, n++; // left-hand operand of comma expression has no effect [-Wunused-value]
     return n;
+}
+void unknown(int n, unsigned *flags) {
+    n && (*flags |= n); // value computed is not used [-Wunused-value]
+    n && (*flags += 4); // value computed is not used [-Wunused-value]
 }
 int past_range(void) {
     switch (sizeof(long)) {

@@ -50,13 +50,14 @@ fn found(output: &str) -> Vec<String> {
 }
 
 // What gcc also reports with -Wall and -Wextra, but kqcc never does.
-const ONLY_GCC: [&str; 6] = [
+const ONLY_GCC: [&str; 7] = [
     "-Wno-sign-compare",
     "-Wno-format-overflow",
     "-Wno-misleading-indentation",
     "-Wno-maybe-uninitialized",
     "-Wno-int-to-pointer-cast",
     "-Wno-clobbered",
+    "-Wno-bool-operation",
 ];
 
 fn compare_with_gcc(name: &str, source: &str, expected: &[String]) {
