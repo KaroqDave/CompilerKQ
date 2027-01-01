@@ -3,10 +3,12 @@
 
 Each program is generated from a seed, compiled with both compilers and run.
 The two executables must exit with the same status. A program that kqcc
-rejects, or that behaves differently, is kept for inspection.
+rejects, or that behaves differently, is kept for inspection. With --clang,
+clang has to agree as well.
 
     tools/random_programs.py                    # seeds 0 to 199
     tools/random_programs.py --seed 5000 --count 2000
+    tools/random_programs.py --count 10000 -j16 --clang clang
     tools/random_programs.py --emit 7           # print the program for seed 7
     tools/random_programs.py --emit 1 --functions 3000 > big.c
 
@@ -35,6 +37,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -517,61 +520,67 @@ int within_limit(struct rlimit *__restrict p) {{ return p->rlim_cur <= p->rlim_m
     return source + main + "    return h % 256 ^ h / 256;\n}\n"
 
 
-def compare(kqcc, seeds, keep_dir, timeout):
-    counts = {"same": 0, "different": 0, "rejected by kqcc": 0, "rejected by gcc": 0,
-              "invalid reference": 0, "too slow": 0}
+OUTCOMES = ("same", "different", "rejected by kqcc", "rejected by a reference",
+            "invalid reference", "too slow")
 
-    def keep(source_path, seed, why):
-        os.makedirs(keep_dir, exist_ok=True)
-        kept = os.path.join(keep_dir, f"seed{seed}.c")
-        shutil.copy(source_path, kept)
-        print(f"seed {seed}: {why}; program kept as {kept}")
 
-    with tempfile.TemporaryDirectory(prefix="kqcc-random-") as work:
-        source_path = os.path.join(work, "program.c")
-        ours = os.path.join(work, "program.kqcc")
-        theirs = os.path.join(work, "program.gcc")
-        for seed in seeds:
-            with open(source_path, "w") as f:
-                f.write(program(seed))
-
-            reference = subprocess.run(
-                ["gcc", "-O0", "-w", "-trigraphs", "-fsanitize=undefined",
-                 "-fsanitize-undefined-trap-on-error", "-o", theirs, source_path], capture_output=True, text=True
-            )
-            if reference.returncode != 0:
-                # The generator wrote something that is not valid C.
-                counts["rejected by gcc"] += 1
-                keep(source_path, seed, "gcc rejects it: " + reference.stderr.strip().splitlines()[0])
-                continue
-            compiled = subprocess.run([kqcc, source_path, "-o", ours], capture_output=True, text=True)
-            if compiled.returncode != 0:
-                counts["rejected by kqcc"] += 1
-                first_line = (compiled.stderr.strip().splitlines() or ["no message"])[0]
-                keep(source_path, seed, f"kqcc exits with {compiled.returncode}: {first_line}")
-                continue
-
+def check(kqcc, clang, seed, work, timeout):
+    """Returns the outcome for one seed, the program and what went wrong."""
+    source_path = os.path.join(work, f"{seed}.c")
+    text = program(seed)
+    if clang:
+        # gcc and kqcc compute with a 52-bit field in 52 bits and clang in
+        # 64. C11 leaves that open, so only gcc can check this statement.
+        text = "".join(line for line in text.splitlines(True) if "(b.part << 1)" not in line)
+    with open(source_path, "w") as f:
+        f.write(text)
+    references = [["gcc", "-O0", "-w", "-trigraphs", "-fsanitize=undefined",
+                   "-fsanitize-undefined-trap-on-error"]]
+    if clang:
+        references.append([clang, "-O0", "-w", "-trigraphs"])
+    builds = [[kqcc], *references]
+    statuses = []
+    try:
+        for i, command in enumerate(builds):
+            name = os.path.basename(command[0])
+            exe = os.path.join(work, f"{seed}.{i}")
+            built = subprocess.run([*command, source_path, "-o", exe], capture_output=True, text=True)
+            if built.returncode != 0:
+                line = (built.stderr.strip().splitlines() or ["no message"])[0]
+                outcome = "rejected by a reference" if i else "rejected by kqcc"
+                return outcome, text, f"{name} exits with {built.returncode}: {line}"
             try:
-                expected = subprocess.run([theirs], timeout=timeout).returncode
+                statuses.append(subprocess.run([exe], timeout=timeout).returncode)
             except subprocess.TimeoutExpired:
-                counts["too slow"] += 1
-                keep(source_path, seed, "gcc program timed out")
-                continue
-            if expected < 0:
-                counts["invalid reference"] += 1
-                keep(source_path, seed, f"sanitized gcc program died from signal {-expected}")
-                continue
-            try:
-                actual = subprocess.run([ours], timeout=timeout).returncode
-            except subprocess.TimeoutExpired:
-                counts["different"] += 1
-                keep(source_path, seed, f"does not end with kqcc, exits with {expected} with gcc")
-                continue
-            if actual == expected:
-                counts["same"] += 1
-            else:
-                counts["different"] += 1
-                keep(source_path, seed, f"exit status {actual} with kqcc, {expected} with gcc")
+                statuses.append(None)
+            os.unlink(exe)
+    finally:
+        os.unlink(source_path)
+    actual, *expected = statuses
+    found = ", ".join(f"{os.path.basename(command[0])}: {'does not end' if s is None else s}"
+                      for command, s in zip(builds, statuses))
+    if None in expected:
+        return "too slow", text, found
+    if min(expected) < 0 or len(set(expected)) != 1:
+        return "invalid reference", text, found
+    if actual != expected[0]:
+        return "different", text, found
+    return "same", text, found
+
+
+def compare(kqcc, clang, seeds, keep_dir, timeout, jobs):
+    counts = dict.fromkeys(OUTCOMES, 0)
+    with tempfile.TemporaryDirectory(prefix="kqcc-random-") as work, \
+            ThreadPoolExecutor(jobs) as pool:
+        results = pool.map(lambda seed: check(kqcc, clang, seed, work, timeout), seeds)
+        for seed, (outcome, text, found) in zip(seeds, results):
+            counts[outcome] += 1
+            if outcome != "same":
+                os.makedirs(keep_dir, exist_ok=True)
+                kept = os.path.join(keep_dir, f"seed{seed}.c")
+                with open(kept, "w") as f:
+                    f.write(text)
+                print(f"seed {seed}: {outcome} ({found}); program kept as {kept}")
     return counts
 
 
@@ -593,6 +602,8 @@ def main():
     parser.add_argument(
         "--timeout", type=float, default=10, help="seconds a program may run (default: 10)"
     )
+    parser.add_argument("--clang", metavar="PATH", help="also compare with this clang")
+    parser.add_argument("-j", type=int, default=1, dest="jobs", help="programs to check at once")
     parser.add_argument("--emit", type=int, metavar="SEED", help="print the program for SEED and exit")
     parser.add_argument(
         "--functions", type=int, metavar="N", help="with --emit: a program of N functions"
@@ -608,10 +619,13 @@ def main():
         parser.error(f"{args.kqcc} does not exist; build it with: cargo build --release")
     if shutil.which("gcc") is None:
         parser.error("gcc is not installed")
+    if args.clang and shutil.which(args.clang) is None:
+        parser.error(f"{args.clang} is not installed")
+    if args.jobs < 1:
+        parser.error("-j must be positive")
 
-    counts = compare(
-        os.path.abspath(args.kqcc), range(args.seed, args.seed + args.count), args.keep, args.timeout
-    )
+    counts = compare(os.path.abspath(args.kqcc), args.clang,
+                     range(args.seed, args.seed + args.count), args.keep, args.timeout, args.jobs)
     print(", ".join(f"{n} {what}" for what, n in counts.items() if n or what == "same"))
     return 0 if counts["same"] == args.count else 1
 
