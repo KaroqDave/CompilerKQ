@@ -177,7 +177,7 @@ struct Record {
 
 impl Page {
     fn scan(header: &Header, cursor: &Lines) -> Self {
-        let mut scanner = Lines::new(0);
+        let mut scanner = Lines::new(0, cursor.trigraphs);
         scanner.pos = cursor.pos;
         scanner.line = cursor.line;
         scanner.block = cursor.block;
@@ -226,9 +226,9 @@ pub(super) struct Reader {
 }
 
 impl Reader {
-    pub fn new(file: u32) -> Self {
+    pub fn new(file: u32, trigraphs: bool) -> Self {
         Self {
-            lines: Lines::new(file),
+            lines: Lines::new(file, trigraphs),
             index: 0,
         }
     }

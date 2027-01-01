@@ -2,19 +2,33 @@
 //! relocations. All references in executable pages are fixed at link time.
 
 use super::library::{Export, Library, Location, Version};
-use super::{Address, Definition, Fixup, Linker, ObjectName, Relocation, Target};
+use super::{
+    Address, Definition, Fixup, Linker, ObjectName, Options, Relocation, Shared, Target, search,
+};
 use crate::hash::HashMap;
 use crate::{codegen, object};
 use std::ops::Range;
 use std::path::Path;
 
 #[derive(Default)]
-pub(super) struct Imports {
+pub(super) struct Imports<'a> {
+    // Libraries from the command line that have not been read yet.
+    pending: &'a [Shared],
+    complete: bool,
+    // Whether to load each library even if the program does not use it.
+    kept: Vec<bool>,
     libraries: Vec<Library>,
     versions: Vec<Version>,
     // Copied objects, by library and location.
     copies: HashMap<(usize, Location), usize>,
     entries: Vec<Import>,
+    exports: Vec<(&'a str, Exported)>,
+}
+
+struct Exported {
+    address: Address,
+    kind: u8,
+    size: u64,
 }
 
 /// Where the loader's string table and dynamic table are in the data.
@@ -37,27 +51,97 @@ enum Binding {
     Alias,
 }
 
-impl Imports {
+impl<'a> Imports<'a> {
+    pub(super) fn new(libraries: &'a [Shared]) -> Self {
+        Self {
+            pending: libraries,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    fn library(&mut self, soname: &'static str) -> Result<(), String> {
-        let path = [
-            "/lib/x86_64-linux-gnu",
-            "/usr/lib/x86_64-linux-gnu",
-            "/lib64",
-            "/usr/lib64",
-            "/lib",
-            "/usr/lib",
-        ]
-        .iter()
-        .map(|dir| Path::new(dir).join(soname))
-        .find(|p| p.is_file())
-        .ok_or_else(|| format!("cannot find {soname}"))?;
-        let library = Library::open(&path, soname, &mut self.versions)
+    fn library(
+        &mut self,
+        path: &Path,
+        soname: Option<&str>,
+        name: &str,
+        as_needed: bool,
+    ) -> Result<(), String> {
+        let library = Library::open(path, soname, name, self.libraries.len(), &mut self.versions)
             .map_err(|e| format!("{}: {e}", path.display()))?;
+        // The loader knows a library by its soname, so one is enough.
+        let known = self.libraries.iter();
+        if let Some(i) = known.map(|l| &l.soname).position(|s| *s == library.soname) {
+            self.kept[i] |= !as_needed;
+            return Ok(());
+        }
         self.libraries.push(library);
+        self.kept.push(!as_needed);
+        Ok(())
+    }
+
+    /// Read the libraries that come before an input file.
+    pub(super) fn before(&mut self, index: usize) -> Result<(), String> {
+        while let Some((library, rest)) = self.pending.split_first() {
+            if library.position > index {
+                break;
+            }
+            self.pending = rest;
+            self.library(
+                &library.path,
+                library.soname,
+                &library.name,
+                library.as_needed,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn all(&mut self) -> Result<(), String> {
+        if !std::mem::replace(&mut self.complete, true) {
+            self.before(usize::MAX)?;
+            const LIBC: &str = "libc.so.6";
+            let path = search::system_library(LIBC).ok_or("cannot find libc.so.6")?;
+            self.library(&path, Some(LIBC), LIBC, false)?;
+        }
+        Ok(())
+    }
+
+    /// Whether a library read so far exports the name.
+    pub(super) fn provides(&self, name: &str) -> Result<bool, String> {
+        Ok(self.find(name)?.is_some())
+    }
+
+    /// Whether a library read so far cannot do without the name.
+    pub(super) fn needs(&self, name: &str) -> bool {
+        self.libraries.iter().any(|library| library.needs(name))
+    }
+
+    /// Let libraries find the program's own symbols. A program that defines
+    /// malloc or a callback replaces or completes what the libraries use.
+    pub(super) fn export(
+        &mut self,
+        definitions: &HashMap<&'a str, Definition<'a>>,
+        everything: bool,
+    ) -> Result<(), String> {
+        for (&name, def) in definitions.iter().filter(|(_, def)| def.visible) {
+            let mut wanted = everything;
+            for library in &self.libraries {
+                wanted = wanted || library.refers(name) || library.defines(name)?;
+            }
+            if wanted {
+                let exported = Exported {
+                    address: def.address,
+                    kind: def.kind,
+                    size: def.size,
+                };
+                self.exports.push((name, exported));
+            }
+        }
+        self.exports.sort_unstable_by_key(|(name, _)| *name);
         Ok(())
     }
 
@@ -71,23 +155,14 @@ impl Imports {
         Ok(None)
     }
 
-    pub(super) fn add<'a>(
-        &mut self,
-        linker: &mut Linker<'a>,
-        name: &'a str,
-        libraries: &[&'static str],
-    ) -> Result<(), String> {
-        if self.libraries.is_empty() {
-            for &library in libraries {
-                self.library(library)?;
-            }
-            self.library("libc.so.6")?;
-        }
+    pub(super) fn add(&mut self, linker: &mut Linker<'a>, name: &'a str) -> Result<(), String> {
+        self.all()?;
         let wrapper = name == "atexit";
         let symbol = if wrapper { "__cxa_atexit" } else { name };
         let (library, export) = self
             .find(symbol)?
             .ok_or_else(|| format!("undefined reference to '{name}'"))?;
+        self.kept[library] = true;
         let (address, kind) = if let Some(location) = export.object {
             let slot = self.copy_object(linker, (library, location), symbol)?;
             (Address::Data(slot), 1)
@@ -116,6 +191,7 @@ impl Imports {
                 address,
                 kind,
                 size: 0,
+                visible: false,
                 file: ObjectName {
                     path: "shared library",
                     member: None,
@@ -183,7 +259,14 @@ impl Imports {
         Ok(slot)
     }
 
-    pub(super) fn write(self, data: &mut Vec<u8>, base: u64, debug: bool) -> Option<Tables> {
+    pub(super) fn write(
+        self,
+        data: &mut Vec<u8>,
+        fixups: &mut Vec<Fixup<'a>>,
+        base: u64,
+        options: &Options,
+        debug: bool,
+    ) -> Option<Tables> {
         if self.is_empty() {
             return None;
         }
@@ -195,8 +278,12 @@ impl Imports {
             at
         };
         let mut tags = Vec::<(u64, u64)>::new();
-        for lib in &self.libraries {
-            tags.push((1, string(lib.soname) as u64)); // DT_NEEDED
+        for (lib, _) in self.libraries.iter().zip(&self.kept).filter(|(_, k)| **k) {
+            tags.push((1, string(&lib.soname) as u64)); // DT_NEEDED
+        }
+        if !options.rpath.is_empty() {
+            let tag = if options.old_rpath { 15 } else { 29 }; // DT_RPATH, DT_RUNPATH
+            tags.push((tag, string(&options.rpath.join(":")) as u64));
         }
 
         data.resize(data.len().next_multiple_of(8), 0);
@@ -218,6 +305,22 @@ impl Imports {
                 entry.size,
             );
         }
+        for (name, symbol) in &self.exports {
+            let section = match symbol.address {
+                Address::Absolute(_) => 0xfff1,
+                _ => 1,
+            };
+            // The addresses are final once all sections have been placed.
+            fixups.push(Fixup {
+                at: Address::Data(data.len() + 8),
+                target: Target::Local(symbol.address),
+                kind: Relocation::Absolute64,
+                addend: 0,
+            });
+            let info = 0x10 | symbol.kind;
+            let size = symbol.size as usize;
+            object::symbol(data, string(name) as u32, info, section, 0, size);
+        }
         let rela = base + data.len() as u64;
         for (i, entry) in self.entries.iter().enumerate() {
             let kind = match entry.binding {
@@ -228,12 +331,20 @@ impl Imports {
             object::relocation(data, base as usize + entry.slot, i as u32 + 1, kind, 0);
         }
         let hash = base + data.len() as u64;
-        // A single SysV hash bucket, chaining the small set of imports.
-        let n = self.entries.len() as u32;
-        for word in [1, n + 1, 1, 0].into_iter().chain(2..=n).chain([0]) {
-            data.extend(word.to_le_bytes());
+        if self.exports.is_empty() {
+            // A single SysV hash bucket, chaining the small set of imports.
+            let n = self.entries.len() as u32;
+            for word in [1, n + 1, 1, 0].into_iter().chain(2..=n).chain([0]) {
+                data.extend(word.to_le_bytes());
+            }
+        } else {
+            let imports = self.entries.iter().map(|e| e.name.as_str());
+            let names = imports.chain(self.exports.iter().map(|e| e.0)).collect();
+            hash_table(data, names);
         }
-        let indices: Vec<_> = self.entries.iter().map(|e| e.version).collect();
+        let mut indices: Vec<_> = self.entries.iter().map(|e| e.version).collect();
+        // The program's own symbols have no version.
+        indices.extend(self.exports.iter().map(|_| 1));
         if indices.iter().any(|&v| v > 1) {
             tags.push((0x6fff_fff0, base + data.len() as u64)); // DT_VERSYM
             data.extend(0u16.to_le_bytes());
@@ -244,12 +355,13 @@ impl Imports {
             tags.push((0x6fff_fffe, base + data.len() as u64)); // DT_VERNEED
             let mut count = 0;
             let mut last = 0;
-            for library in self.libraries.iter().map(|l| l.soname) {
+            for (i, library) in self.libraries.iter().enumerate() {
+                let library = (i, library.soname.as_str());
                 let needed: Vec<_> = self
                     .versions
                     .iter()
                     .enumerate()
-                    .filter(|(i, v)| v.library == library && indices.contains(&(*i as u16 + 2)))
+                    .filter(|(i, v)| v.library == library.0 && indices.contains(&(*i as u16 + 2)))
                     .collect();
                 if needed.is_empty() {
                     continue;
@@ -259,7 +371,7 @@ impl Imports {
                 last = data.len();
                 data.extend(1u16.to_le_bytes());
                 data.extend((needed.len() as u16).to_le_bytes());
-                data.extend((string(library) as u32).to_le_bytes());
+                data.extend((string(library.1) as u32).to_le_bytes());
                 data.extend(16u32.to_le_bytes());
                 data.extend((16 * (needed.len() as u32 + 1)).to_le_bytes());
                 for (i, v) in needed {
@@ -304,5 +416,25 @@ impl Imports {
             strings: strings_at..start,
             dynamic: start..data.len(),
         })
+    }
+}
+
+// Each symbol of each library looks here first when the program starts.
+fn hash_table(data: &mut Vec<u8>, names: Vec<&str>) {
+    let count = names.len() / 2 + 1;
+    let mut buckets = vec![0u32; count];
+    let mut chains = vec![0u32; names.len() + 1];
+    for (i, name) in names.iter().enumerate() {
+        let hash = name.bytes().fold(0u32, |hash, byte| {
+            let hash = (hash << 4).wrapping_add(byte.into());
+            let high = hash & 0xf000_0000;
+            (hash ^ high >> 24) & !high
+        });
+        let first = &mut buckets[hash as usize % count];
+        chains[i + 1] = std::mem::replace(first, i as u32 + 1);
+    }
+    let sizes = [count as u32, chains.len() as u32];
+    for word in sizes.iter().chain(&buckets).chain(&chains) {
+        data.extend(word.to_le_bytes());
     }
 }

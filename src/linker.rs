@@ -6,10 +6,65 @@ mod debug;
 mod dynamic;
 mod input;
 mod library;
+mod relocatable;
+pub mod search;
 
 use crate::hash::{HashMap, HashSet};
 use crate::{codegen, elf};
 use std::fmt;
+use std::ops::Range;
+use std::path::PathBuf;
+
+pub use relocatable::combine;
+
+#[derive(Default)]
+pub struct Options {
+    pub libraries: Vec<Shared>,
+    pub groups: Vec<Range<usize>>,
+    /// Archives whose members are all linked, needed or not.
+    pub whole_archives: Vec<Range<usize>>,
+    /// Symbols that archives must provide even without a reference.
+    pub undefined: Vec<String>,
+    pub export_dynamic: bool,
+    pub rpath: Vec<String>,
+    /// Write DT_RPATH, which takes precedence over LD_LIBRARY_PATH.
+    pub old_rpath: bool,
+    /// Keep the first definition of a name instead of reporting the second.
+    pub multiple_definitions: bool,
+    /// Leave debugging information out of the executable.
+    pub strip: bool,
+    /// Combine the inputs into one object instead of an executable.
+    pub relocatable: bool,
+}
+
+impl Options {
+    /// Whether the output depends on more than the program's own code. A
+    /// program without undefined symbols otherwise needs no linker.
+    pub fn needs_objects(&self) -> bool {
+        self.relocatable
+            || !self.undefined.is_empty()
+            || self.libraries.iter().any(Shared::required)
+    }
+}
+
+/// A shared library and the number of input files before it.
+pub struct Shared {
+    pub path: PathBuf,
+    /// What the loader looks for if the library does not say.
+    pub name: String,
+    /// Set for the system libraries that kqcc knows by name.
+    pub soname: Option<&'static str>,
+    pub as_needed: bool,
+    pub position: usize,
+}
+
+impl Shared {
+    /// Loading another library can have effects of its own. Leave out the
+    /// C library's parts if the program imports nothing at all.
+    fn required(&self) -> bool {
+        self.soname.is_none() && !self.as_needed
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Address {
@@ -58,7 +113,9 @@ impl fmt::Display for ObjectName<'_> {
 struct Definition<'a> {
     address: Address,
     kind: u8,
-    size: usize,
+    size: u64,
+    // Hidden symbols cannot be exported.
+    visible: bool,
     file: ObjectName<'a>,
 }
 
@@ -92,22 +149,43 @@ struct Linker<'a> {
     bss: usize,
     definitions: HashMap<&'a str, Definition<'a>>,
     undefined: HashSet<&'a str>,
+    multiple_definitions: bool,
     fixups: Vec<Fixup<'a>>,
     debug: debug::Debug<'a>,
 }
 
+pub struct Linked {
+    pub bytes: Vec<u8>,
+    /// Address, size, name and file of every symbol, if asked for.
+    pub map: String,
+}
+
+// BusyBox's makefiles call an empty archive built-in.o.
+fn is_archive(path: &str, bytes: &[u8]) -> bool {
+    path.ends_with(".a") || bytes.starts_with(b"!<arch>\n")
+}
+
 pub fn link<'a>(
     inputs: &[(&'a str, &'a [u8])],
-    libraries: &[&'static str],
-    groups: &[std::ops::Range<usize>],
-) -> Result<Vec<u8>, String> {
-    let mut linker = Linker::default();
+    options: &'a Options,
+    map: bool,
+) -> Result<Linked, String> {
+    let mut linker = Linker {
+        multiple_definitions: options.multiple_definitions,
+        ..Linker::default()
+    };
     // The startup code calls main even when no object refers to it.
     linker.undefined.insert("main");
-    let mut groups = groups.iter().peekable();
+    linker
+        .undefined
+        .extend(options.undefined.iter().map(String::as_str));
+    let mut imports = dynamic::Imports::new(&options.libraries);
+    let mut groups = options.groups.iter().peekable();
     for (index, &(path, bytes)) in inputs.iter().enumerate() {
-        if path.ends_with(".a") {
-            linker.archive(path, bytes)?;
+        let whole = |index| options.whole_archives.iter().any(|r| r.contains(&index));
+        if is_archive(path, bytes) {
+            imports.before(index)?;
+            linker.archive(path, bytes, whole(index), &imports)?;
         } else {
             let file = ObjectName { path, member: None };
             linker
@@ -119,9 +197,10 @@ pub fn link<'a>(
         if let Some(group) = groups.next_if(|range| range.end == index + 1) {
             loop {
                 let before = linker.definitions.len();
-                for &(path, bytes) in &inputs[group.clone()] {
-                    if path.ends_with(".a") {
-                        linker.archive(path, bytes)?;
+                for index in group.clone() {
+                    let (path, bytes) = inputs[index];
+                    if is_archive(path, bytes) && !whole(index) {
+                        linker.archive(path, bytes, false, &imports)?;
                     }
                 }
                 if before == linker.definitions.len() {
@@ -130,7 +209,7 @@ pub fn link<'a>(
             }
         }
     }
-    linker.finish(libraries)
+    linker.finish(imports, options, map)
 }
 
 impl<'a> Linker<'a> {
@@ -140,7 +219,12 @@ impl<'a> Linker<'a> {
         start
     }
 
-    fn finish(mut self, libraries: &[&'static str]) -> Result<Vec<u8>, String> {
+    fn finish(
+        mut self,
+        mut imports: dynamic::Imports<'a>,
+        options: &Options,
+        map: bool,
+    ) -> Result<Linked, String> {
         let main = self
             .definitions
             .get("main")
@@ -148,18 +232,17 @@ impl<'a> Linker<'a> {
             .ok_or("no 'main' function defined")?
             .address
             .value(0, 0);
-        let debug = !self.debug.is_empty();
+        let debug = !options.strip && !self.debug.is_empty();
         if debug {
             self.debug.symbols(&self.definitions);
         }
         let stubs = self.code.len();
-        let mut imports = dynamic::Imports::default();
         for fixup in std::mem::take(&mut self.fixups) {
             let mut address = match fixup.target {
                 Target::Local(a) => a,
                 Target::Named(name, kind) => {
                     if !self.definitions.contains_key(name) {
-                        imports.add(&mut self, name, libraries)?;
+                        imports.add(&mut self, name)?;
                     }
                     let def = &self.definitions[name];
                     if (kind != 0 && def.kind != 0 && def.kind != kind)
@@ -190,24 +273,31 @@ impl<'a> Linker<'a> {
                 ..fixup
             });
         }
-        let start = if imports.is_empty() {
+        let start = if imports.is_empty() && !options.libraries.iter().any(Shared::required) {
             None
         } else {
             if !self.definitions.contains_key("__libc_start_main") {
-                imports.add(&mut self, "__libc_start_main", libraries)?;
+                imports.add(&mut self, "__libc_start_main")?;
             }
             let start = &self.definitions["__libc_start_main"];
             if !matches!(start.address, Address::Code(_)) || start.kind != 2 {
                 return Err("invalid definition of '__libc_start_main'".into());
             }
-            Some(start.address.value(0, 0))
+            let start = start.address.value(0, 0);
+            imports.export(&self.definitions, options.export_dynamic)?;
+            Some(start)
         };
         let stubs = stubs..self.code.len();
         self.code.extend(codegen::startup(main, start));
         let entry = elf::CODE_ADDR + stubs.end as u64;
         let data = (elf::CODE_ADDR + self.code.len() as u64).next_multiple_of(elf::PAGE_SIZE);
-        let tables = imports.write(&mut self.data, data, debug);
+        let tables = imports.write(&mut self.data, &mut self.fixups, data, options, debug);
         let bss = (data + self.data.len() as u64).next_multiple_of(elf::PAGE_SIZE);
+        let map = if map {
+            self.map(data, bss)
+        } else {
+            String::new()
+        };
         for fixup in self.fixups {
             let Target::Local(address) = fixup.target else {
                 unreachable!()
@@ -236,22 +326,37 @@ impl<'a> Linker<'a> {
             }
         }
         let dynamic = tables.as_ref().map(|t| t.dynamic.clone());
-        let image = elf::linked(&self.code, &self.data, self.bss, entry, dynamic);
-        if !debug {
-            return Ok(image);
+        let mut bytes = elf::linked(&self.code, &self.data, self.bss, entry, dynamic);
+        if debug {
+            bytes = self.debug.write(
+                bytes,
+                &debug::Layout {
+                    code: self.code.len(),
+                    stubs,
+                    data,
+                    data_len: self.data.len(),
+                    bss,
+                    bss_len: self.bss,
+                    tables,
+                },
+                &self.definitions,
+            )?;
         }
-        self.debug.write(
-            image,
-            &debug::Layout {
-                code: self.code.len(),
-                stubs,
-                data,
-                data_len: self.data.len(),
-                bss,
-                bss_len: self.bss,
-                tables,
-            },
-            &self.definitions,
-        )
+        Ok(Linked { bytes, map })
+    }
+
+    fn map(&self, data: u64, bss: u64) -> String {
+        let mut symbols = self
+            .definitions
+            .iter()
+            .map(|(name, def)| (def.address.value(data, bss), *name, def))
+            .collect::<Vec<_>>();
+        symbols.sort_unstable_by_key(|&(address, name, _)| (address, name));
+        symbols
+            .iter()
+            .map(|(address, name, def)| {
+                format!("{address:#018x} {:#10x} {name} {}\n", def.size, def.file)
+            })
+            .collect()
     }
 }

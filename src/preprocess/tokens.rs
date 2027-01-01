@@ -201,18 +201,20 @@ pub(super) struct Lines {
     pub file: u32,
     pub line: u32,
     pub block: Option<Loc>,
+    pub trigraphs: bool,
     buffer: Vec<u8>,
     // Buffer offset, physical line and starting column.
     runs: Vec<(usize, u32, u32)>,
 }
 
 impl Lines {
-    pub fn new(file: u32) -> Self {
+    pub fn new(file: u32, trigraphs: bool) -> Self {
         Self {
             pos: 0,
             file,
             line: 1,
             block: None,
+            trigraphs,
             buffer: Vec::new(),
             runs: Vec::new(),
         }
@@ -283,7 +285,8 @@ impl Lines {
                 let splice = if tail.is_empty() {
                     None
                 } else {
-                    part.strip_suffix('\\').or_else(|| part.strip_suffix("??/"))
+                    part.strip_suffix('\\')
+                        .or_else(|| part.strip_suffix("??/").filter(|_| self.trigraphs))
                 };
                 let part = splice.unwrap_or(part);
                 // A line inside a block comment needs no copy or source
@@ -293,7 +296,7 @@ impl Lines {
                     self.runs.pop();
                     break;
                 }
-                if special && part.contains("??") {
+                if special && self.trigraphs && part.contains("??") {
                     self.append_translated(part.as_bytes());
                 } else {
                     if splice.is_none() && self.runs.len() == 1 {

@@ -64,7 +64,7 @@ pub(super) struct Elf<'a> {
 }
 
 impl<'a> Elf<'a> {
-    fn parse(bytes: &'a [u8], kind: u16) -> Result<Self, String> {
+    pub fn parse(bytes: &'a [u8], kind: u16) -> Result<Self, String> {
         check_header(bytes, kind)?;
         let headers = slice(bytes, long(bytes, 40), u64::from(half(bytes, 60)) * 64)?;
         Ok(Self {
@@ -84,7 +84,7 @@ impl<'a> Elf<'a> {
         self.contents(section)
     }
 
-    fn strings(&self, index: u32) -> Result<&'a [u8], String> {
+    pub fn strings(&self, index: u32) -> Result<&'a [u8], String> {
         let section = self
             .sections
             .get(index as usize)
@@ -215,12 +215,17 @@ impl<'a> Linker<'a> {
                 }
                 if let Some(address) = address {
                     self.undefined.remove(symbol);
+                    if self.multiple_definitions && self.definitions.contains_key(symbol) {
+                        symbols.push(Some(Target::Named(symbol, kind)));
+                        continue;
+                    }
                     if let Some(previous) = self.definitions.insert(
                         symbol,
                         Definition {
                             address,
                             kind,
-                            size: long(sym, 16) as usize,
+                            size: long(sym, 16),
+                            visible: matches!(sym[5] & 3, 0 | 3),
                             file,
                         },
                     ) {

@@ -162,7 +162,7 @@ impl<'a> Debug<'a> {
                 name,
                 address: d.address,
                 kind: d.kind,
-                size: d.size,
+                size: d.size as usize,
             }));
         self.symbols.sort_unstable_by_key(|s| s.name);
     }

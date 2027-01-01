@@ -1,0 +1,1062 @@
+//! Command lines written for gcc: what each option does, which ones have no
+//! effect and which ones must be refused.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+const KQCC: &str = env!("CARGO_BIN_EXE_kqcc");
+
+fn folder(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("options")
+        .join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn write(dir: &Path, name: &str, text: &str) {
+    let path = dir.join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn run(program: &str, dir: &Path, args: &[&str]) -> Output {
+    Command::new(program)
+        .current_dir(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[track_caller]
+fn succeed(program: &str, dir: &Path, args: &[&str]) -> Output {
+    let out = run(program, dir, args);
+    assert!(out.status.success(), "{args:?}\n{}", text(&out.stderr));
+    out
+}
+
+#[track_caller]
+fn kqcc(dir: &Path, args: &[&str]) -> Output {
+    succeed(KQCC, dir, args)
+}
+
+#[track_caller]
+fn refuse(dir: &Path, args: &[&str], code: i32, message: &str) {
+    let out = run(KQCC, dir, args);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(code), "{args:?}\n{stderr}");
+    assert!(stderr.contains(message), "{args:?}\n{stderr}");
+}
+
+// The expanded text without layout, which differs between the compilers.
+#[track_caller]
+fn expand(program: &str, dir: &Path, args: &[&str]) -> String {
+    let out = succeed(program, dir, &[&["-E", "-P"], args].concat());
+    text(&out.stdout).split_whitespace().collect()
+}
+
+#[track_caller]
+fn program(dir: &Path, name: &str) -> String {
+    let out = Command::new(dir.join(name))
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?} {}", out, text(&out.stderr));
+    text(&out.stdout)
+}
+
+const MODES: &str = r#"
+#ifdef __STRICT_ANSI__
+strict
+#endif
+__STDC_VERSION__ linux unix "a??!b" __STDC_HOSTED__ __??/
+LINE__ ??=
+"#;
+
+#[test]
+fn language_modes_define_what_gcc_defines() {
+    let dir = folder("modes");
+    write(&dir, "modes.c", MODES);
+    // A shared header is scanned once for both sources.
+    write(&dir, "two.c", "#include \"modes.c\"\n");
+    write(&dir, "one.c", "#include \"modes.c\"\n");
+    for std in [
+        "-std=c99",
+        "-std=gnu99",
+        "-std=c11",
+        "-std=iso9899:2011",
+        "-std=gnu11",
+        "-std=c17",
+        "-std=c18",
+        "-std=gnu17",
+    ] {
+        let expected = expand("gcc", &dir, &["-w", std, "modes.c"]);
+        assert_eq!(expand(KQCC, &dir, &[std, "modes.c"]), expected, "{std}");
+        let both = expand(KQCC, &dir, &[std, "one.c", "two.c"]);
+        assert_eq!(both, expected.repeat(2), "{std}");
+    }
+    let default = expand(KQCC, &dir, &["modes.c"]);
+    assert_eq!(default, expand(KQCC, &dir, &["-std=c11", "modes.c"]));
+    // The last mode counts, and -U still applies after it.
+    let args = ["-std=gnu99", "-std=c11", "modes.c"];
+    assert_eq!(expand(KQCC, &dir, &args), default);
+    let args = ["-U__STRICT_ANSI__", "-std=c11", "modes.c"];
+    assert!(!expand(KQCC, &dir, &args).contains("strict"));
+    for std in ["-std=c89", "-std=gnu90", "-std=c23", "-std=gnu2x", "-ansi"] {
+        refuse(&dir, &["-E", std, "modes.c"], 2, "unsupported");
+    }
+}
+
+#[test]
+fn options_without_effect_keep_the_object() {
+    let dir = folder("ignored");
+    write(
+        &dir,
+        "input.c",
+        "#include <string.h>\nint f(const char *s) { return s ? (int)strlen(s) + 1 : 0; }
+         #ifdef __OPTIMIZE__\n#error kqcc does not optimise\n#endif\n",
+    );
+    kqcc(&dir, &["-c", "input.c", "-o", "plain.o"]);
+    let plain = fs::read(dir.join("plain.o")).unwrap();
+    for args in [
+        &["-O"][..],
+        &["-O1", "-O2", "-O3", "-Os", "-Og", "-Oz", "-pipe"],
+        &["-fno-strict-aliasing", "-fno-strict-overflow", "-fwrapv"],
+        &["-fno-common", "-fsigned-char", "-fno-builtin-strlen"],
+        &["-fomit-frame-pointer", "-funroll-loops", "-flto=auto"],
+        &["-ffunction-sections", "-fdata-sections", "-fno-pic"],
+        &["-fno-stack-protector", "-fno-asynchronous-unwind-tables"],
+        &[
+            "-march=native",
+            "-mtune=generic",
+            "-m64",
+            "-malign-data=abi",
+        ],
+        &[
+            "-Wall",
+            "-Wextra",
+            "-W",
+            "-Wno-unused-parameter",
+            "-pedantic",
+        ],
+        &["-Wformat=2", "-Werror=vla", "-Wno-not-a-warning", "-w"],
+        &[
+            "--param",
+            "inline-unit-growth=1",
+            "--param=max-inline-insns-auto=1",
+        ],
+        &[
+            "-L/nowhere",
+            "-lnothing",
+            "-Wl,-rpath,/nowhere",
+            "-rdynamic",
+            "-s",
+        ],
+        &["-fPIC", "-fno-PIC", "-funsigned-char", "-fsigned-char"],
+    ] {
+        kqcc(&dir, &[&["-c", "input.c", "-o", "other.o"], args].concat());
+        let other = fs::read(dir.join("other.o")).unwrap();
+        assert!(plain == other, "{args:?}");
+    }
+}
+
+#[test]
+fn options_that_need_other_code_are_errors() {
+    let dir = folder("refused");
+    write(&dir, "input.c", "int main(void) { return 0; }");
+    write(&dir, "input.s", "");
+    write(&dir, "input.cpp", "");
+    for (args, message) in [
+        (&["-fPIC"][..], "fixed address"),
+        (&["-fno-pie", "-fpie"], "fixed address"),
+        (&["-pie"], "fixed address"),
+        (&["-shared"], "shared libraries"),
+        (&["-static"], "shared C library"),
+        (&["-S"], "no assembly"),
+        (&["-funsigned-char"], "plain char is signed"),
+        (&["-m32"], "x86-64"),
+        (&["-fvisibility=hidden"], "unknown option"),
+        (&["-fstack-protector-strong"], "unknown option"),
+        (&["-fsanitize=address"], "unknown option"),
+        (&["-fopenmp"], "unknown option"),
+        (&["-ffreestanding"], "unknown option"),
+        (&["-mavx2"], "unknown option"),
+        (&["-Wunheard-of"], "unknown option"),
+        (&["-Wa,-adhln"], "unknown option"),
+        (&["-Wp,-C"], "unknown option"),
+        (&["-Wl,--wrap=malloc"], "unknown linker option"),
+        (&["-Wl,-z,relro"], "unknown linker option"),
+        (&["-Wl,-rpath"], "missing value"),
+        (&["-Wl,--end-group"], "unmatched"),
+        (&["-T", "script"], "linker scripts"),
+        (&["-nostdlib"], "only supported with '-r'"),
+        (&["-x", "c++"], "language 'c++'"),
+        (&["-"], "requires '-E' or '-x c'"),
+        (&["input.s"], "assembly"),
+        (&["input.cpp"], "C++"),
+        (&["@missing"], "response file"),
+        (&["-include"], "missing argument"),
+        (&["-MD"], "require '-c'"),
+        (&["-lunheard-of"], "cannot find library"),
+    ] {
+        refuse(
+            &dir,
+            &[&["input.c", "-o", "out"], args].concat(),
+            2,
+            message,
+        );
+        assert!(!dir.join("out").exists());
+    }
+    refuse(&dir, &["-lm"], 2, "no input file");
+    refuse(&dir, &["-xc", "input.o"], 2, "after '-x c'");
+    refuse(&dir, &["-c", "-r", "input.c"], 2, "require linking");
+}
+
+#[test]
+fn include_directories_follow_the_order_of_gcc() {
+    let dir = folder("search");
+    for (path, mark) in [
+        ("src/a.h", "own"),
+        ("quote/a.h", "quote"),
+        ("quote/b.h", "quote"),
+        ("user/a.h", "user"),
+        ("user/b.h", "user"),
+        ("user/c.h", "user"),
+        ("sys/c.h", "sys"),
+        ("sys/d.h", "sys"),
+        ("after/d.h", "after"),
+        ("after/e.h", "after"),
+        ("after/stddef.h", "wrong"),
+    ] {
+        write(&dir, path, &format!("{mark}\n"));
+    }
+    write(&dir, "quote/chain.h", "q\n#include_next <chain.h>\n");
+    write(&dir, "user/chain.h", "u\n#include_next <chain.h>\n");
+    write(&dir, "sys/chain.h", "s\n#include_next <chain.h>\n");
+    write(&dir, "after/chain.h", "a\n");
+    write(&dir, "first.h", "#define FIRST one\n");
+    write(&dir, "second.h", "#pragma once\nFIRST two\n");
+    write(
+        &dir,
+        "src/input.c",
+        "#include \"a.h\"\n#include <a.h>\n#include \"b.h\"\n#include <b.h>
+#include <c.h>\n#include <d.h>\n#include <e.h>\n#include \"chain.h\"\n#include <stddef.h>
+#if __has_include(\"b.h\") && !__has_include(<first.h>)\nfound\n#endif\nsizeof(size_t)\n",
+    );
+    for args in [
+        &[
+            "-iquote",
+            "quote",
+            "-Iuser",
+            "-isystem",
+            "sys",
+            "-idirafter",
+            "after",
+        ][..],
+        &[
+            "-isystemsys",
+            "-iquotequote",
+            "-idirafterafter",
+            "-I",
+            "user",
+        ],
+        // A directory named by both options stays a system directory.
+        &["-Isys", "-Iuser", "-isystem", "sys", "-idirafter", "after"],
+        &[
+            "-I/usr/include",
+            "-Iuser",
+            "-isystem",
+            "sys",
+            "-idirafter",
+            "after",
+        ],
+        &[
+            "-include", "first.h", "-include", "second.h", "-include", "second.h", "-Iuser",
+            "-Isys", "-Iafter",
+        ],
+    ] {
+        let args = [args, &["src/input.c"]].concat();
+        let mut expected = expand("gcc", &dir, &args);
+        let found = expand(KQCC, &dir, &args);
+        // Installed compiler headers hold more than kqcc's view of them.
+        if !args.contains(&"-Iafter") {
+            expected = expected.split("typedef").next().unwrap().to_owned();
+            assert!(
+                found.starts_with(&expected),
+                "{args:?}\n{expected}\n{found}"
+            );
+        } else {
+            assert_eq!(found, expected, "{args:?}");
+        }
+    }
+    let args = [
+        "-nostdinc",
+        "-E",
+        "src/input.c",
+        "-Iuser",
+        "-Isys",
+        "-idirafter",
+        "after",
+    ];
+    assert!(text(&kqcc(&dir, &args).stdout).contains("wrong"));
+    refuse(
+        &dir,
+        &["-nostdinc", "-E", "src/input.c", "-Iuser"],
+        1,
+        "'d.h' not found",
+    );
+    write(&dir, "empty.c", "int x;\n");
+    refuse(
+        &dir,
+        &["-c", "-include", "none.h", "empty.c"],
+        1,
+        "<command-line>:1:1: error: header",
+    );
+}
+
+#[test]
+fn installed_headers_are_filtered_and_other_system_headers_are_not() {
+    let dir = folder("isystem");
+    write(
+        &dir,
+        "lib/lib.h",
+        "#include <stdio.h>\nstatic inline int twice(int x) { return 2 * x; }\n",
+    );
+    write(
+        &dir,
+        "input.c",
+        "#include <lib.h>\nint main(void) { printf(\"%d\\n\", twice(21)); return 0; }\n",
+    );
+    for option in ["-isystem", "-idirafter", "-I"] {
+        kqcc(&dir, &[option, "lib", "input.c"]);
+        assert_eq!(program(&dir, "a.out"), "42\n");
+    }
+    // The installed headers stay installed headers under these options.
+    for option in ["-isystem", "-I"] {
+        kqcc(&dir, &[option, "/usr/include", "-Ilib", "input.c"]);
+    }
+}
+
+// The words of each rule without what only gcc writes: a header of its own,
+// and a second mention of a header that -include names as well.
+fn rules(output: &str) -> Vec<Vec<String>> {
+    let mut rules = Vec::<Vec<String>>::new();
+    for line in output.replace("\\\n", " ").lines() {
+        let mut words = Vec::new();
+        for word in line.split_whitespace() {
+            if !word.contains("stdc-predef.h") && !words.iter().any(|w| w == word) {
+                words.push(word.to_owned());
+            }
+        }
+        let empty_rules = rules.iter().rev().take_while(|rule| rule.len() == 1);
+        if !words.is_empty() && !empty_rules.into_iter().any(|rule| *rule == words) {
+            rules.push(words);
+        }
+    }
+    rules
+}
+
+#[test]
+fn dependency_modes_match_gcc() {
+    let dir = folder("rules");
+    write(
+        &dir,
+        "inc/user.h",
+        "#include <lib.h>\n#include \"more.h\"\n",
+    );
+    write(&dir, "inc/more.h", "\n");
+    write(&dir, "lib/lib.h", "\n");
+    write(
+        &dir,
+        "one.c",
+        "#include \"user.h\"\n#include <lib.h>\nint one;\n",
+    );
+    write(&dir, "two.c", "#include <lib.h>\nint two;\n");
+    let common = ["-Iinc", "-isystem", "lib", "-include", "inc/more.h"];
+    for args in [
+        &["-MM", "one.c"][..],
+        &["-M", "one.c", "two.c"],
+        &["-MM", "one.c", "two.c", "-MP"],
+        &["-MM", "-c", "one.c", "-MT", "a b", "-MQ", "$x"],
+    ] {
+        let args = [&common, args].concat();
+        let expected = rules(&text(&succeed("gcc", &dir, &args).stdout));
+        assert_eq!(
+            rules(&text(&kqcc(&dir, &args).stdout)),
+            expected,
+            "{args:?}"
+        );
+    }
+    kqcc(
+        &dir,
+        &[&common[..], &["-MM", "one.c", "two.c", "-o", "all.d"]].concat(),
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("all.d"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    assert!(!dir.join("one.o").exists());
+
+    for args in [
+        &["-MD", "-c", "one.c"][..],
+        &["-MMD", "-c", "one.c", "-MF", "one.d"],
+        &["-Wp,-MD,one.d", "-c", "one.c"],
+        &["-Wp,-MMD,one.d", "-c", "one.c", "-o", "one.o"],
+        &["-MMD", "-MP", "-c", "one.c", "two.c"],
+    ] {
+        let args = [&common, args].concat();
+        let read = || {
+            let rule = rules(&fs::read_to_string(dir.join("one.d")).unwrap());
+            fs::remove_file(dir.join("one.d")).unwrap();
+            rule
+        };
+        succeed("gcc", &dir, &args);
+        let expected = read();
+        kqcc(&dir, &args);
+        assert_eq!(read(), expected, "{args:?}");
+        // The record of a build without -MD does not list system headers.
+        for first in [&["-c", "one.c"][..], &args[common.len()..]] {
+            let build = [&["--incremental", "cache"], &common[..], first].concat();
+            kqcc(&dir, &build);
+        }
+        let _ = fs::remove_file(dir.join("one.d"));
+        let out = kqcc(
+            &dir,
+            &[&["--incremental", "cache", "--stats"], &args[..]].concat(),
+        );
+        assert!(!text(&out.stderr).contains("objects restored: 0"));
+        assert_eq!(read(), expected, "{args:?}");
+    }
+    refuse(
+        &dir,
+        &[&common[..], &["-MMD", "-MF", "x.d", "-c", "one.c", "two.c"]].concat(),
+        2,
+        "one source file",
+    );
+    // As in Git's check for working dependency options.
+    kqcc(
+        &dir,
+        &[
+            "-c",
+            "-MF",
+            "/dev/null",
+            "-MQ",
+            "/dev/null",
+            "-MMD",
+            "-MP",
+            "-x",
+            "c",
+            "/dev/null",
+            "-o",
+            "/dev/null",
+        ],
+    );
+}
+
+#[test]
+fn options_that_change_the_result_are_part_of_the_cache_key() {
+    let dir = folder("keys");
+    write(
+        &dir,
+        "input.c",
+        "#include <value.h>\n#ifndef EXTRA\n#define EXTRA 0\n#endif
+#ifdef __STRICT_ANSI__\n#define MODE 1\n#else\n#define MODE 2\n#endif
+#ifdef SET\n#define SET 2\n#endif
+int value = VALUE * 1000 + EXTRA * 100 + MODE * 10 + __STDC_VERSION__ % 7;
+char text[] = \"??!\";\nint f(void) { return value + VALUE; }\n",
+    );
+    for (i, name) in ["a", "b", "c"].iter().enumerate() {
+        write(
+            &dir,
+            &format!("{name}/value.h"),
+            &format!("#define VALUE {}\n", i + 1),
+        );
+    }
+    write(&dir, "extra.h", "#define EXTRA 7\n");
+    write(&dir, "other.h", "#define EXTRA 8\n");
+    for args in [
+        &["-Ia", "-isystem", "b", "-idirafter", "c"][..],
+        &["-Ib", "-isystem", "a", "-idirafter", "c"],
+        &["-isystem", "a", "-Ib"],
+        &["-isystem", "b", "-isystem", "a"],
+        &["-idirafter", "a", "-idirafter", "b"],
+        &["-idirafter", "a", "-isystem", "b"],
+        &["-Ia", "-include", "extra.h"],
+        &["-Ia", "-include", "other.h"],
+        &["-Ia", "-nostdinc"],
+        &["-Ia", "-std=c99"],
+        &["-Ia", "-std=gnu99"],
+        &["-Ia", "-std=gnu11"],
+        &["-Ia", "-std=c17"],
+        // The warning comes back with the object.
+        &["-Ia", "-DSET"],
+        &["-Ia", "-DSET=1", "-DSET=3"],
+        &["-Ia", "-DSET", "-w"],
+    ] {
+        let clean = kqcc(&dir, &[args, &["-c", "input.c", "-o", "clean.o"]].concat());
+        let expected = fs::read(dir.join("clean.o")).unwrap();
+        let cached = [args, &["--incremental", "cache", "-c", "input.c"]].concat();
+        for restored in [0, 1] {
+            let out = kqcc(&dir, &[&cached[..], &["--stats"]].concat());
+            let stderr = text(&out.stderr);
+            assert!(
+                stderr.starts_with(&text(&clean.stderr)),
+                "{args:?}\n{stderr}"
+            );
+            let count = format!("objects restored: {restored}\n");
+            assert!(stderr.contains(&count), "{args:?}\n{stderr}");
+            assert!(
+                fs::read(dir.join("input.o")).unwrap() == expected,
+                "{args:?}"
+            );
+        }
+        let out = kqcc(
+            &dir,
+            &[&cached[..], &["--verify-objects", "--stats"]].concat(),
+        );
+        assert!(text(&out.stderr).contains("whole-object mismatches: 0\n"));
+        assert!(
+            fs::read(dir.join("input.o")).unwrap() == expected,
+            "{args:?}"
+        );
+    }
+    // A forced header is a dependency of the record.
+    let args = [
+        "-Ia",
+        "-include",
+        "extra.h",
+        "--incremental",
+        "cache",
+        "-c",
+        "input.c",
+    ];
+    kqcc(&dir, &args);
+    let before = fs::read(dir.join("input.o")).unwrap();
+    write(&dir, "extra.h", "#define EXTRA 9\n");
+    kqcc(&dir, &args);
+    assert!(fs::read(dir.join("input.o")).unwrap() != before);
+}
+
+#[test]
+fn sources_override_macros_from_the_command_line() {
+    let dir = folder("redefine");
+    write(
+        &dir,
+        "input.c",
+        "#define A 2\n#define B 1\n#include \"b.h\"\nint main(void) { return A * 10 + B - 23; }\n",
+    );
+    write(&dir, "b.h", "\n#undef B\n#define B 3\n");
+    for args in [&["-DA=1", "-DB"][..], &["-DA", "-DA=5", "-DB"]] {
+        let out = kqcc(&dir, &[args, &["input.c"]].concat());
+        let warnings = text(&out.stderr);
+        assert!(
+            warnings.contains("input.c:1: warning: 'A' redefined\n"),
+            "{warnings}"
+        );
+        assert!(!warnings.contains("'B'"));
+        let twice = warnings.contains("<command-line>: warning: 'A' redefined\n");
+        assert_eq!(twice, args.len() == 3);
+        program(&dir, "a.out");
+        let quiet = kqcc(&dir, &[args, &["-w", "input.c"]].concat());
+        assert!(quiet.stderr.is_empty());
+    }
+    // Two definitions in the source are still an error.
+    write(&dir, "twice.c", "#define A 2\n#define A 3\n");
+    refuse(
+        &dir,
+        &["-DA", "-c", "twice.c"],
+        1,
+        "twice.c:2:9: error: redefinition",
+    );
+}
+
+#[test]
+fn standard_input_and_explicit_languages() {
+    let dir = folder("stdin");
+    write(&dir, "value.h", "#define VALUE 0\n");
+    write(
+        &dir,
+        "source.txt",
+        "#include \"value.h\"\nint main(void) { return VALUE; }\n",
+    );
+    write(
+        &dir,
+        "source.S",
+        "### Nothing to do\n#ifndef __ASSEMBLER__\nret\n#endif\n",
+    );
+    write(&dir, "code.S", "#ifdef __ASSEMBLER__\n  ret\n#endif\n");
+    let feed = |args: &[&str], input: &str| {
+        let mut child = Command::new(KQCC)
+            .current_dir(&dir)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        drop(stdin);
+        child.wait_with_output().unwrap()
+    };
+    let source = fs::read_to_string(dir.join("source.txt")).unwrap();
+    for args in [
+        &["-xc", "-"][..],
+        &["-x", "c", "-", "--incremental", "cache"],
+    ] {
+        let out = feed(args, &source);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        program(&dir, "a.out");
+    }
+    let out = feed(&["-E", "-"], "#define X 4\nX __FILE__\n");
+    assert_eq!(text(&out.stdout).trim(), "4 \"<stdin>\"");
+    let out = feed(
+        &["-c", "-xc", "-", "-o", "x.o"],
+        "int f(void) { return y; }",
+    );
+    assert!(
+        text(&out.stderr).starts_with("<stdin>:1:"),
+        "{}",
+        text(&out.stderr)
+    );
+
+    kqcc(&dir, &["-xc", "source.txt", "-x", "none", "source.S"]);
+    program(&dir, "a.out");
+    refuse(&dir, &["-c", "code.S"], 1, "assembly is unsupported");
+    refuse(
+        &dir,
+        &["-c", "code.S", "--incremental", "cache"],
+        1,
+        "assembly is unsupported",
+    );
+    // A failed probe must not leave a file, and devices stay devices.
+    kqcc(&dir, &["-xc", "source.txt", "-o", "/dev/null"]);
+    assert!(!fs::metadata("/dev/null").unwrap().is_file());
+}
+
+#[test]
+fn response_files_and_queries() {
+    let dir = folder("queries");
+    write(&dir, "input.c", "int main(void) { return V - W; }\n");
+    write(&dir, "outer.rsp", "-DV=3\n'@inner.rsp' \"-o\" prog\\ 1");
+    write(&dir, "inner.rsp", "-D 'W=(1 + 2)' input.c");
+    kqcc(&dir, &["@outer.rsp"]);
+    program(&dir, "prog 1");
+    write(&dir, "loop.rsp", "@loop.rsp @loop.rsp");
+    refuse(&dir, &["@loop.rsp"], 2, "too many response files");
+
+    let ask = |args: &[&str]| text(&kqcc(&dir, args).stdout).trim().to_owned();
+    for args in [
+        &["-dumpmachine"][..],
+        &["-O2", "-dumpmachine"],
+        &["--print-multiarch"],
+        &["-print-file-name=include"],
+        &["-print-file-name=unheard-of"],
+        &["-print-prog-name=ld"],
+    ] {
+        let gcc = text(&succeed("gcc", &dir, args).stdout);
+        assert_eq!(ask(args), gcc.trim(), "{args:?}");
+    }
+    assert_eq!(ask(&["-dumpversion"]), env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        ask(&["--version"]),
+        concat!("kqcc ", env!("CARGO_PKG_VERSION"))
+    );
+    assert!(Path::new(&ask(&["-print-file-name=libc.so.6"])).is_file());
+    assert!(ask(&["-print-search-dirs"]).contains("\nlibraries: =/"));
+    let verbose = kqcc(&dir, &["-v"]);
+    assert!(text(&verbose.stderr).contains("kqcc version"));
+}
+
+#[test]
+fn libraries_come_from_directories_in_order() {
+    let dir = folder("libraries");
+    write(&dir, "say.c", "int say(void) { return WHO; }\n");
+    write(&dir, "other.c", "int other(void) { return 5; }\n");
+    write(
+        &dir,
+        "main.c",
+        "#include <stdio.h>\nint say(void);\nint main(void) { printf(\"%d\\n\", say()); return 0; }\n",
+    );
+    fs::create_dir_all(dir.join("one")).unwrap();
+    fs::create_dir_all(dir.join("two")).unwrap();
+    for (who, lib) in [("1", "one"), ("2", "two")] {
+        let (define, out) = (format!("-DWHO={who}"), format!("{lib}/libsay.so"));
+        succeed(
+            "gcc",
+            &dir,
+            &["-shared", "-fPIC", &define, "say.c", "-o", &out],
+        );
+    }
+    succeed(
+        "gcc",
+        &dir,
+        &["-c", "-fno-pic", "-DWHO=3", "say.c", "-o", "say.o"],
+    );
+    succeed("ar", &dir, &["rcs", "one/libsay.a", "say.o"]);
+    succeed("ar", &dir, &["rcs", "two/libonly.a", "say.o"]);
+    write(
+        &dir,
+        "two/libscript.so",
+        "/* x */ INPUT( -lsay AS_NEEDED(libm.so.6) )\n",
+    );
+    let run = |args: &[&str]| {
+        let out = kqcc(
+            &dir,
+            &[args, &["-Wl,-rpath,$ORIGIN/one", "-Wl,-rpath=$ORIGIN/two"]].concat(),
+        );
+        assert!(out.stderr.is_empty());
+        program(&dir, "a.out").trim().to_owned()
+    };
+    assert_eq!(run(&["main.c", "-Lone", "-Ltwo", "-lsay"]), "1");
+    // -L also applies to libraries before it.
+    assert_eq!(run(&["main.c", "-lonly", "-L", "two"]), "3");
+    assert_eq!(
+        run(&["main.c", "-Lone", "-Wl,-Bstatic", "-lsay", "-Wl,-Bdynamic"]),
+        "3"
+    );
+    assert_eq!(run(&["main.c", "-Ltwo", "-lscript"]), "1"); // found first at run time
+    assert_eq!(run(&["main.c", "one/libsay.a"]), "3");
+    assert_eq!(run(&["main.c", "-Lone", "-l:libsay.a"]), "3");
+    // The first provider of a name wins, whatever its kind.
+    assert_eq!(run(&["main.c", "-Lone", "-lsay", "two/libonly.a"]), "1");
+    assert_eq!(run(&["main.c", "two/libonly.a", "-Lone", "-lsay"]), "3");
+    assert_eq!(
+        run(&[
+            "main.c",
+            "-Lone",
+            "-Wl,--start-group",
+            "-lsay",
+            "-lm",
+            "-Wl,--end-group"
+        ]),
+        "1"
+    );
+
+    let needed = |args: &[&str]| {
+        kqcc(
+            &dir,
+            &[&["main.c", "two/libonly.a", "-Lone"], args].concat(),
+        );
+        let out = Command::new("env")
+            .args([
+                "LD_LIBRARY_PATH=one",
+                "LD_TRACE_LOADED_OBJECTS=1",
+                "./a.out",
+            ])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        text(&out.stdout).contains("one/libsay.so")
+    };
+    assert!(needed(&["-lsay"]));
+    assert!(!needed(&["-Wl,--as-needed", "-lsay"]));
+    assert!(needed(&[
+        "-Wl,--as-needed",
+        "-lm",
+        "-Wl,--no-as-needed",
+        "-lsay"
+    ]));
+    refuse(
+        &dir,
+        &["main.c", "say.c", "-Wl,-Bstatic", "-lscript", "-Ltwo"],
+        2,
+        "cannot find",
+    );
+
+    // A library can take effect through its constructor alone.
+    write(
+        &dir,
+        "effect.c",
+        "#include <unistd.h>\n__attribute__((constructor)) static void f(void) { write(1, \"up\\n\", 3); }",
+    );
+    write(&dir, "empty.c", "int main(void) { return 0; }\n");
+    succeed(
+        "gcc",
+        &dir,
+        &[
+            "-shared",
+            "-fPIC",
+            "effect.c",
+            "-Wl,-soname,libeffect.so.1",
+            "-o",
+            "libeffect.so.1",
+        ],
+    );
+    kqcc(&dir, &["empty.c", "./libeffect.so.1", "-Wl,-rpath,$ORIGIN"]);
+    assert_eq!(program(&dir, "a.out"), "up\n");
+}
+
+#[test]
+fn archives_provide_what_shared_libraries_need() {
+    let dir = folder("needs");
+    write(
+        &dir,
+        "user.c",
+        "int provided(void);\nint use(void) { return provided(); }\n",
+    );
+    write(&dir, "provided.c", "int provided(void) { return 42; }\n");
+    write(
+        &dir,
+        "extra.c",
+        "int extra = 1; void *kept(void) { return &extra; }\n",
+    );
+    write(
+        &dir,
+        "main.c",
+        "int use(void);\nint main(void) { return use() - 42; }\n",
+    );
+    succeed(
+        "gcc",
+        &dir,
+        &["-shared", "-fPIC", "user.c", "-o", "libuser.so"],
+    );
+    kqcc(&dir, &["-c", "provided.c", "extra.c"]);
+    succeed(
+        "ar",
+        &dir,
+        &["rcs", "libprovided.a", "provided.o", "extra.o"],
+    );
+    let base = [
+        "main.c",
+        "libuser.so",
+        "-Wl,-rpath,$ORIGIN",
+        "-Wl,-Map,symbols",
+    ];
+    kqcc(&dir, &[&base[..], &["libprovided.a"]].concat());
+    program(&dir, "a.out");
+    let map = || fs::read_to_string(dir.join("symbols")).unwrap();
+    assert!(map().contains(" provided libprovided.a(provided.o)\n"));
+    assert!(!map().contains(" extra "));
+    for args in [
+        &[
+            "-Wl,--whole-archive",
+            "libprovided.a",
+            "-Wl,--no-whole-archive",
+        ][..],
+        &["-Wl,-u,kept", "libprovided.a"],
+        &["-u", "kept", "libprovided.a"],
+        &["-Wl,--undefined=extra", "libprovided.a"],
+    ] {
+        kqcc(&dir, &[&base[..], args].concat());
+        program(&dir, "a.out");
+        assert!(map().contains(" extra "), "{args:?}");
+    }
+}
+
+#[test]
+fn shared_libraries_see_the_symbols_of_the_program() {
+    let dir = folder("exports");
+    write(
+        &dir,
+        "lib.c",
+        "int shared = 1; extern int answer; int callback(int);
+         __attribute__((weak)) int optional(void);
+         int call(void) { return callback(shared) + answer + (optional ? optional() : 0); }\n",
+    );
+    write(
+        &dir,
+        "main.c",
+        "#include <stdio.h>\n#include <dlfcn.h>\nint call(void); int shared = 5; int answer = 30;
+         static int bss[4]; int *pointer = bss; int zero;
+         int callback(int x) { return 2 * x; } int optional(void) { return 100; }
+         int lonely(void) { return 7; }
+         int main(void) {
+             int (*f)(void) = (int (*)(void))dlsym(0, \"lonely\");
+             int *z = dlsym(0, \"zero\");
+             printf(\"%d %d %d\\n\", call(), f ? f() : 0, z == &zero);
+             return 0;
+         }\n",
+    );
+    succeed(
+        "gcc",
+        &dir,
+        &["-shared", "-fPIC", "lib.c", "-o", "libcall.so"],
+    );
+    let base = [
+        "-D_GNU_SOURCE",
+        "main.c",
+        "-L.",
+        "-lcall",
+        "-Wl,-rpath,$ORIGIN",
+    ];
+    for (args, expected) in [
+        (&[][..], "140 0 0\n"),
+        (&["-rdynamic"], "140 7 1\n"),
+        (&["-Wl,-E"], "140 7 1\n"),
+        (&["-Wl,--export-dynamic"], "140 7 1\n"),
+        (&["-Xlinker", "-export-dynamic"], "140 7 1\n"),
+        (&["-rdynamic", "-Wl,--no-export-dynamic"], "140 0 0\n"),
+    ] {
+        kqcc(&dir, &[&base[..], args].concat());
+        assert_eq!(program(&dir, "a.out"), expected, "{args:?}");
+        succeed(
+            "gcc",
+            &dir,
+            &[&base[..], &["-no-pie", "-fno-pie"], args].concat(),
+        );
+        assert_eq!(program(&dir, "a.out"), expected, "{args:?}");
+    }
+
+    // libc calls the program's allocator, as it does after linking with gcc.
+    write(
+        &dir,
+        "alloc.c",
+        "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>
+         static char pool[1 << 20]; static size_t used;
+         void *malloc(size_t n) { void *p = pool + used; used += (n + 15) / 16 * 16; return p; }
+         void free(void *p) { (void)p; }
+         void *calloc(size_t a, size_t b) { return malloc(a * b); }
+         void *realloc(void *p, size_t n) { void *q = malloc(n); if (p) memcpy(q, p, n); return q; }
+         int main(void) {
+             char *s = strdup(\"copy\"); int ok = s >= pool && s < pool + sizeof pool;
+             free(s); printf(\"%s %d\\n\", s, ok); return 0;
+         }\n",
+    );
+    kqcc(&dir, &["-D_GNU_SOURCE", "alloc.c"]);
+    assert_eq!(program(&dir, "a.out"), "copy 1\n");
+
+    // A hidden symbol is not for other files, even with -rdynamic.
+    write(
+        &dir,
+        "hidden.c",
+        "__attribute__((visibility(\"hidden\"))) int answer = 1; int unused;\n",
+    );
+    succeed("gcc", &dir, &["-c", "-fno-pic", "hidden.c"]);
+    write(
+        &dir,
+        "look.c",
+        "#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <stdio.h>
+         int main(void) { printf(\"%d%d\\n\", !dlsym(0, \"answer\"), !!dlsym(0, \"unused\")); return 0; }",
+    );
+    kqcc(&dir, &["look.c", "hidden.o", "-rdynamic"]);
+    assert_eq!(program(&dir, "a.out"), "11\n");
+}
+
+#[test]
+fn relocatable_links_keep_sections_and_resolve_names() {
+    let dir = folder("relocatable");
+    write(
+        &dir,
+        "a.c",
+        "#include <stdio.h>\nextern int table[]; int two(int); static int local = 3;
+         int (*pointer)(int) = two; char text[] = \"text\"; int zero[10];
+         int main(void) { printf(\"%d %d %s %d\\n\", two(local), table[1], text, pointer(zero[9]));
+         return 0; }\n",
+    );
+    write(
+        &dir,
+        "b.c",
+        "static int local = 20; int table[] = {1, 2}; extern int zero[];
+         int two(int x) { return x + local + zero[0]; }\n",
+    );
+    write(
+        &dir,
+        "weak.c",
+        "__attribute__((weak)) int two(int x) { return -x; }\n",
+    );
+    for compiler in [KQCC, "gcc"] {
+        let extra: &[&str] = if compiler == "gcc" {
+            &["-fno-pic", "-fno-common"]
+        } else {
+            &[]
+        };
+        for name in ["a.c", "b.c"] {
+            succeed(compiler, &dir, &[&["-c", name], extra].concat());
+        }
+        succeed("gcc", &dir, &["-c", "-fno-pic", "weak.c"]);
+        kqcc(
+            &dir,
+            &["-nostdlib", "-r", "a.o", "weak.o", "b.o", "-o", "all.o"],
+        );
+        kqcc(&dir, &["-r", "all.o", "-o", "again.o"]);
+        succeed("ld", &dir, &["-r", "again.o", "-o", "ld.o"]);
+        for object in ["all.o", "again.o", "ld.o"] {
+            succeed("gcc", &dir, &["-no-pie", object]);
+            assert_eq!(program(&dir, "a.out"), "23 2 text 20\n");
+        }
+    }
+    succeed(KQCC, &dir, &["-c", "a.c", "b.c"]);
+    kqcc(&dir, &["-r", "a.c", "b.o", "-o", "all.o"]);
+    kqcc(&dir, &["all.o"]);
+    assert_eq!(program(&dir, "a.out"), "23 2 text 20\n");
+    refuse(
+        &dir,
+        &["-r", "b.o", "b.o", "-o", "x.o"],
+        1,
+        "multiple definition of '",
+    );
+    refuse(&dir, &["-r", "b.o"], 2, "requires '-o'");
+    refuse(
+        &dir,
+        &["-r", "b.o", "-lm", "-o", "x.o"],
+        2,
+        "only combines object files",
+    );
+}
+
+#[test]
+fn linker_options_of_common_builds() {
+    let dir = folder("linker");
+    write(&dir, "a.c", "int value(void) { return 1; }\n");
+    write(
+        &dir,
+        "b.c",
+        "int value(void) { return 2; }\nint main(void) { return value() - 1; }\n",
+    );
+    refuse(&dir, &["a.c", "b.c"], 1, "multiple definition of 'value'");
+    for option in ["-Wl,--allow-multiple-definition", "-Wl,-z,muldefs"] {
+        kqcc(&dir, &["a.c", "b.c", option]);
+        program(&dir, "a.out");
+    }
+    // BusyBox names an empty archive like an object.
+    succeed("ar", &dir, &["rcs", "built-in.o"]);
+    write(
+        &dir,
+        "main.c",
+        "#include <math.h>\nint main(void) { return (int)sqrt(4.0) - 2; }\n",
+    );
+    kqcc(
+        &dir,
+        &[
+            "-O2",
+            "-static-libgcc",
+            "-o",
+            "main",
+            "-Wl,--sort-common",
+            "-Wl,--sort-section,alignment",
+            "-Wl,--gc-sections",
+            "-Wl,--start-group",
+            "main.c",
+            "built-in.o",
+            "-Wl,--end-group",
+            "-Wl,--start-group",
+            "-lm",
+            "-Wl,--end-group",
+            "-Wl,--warn-common",
+            "-Wl,-Map,main.map",
+            "-Wl,--verbose",
+            "-Wl,-O1,--hash-style=gnu,-z,now",
+            "-lpthread",
+            "-lrt",
+            "-s",
+        ],
+    );
+    program(&dir, "main");
+    assert!(
+        fs::read_to_string(dir.join("main.map"))
+            .unwrap()
+            .contains(" main main.c\n")
+    );
+}

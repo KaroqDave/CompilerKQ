@@ -14,6 +14,7 @@ mod lexer;
 mod linker;
 mod linux;
 mod object;
+mod options;
 mod parser;
 mod preprocess;
 mod ripple;
@@ -23,8 +24,8 @@ mod types;
 
 use crate::hash::HashSet;
 use std::fs;
-use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -33,33 +34,45 @@ use std::thread;
 use cache::usage;
 use codegen::{Cache, Codegen};
 use diag::Error;
+use options::{CacheTask, Mode, Options, assembly_input, link_input, object_path};
 use parser::{Parser, TranslationUnit};
 use preprocess::Validation;
 use stats::Metric;
 
 const USAGE: &str = "\
-usage: kqcc [options] <file.c|file.o|file.a> ...
+usage: kqcc [options] <file.c|file.o|file.a|file.so> ...
 
 options:
   -o <output>    write to <output> (default: a.out, <file>.o or stdout)
   -E             preprocess only
   -c             write a relocatable ELF object without linking
-  -O0 -std=c11   select the default unoptimised C11 subset
+  -r             combine objects into one without resolving symbols
+  -O<level>      accepted, but kqcc does not optimise
+  -std=<name>    c99, c11 (default), c17, gnu99, gnu11 or gnu17
   -g             write DWARF 5 line information (-g0 turns it off)
+  -x c           treat the following inputs as C, including - for stdin
   -pthread       define _REENTRANT for glibc thread support
-  -MMD           write Make dependencies for one -c input (omit system headers)
+  -w             print no warnings
+  -MMD, -MD      also write Make dependencies for each -c input (-MMD omits
+                 system headers)
+  -MM, -M        only write Make dependencies, to stdout or a file
   -MF <path>     choose the dependency file (default: object path with .d)
   -MT <target>   set a Make target (-MQ quotes special characters)
   -MP            add empty rules for header dependencies
-  -ldl           link the system dynamic loading library
   -j <jobs>      maximum concurrent compilations (default: available CPUs)
-  -lm            link the system math library
-  -lz            link the system zlib compression library
-  -lresolv       link the system resolver library
+  -l <name>      link lib<name>.so or lib<name>.a
+  -L <dir>       search <dir> for libraries first
+  -rdynamic      export the program's symbols to shared libraries
+  -Wl,<option>   pass a linker option, such as -rpath,<dir> or --as-needed
   --start-group, --end-group  search enclosed archives until resolved
   -I <dir>       search <dir> before system headers
+  -iquote <dir>, -isystem <dir>, -idirafter <dir>  search for quoted names
+                 only, before or after the installed headers
+  -nostdinc      do not search the installed headers
+  -include <file>  include <file> before each source
   -D <name>[=value]  define a macro (default value: 1)
   -U <name>      undefine a macro
+  @<file>        read more arguments from <file>
   --incremental <dir>  reuse objects and functions
   --cache-limit <size>  remove the least recently used entries above a size
                  such as 500M or 2G
@@ -77,35 +90,6 @@ options:
 /// part that is actually used takes up memory.
 const COMPILE_STACK_SIZE: usize = 256 << 20;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Executable,
-    Object,
-    Preprocess,
-}
-
-struct Options {
-    inputs: Vec<String>,
-    jobs: usize,
-    groups: Vec<std::ops::Range<usize>>,
-    libraries: Vec<&'static str>,
-    stats: bool,
-    ripple: bool,
-    verify_objects: bool,
-    incremental: Option<PathBuf>,
-    cache_limit: Option<u64>,
-    cache_task: Option<CacheTask>,
-    output: Option<PathBuf>,
-    mode: Mode,
-    pp: preprocess::Options,
-    deps: dependencies::Dependencies,
-}
-
-enum CacheTask {
-    Report(PathBuf),
-    Clean(PathBuf),
-}
-
 enum Product {
     Output(Vec<u8>),
     Object(Vec<u8>),
@@ -121,7 +105,7 @@ fn main() -> ExitCode {
         eprintln!("kqcc: error: command-line arguments must be valid UTF-8");
         return ExitCode::from(2);
     };
-    let opts = match parse_args(args) {
+    let opts = match options::parse(args) {
         Ok(Some(opts)) => opts,
         Ok(None) => return ExitCode::SUCCESS,
         Err(msg) => {
@@ -210,18 +194,41 @@ fn build(opts: &Options) -> Result<(), String> {
             .map_err(|e| format!("kqcc: error: cannot write '{}': {e}", path.display()))
     };
     if let Some(headers) = &opts.pp.dependencies {
-        let source = &opts.inputs[0];
-        let object = opts.output.clone().unwrap_or(object_path(source)?);
-        let path = opts.deps.output(&object);
-        let parent = |p: &Path| p.parent().and_then(|dir| dir.join(".").canonicalize().ok());
-        if path.file_name() == object.file_name() && parent(&path) == parent(&object) {
-            return Err("kqcc: error: dependency and object output are the same file".into());
+        let headers = headers.lock().unwrap();
+        let mut rules = Vec::new();
+        for source in &opts.inputs {
+            let object = match &opts.output {
+                // -M writes the rules there, not an object.
+                Some(path) if opts.mode == Mode::Object => path.clone(),
+                _ => object_path(source)?,
+            };
+            let headers = headers
+                .get(source_name(source))
+                .map_or(&[][..], Vec::as_slice);
+            let contents = opts
+                .deps
+                .render(&object, source, headers)
+                .map_err(|e| format!("kqcc: error: {e}"))?;
+            if opts.mode == Mode::Dependencies {
+                rules.extend(contents);
+                continue;
+            }
+            let path = opts.deps.output(&object);
+            let parent = |p: &Path| p.parent().and_then(|dir| dir.join(".").canonicalize().ok());
+            if path.file_name() == object.file_name()
+                && parent(&path) == parent(&object)
+                && !is_device(&path)
+            {
+                return Err("kqcc: error: dependency and object output are the same file".into());
+            }
+            write(&path, &contents)?;
         }
-        let contents = opts
-            .deps
-            .render(&object, source, &headers.lock().unwrap())
-            .map_err(|e| format!("kqcc: error: {e}"))?;
-        write(&path, &contents)?;
+        if opts.mode == Mode::Dependencies {
+            return match opts.deps.file.as_ref().or(opts.output.as_ref()) {
+                Some(path) => write(path, &rules),
+                None => print(&rules),
+            };
+        }
     }
     if opts.mode == Mode::Executable {
         let path = opts.output.as_deref().unwrap_or(Path::new("a.out"));
@@ -234,10 +241,22 @@ fn build(opts: &Options) -> Result<(), String> {
             .zip(&products)
             .map(|(name, product)| (name.as_str(), product.bytes()))
             .collect::<Vec<_>>();
+        let mut map = String::new();
         let bytes = Metric::Link
-            .time(|| linker::link(&objects, &opts.libraries, &opts.groups))
+            .time(|| {
+                if opts.link.relocatable {
+                    return linker::combine(&objects);
+                }
+                let linked = linker::link(&objects, &opts.link, opts.map.is_some())?;
+                map = linked.map;
+                Ok(linked.bytes)
+            })
             .map_err(|e| format!("kqcc: error: link failed: {e}"))?;
-        return write(path, &bytes);
+        write(path, &bytes)?;
+        return match &opts.map {
+            Some(path) => write(path, map.as_bytes()),
+            None => Ok(()),
+        };
     }
     for (input, product) in opts.inputs.iter().zip(&products) {
         let bytes = product.bytes();
@@ -246,12 +265,21 @@ fn build(opts: &Options) -> Result<(), String> {
         } else if opts.mode == Mode::Object {
             write(&object_path(input)?, bytes)?;
         } else {
-            Metric::Write
-                .time(|| io::stdout().lock().write_all(bytes))
-                .map_err(|e| format!("kqcc: error: cannot write stdout: {e}"))?;
+            print(bytes)?;
         }
     }
     Ok(())
+}
+
+fn print(bytes: &[u8]) -> Result<(), String> {
+    Metric::Write
+        .time(|| io::stdout().lock().write_all(bytes))
+        .map_err(|e| format!("kqcc: error: cannot write stdout: {e}"))
+}
+
+// Configure scripts send output they do not need to /dev/null.
+fn is_device(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|info| info.file_type().is_char_device())
 }
 
 impl Product {
@@ -260,17 +288,6 @@ impl Product {
             Self::Object(bytes) | Self::Output(bytes) => bytes,
         }
     }
-}
-
-fn object_path(input: &str) -> Result<PathBuf, String> {
-    let name = Path::new(input)
-        .file_name()
-        .ok_or("invalid input filename")?;
-    Ok(Path::new(name).with_extension("o"))
-}
-
-fn link_input(path: &str) -> bool {
-    path.ends_with(".o") || path.ends_with(".a")
 }
 
 fn compile(
@@ -316,6 +333,25 @@ fn compile(
     })
 }
 
+fn source_name(input: &str) -> &str {
+    if input == "-" { "<stdin>" } else { input }
+}
+
+fn read_stdin(opts: &Options) -> io::Result<Vec<u8>> {
+    let mut stdin = io::stdin().lock();
+    // A redirected file is an input like any other.
+    if let Ok(info) = fs::metadata("/dev/stdin") {
+        opts.pp
+            .inputs
+            .lock()
+            .unwrap()
+            .insert((info.dev(), info.ino()));
+    }
+    let mut src = Vec::new();
+    stdin.read_to_end(&mut src)?;
+    Ok(src)
+}
+
 struct Compiled {
     product: Product,
     functions: Option<(PathBuf, Vec<u8>)>,
@@ -345,6 +381,9 @@ fn process(
 ) -> Result<Compiled, String> {
     let src = Metric::Read
         .time(|| -> io::Result<_> {
+            if input == "-" {
+                return read_stdin(opts);
+            }
             let file = fs::File::open(input)?;
             let info = file.metadata()?;
             opts.pp
@@ -364,20 +403,22 @@ fn process(
     if link_input(input) {
         return Ok(Compiled::plain(Product::Object(src)));
     }
-    let Some(dir) = opts
-        .incremental
-        .as_deref()
-        .filter(|_| cache_enabled && opts.mode != Mode::Preprocess)
-    else {
+    // The cache names its entries after the source file.
+    let input = source_name(input);
+    let Some(dir) = opts.incremental.as_deref().filter(|_| {
+        cache_enabled
+            && input != "<stdin>"
+            && !matches!(opts.mode, Mode::Preprocess | Mode::Dependencies)
+    }) else {
         return translate(input, src, opts, warnings, None, None).map(Compiled::plain);
     };
-    let mut check = if opts.mode == Mode::Object || opts.inputs.len() > 1 {
+    let mut check = if opts.objects() {
         Metric::ObjectCheck.time(|| Validation::start(dir, input, &src, &opts.pp))
     } else {
         None
     };
     if let Some(record) = check.as_mut().filter(|_| !opts.verify_objects) {
-        if let Some(hit) = record.restore(&opts.pp, warnings) {
+        if let Some(hit) = record.restore(input, &opts.pp, warnings) {
             let mut compiled = Compiled::plain(Product::Object(hit.object));
             compiled.validation = hit.update;
             compiled.restored = Some(true);
@@ -429,12 +470,13 @@ fn translate(
     cache: Option<&mut Cache<'_>>,
     validation: Option<&Validation>,
 ) -> Result<Product, String> {
-    let object = opts.mode == Mode::Object || opts.inputs.len() > 1;
-    let raw = opts.mode == Mode::Preprocess;
+    let object = opts.objects();
+    let raw = matches!(opts.mode, Mode::Preprocess | Mode::Dependencies);
     let debug = opts.pp.debug.then_some(input);
     let timer = Metric::Preprocess.start();
     let trace = cache.as_deref().and_then(|c| c.trace.clone());
-    if !raw && !preprocess::needed(&src, &opts.pp) {
+    let assembly = assembly_input(input);
+    if !raw && !assembly && !preprocess::needed(&src, &opts.pp) {
         if let Some(trace) = trace {
             trace.borrow_mut().source(&src);
         }
@@ -445,11 +487,36 @@ fn translate(
     let mut pp = preprocess::Preprocessor::new(input, src, &opts.pp, warnings)?;
     pp.validation = validation;
     pp.trace(trace);
+    pp.include_forced();
+    if assembly {
+        pp.define_assembler()?;
+    }
     if raw {
         return pp.text().map(Product::Output);
     }
+    if assembly {
+        // Portable projects guard these files by architecture and compiler.
+        // kqcc has no assembler, so only accept one that selects nothing.
+        // A line that starts with # is a comment there.
+        let text = pp.text()?;
+        let mut lines = text.split(|&b| b == b'\n').map(<[u8]>::trim_ascii);
+        if !lines.all(|line| line.is_empty() || line.starts_with(b"#")) {
+            return Err(format!("kqcc: error: '{input}': assembly is unsupported"));
+        }
+        drop(timer);
+        return compile(lexer::Lexer::new(b""), object, None, cache)
+            .map_err(|e| e.render(input, b""));
+    }
     drop(timer);
     pp.with_tokens(|lexer| compile(lexer, object, debug, cache))
+}
+
+fn report(opts: &Options, warnings: Vec<String>) {
+    if !opts.quiet {
+        for message in warnings {
+            eprintln!("{message}");
+        }
+    }
 }
 
 fn compile_all(opts: &Options, cache_enabled: bool) -> Result<Vec<Compiled>, String> {
@@ -457,9 +524,7 @@ fn compile_all(opts: &Options, cache_enabled: bool) -> Result<Vec<Compiled>, Str
     if count == 1 && linux::compiler_stack(COMPILE_STACK_SIZE) {
         let mut warnings = Vec::new();
         let result = process(&opts.inputs[0], opts, cache_enabled, &mut warnings);
-        for message in warnings {
-            eprintln!("{message}");
-        }
+        report(opts, warnings);
         return result.map(|product| vec![product]);
     }
     let next = AtomicUsize::new(0);
@@ -499,239 +564,11 @@ fn compile_all(opts: &Options, cache_enabled: bool) -> Result<Vec<Compiled>, Str
         results
             .into_iter()
             .map(|(_, warnings, result)| {
-                for message in warnings {
-                    eprintln!("{message}");
-                }
+                report(opts, warnings);
                 result
             })
             .collect()
     })
-}
-
-fn parse_args(args: Vec<String>) -> Result<Option<Options>, String> {
-    let mut inputs = Vec::new();
-    let mut jobs = None;
-    let mut libraries = Vec::new();
-    let mut groups = Vec::new();
-    let mut group = None;
-    let mut stats = false;
-    let mut ripple = false;
-    let mut verify_objects = false;
-    let mut incremental = None;
-    let mut cache_limit = None;
-    let mut cache_task = None;
-    let mut output = None;
-    let mut mode = Mode::Executable;
-    let mut pp = preprocess::Options::default();
-    let mut deps = dependencies::Dependencies::default();
-    let mut pthread = false;
-    let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        if matches!(arg.as_str(), "-h" | "--help") {
-            println!("{USAGE}");
-            return Ok(None);
-        }
-        if matches!(arg.as_str(), "-V" | "--version") {
-            println!("kqcc {}", env!("CARGO_PKG_VERSION"));
-            return Ok(None);
-        }
-        if matches!(arg.as_str(), "-O0" | "-std=c11") {
-            continue;
-        } else if arg.starts_with("-g") {
-            // There is only one level of detail.
-            pp.debug = match arg.as_str() {
-                "-g0" | "-ggdb0" => false,
-                "-g" | "-g1" | "-g2" | "-g3" | "-ggdb" | "-ggdb1" | "-ggdb2" | "-ggdb3"
-                | "-gdwarf" | "-gdwarf-5" => true,
-                "-gdwarf-4" => return Err("'-gdwarf-4' is unsupported, use '-gdwarf-5'".into()),
-                _ => return Err(format!("unknown option '{arg}'")),
-            };
-        } else if arg == "-pthread" {
-            pthread = true;
-        } else if arg == "-MMD" {
-            deps.enabled = true;
-        } else if arg == "-MP" {
-            deps.phony = true;
-        } else if matches!(arg.get(..3), Some("-MF" | "-MT" | "-MQ")) {
-            let flag = &arg[..3];
-            let value = if arg.len() > 3 {
-                arg[3..].to_owned()
-            } else {
-                args.next()
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| format!("missing argument after '{flag}'"))?
-            };
-            if flag == "-MF" {
-                if value == "-" {
-                    return Err("writing dependencies to stdout is unsupported".into());
-                }
-                deps.file = Some(PathBuf::from(value));
-            } else {
-                deps.target(&value, flag == "-MQ")?;
-            }
-        } else if matches!(arg.as_str(), "-E" | "-c") {
-            let next = if arg == "-E" {
-                Mode::Preprocess
-            } else {
-                Mode::Object
-            };
-            if mode != Mode::Executable && mode != next {
-                return Err("cannot combine '-c' and '-E'".into());
-            }
-            mode = next;
-        } else if matches!(arg.as_str(), "--start-group" | "-Wl,--start-group") {
-            if group.replace(inputs.len()).is_some() {
-                return Err("nested archive group".into());
-            }
-        } else if matches!(arg.as_str(), "--end-group" | "-Wl,--end-group") {
-            let start = group.take().ok_or("unmatched --end-group")?;
-            if start != inputs.len() {
-                groups.push(start..inputs.len());
-            }
-        } else if arg.starts_with("-l") {
-            let library = match arg.as_str() {
-                "-lm" => "libm.so.6",
-                "-ldl" => "libdl.so.2",
-                "-lz" => "libz.so.1",
-                "-lresolv" => "libresolv.so.2",
-                _ => return Err(format!("unknown option '{arg}'")),
-            };
-            if !libraries.contains(&library) {
-                libraries.push(library);
-            }
-        } else if arg == "--ripple" {
-            ripple = true;
-        } else if arg == "--incremental" {
-            let dir = args
-                .next()
-                .filter(|s| !s.is_empty())
-                .ok_or("missing directory after '--incremental'")?;
-            incremental = Some(PathBuf::from(dir));
-        } else if arg == "--cache-limit" {
-            let value = args.next().unwrap_or_default();
-            let limit = usage::size(&value);
-            cache_limit = Some(limit.ok_or("'--cache-limit' requires a size such as 500M or 2G")?);
-        } else if matches!(arg.as_str(), "--cache-report" | "--cache-clean") {
-            let dir = args.next().filter(|s| !s.is_empty()).map(PathBuf::from);
-            let dir = dir.ok_or_else(|| format!("missing directory after '{arg}'"))?;
-            let task = if arg == "--cache-clean" {
-                CacheTask::Clean(dir)
-            } else {
-                CacheTask::Report(dir)
-            };
-            if cache_task.replace(task).is_some() {
-                return Err("only one cache command is allowed".into());
-            }
-        } else if arg == "--verify-objects" {
-            verify_objects = true;
-        } else if arg == "--stats" {
-            stats = true;
-        } else if arg.starts_with("-j")
-            || arg.starts_with("-I")
-            || arg.starts_with("-D")
-            || arg.starts_with("-U")
-            || arg.starts_with("-o")
-        {
-            let flag = &arg[..2];
-            let value = if arg.len() > 2 {
-                arg[2..].to_string()
-            } else {
-                args.next()
-                    .ok_or_else(|| format!("missing argument after '{flag}'"))?
-            };
-            match flag {
-                "-j" => {
-                    jobs = Some(
-                        value
-                            .parse::<usize>()
-                            .ok()
-                            .filter(|n| *n > 0)
-                            .ok_or("'-j' requires a positive integer")?,
-                    )
-                }
-                "-o" => output = Some(PathBuf::from(value)),
-                "-I" => pp.includes.push(PathBuf::from(value)),
-                _ => pp.definitions.push((flag == "-D", value)),
-            }
-        } else if arg.starts_with('-') {
-            return Err(format!("unknown option '{arg}'"));
-        } else {
-            inputs.push(arg);
-        }
-    }
-    if group.is_some() {
-        return Err("missing --end-group".into());
-    }
-    if cache_task.is_some() {
-        if !inputs.is_empty() || incremental.is_some() {
-            return Err("cache commands cannot be combined with a build".into());
-        }
-    } else if cache_limit.is_some() && incremental.is_none() {
-        return Err("'--cache-limit' requires '--incremental'".into());
-    } else if inputs.is_empty() {
-        return Err("no input file".into());
-    }
-    if mode != Mode::Executable {
-        if !groups.is_empty() || !libraries.is_empty() || inputs.iter().any(|s| link_input(s)) {
-            return Err("object files, archives and library options require linking".into());
-        }
-        if inputs.len() > 1 && output.is_some() {
-            return Err("cannot use '-o' with multiple inputs and '-c' or '-E'".into());
-        }
-    }
-    if mode == Mode::Object && output.is_none() {
-        let mut paths = HashSet::default();
-        for input in &inputs {
-            let path = object_path(input)?;
-            if !paths.insert(path.clone()) {
-                return Err(format!("multiple inputs write '{}'", path.display()));
-            }
-        }
-    }
-    if ripple && (incremental.is_none() || mode == Mode::Preprocess) {
-        return Err("--ripple requires --incremental and compilation".into());
-    }
-    if ripple && pp.debug {
-        return Err("--ripple traces function reuse, which '-g' turns off".into());
-    }
-    if pthread {
-        pp.definitions.insert(0, (true, "_REENTRANT=1".into()));
-    }
-    if deps.enabled {
-        if mode != Mode::Object || inputs.len() != 1 {
-            return Err("'-MMD' requires '-c' with one source file".into());
-        }
-        pp.dependencies = Some(Default::default());
-    } else if deps.has_options() {
-        return Err("dependency options require '-MMD'".into());
-    }
-    let shared = inputs.iter().filter(|s| !link_input(s)).count() > 1;
-    if shared {
-        pp.cache = Some(preprocess::Cache::default());
-    }
-    let jobs = jobs.unwrap_or_else(|| {
-        if inputs.len() == 1 {
-            1
-        } else {
-            thread::available_parallelism().map_or(1, usize::from)
-        }
-    });
-    Ok(Some(Options {
-        inputs,
-        jobs,
-        libraries,
-        groups,
-        stats,
-        ripple,
-        verify_objects,
-        incremental,
-        cache_limit,
-        cache_task,
-        output,
-        mode,
-        pp,
-        deps,
-    }))
 }
 
 // Pass no mode for a cache entry. Replacing a file by renaming makes ext4
@@ -751,6 +588,12 @@ fn write_output(
     };
     match fs::metadata(output) {
         Ok(dest) => {
+            if mode.is_some() && dest.file_type().is_char_device() {
+                return fs::OpenOptions::new()
+                    .write(true)
+                    .open(output)?
+                    .write_all(bytes);
+            }
             if inputs.contains(&(dest.dev(), dest.ino())) {
                 return Err(io::Error::other("input and output are the same file"));
             }

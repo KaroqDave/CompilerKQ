@@ -2756,8 +2756,8 @@ fn multi_file_errors_preserve_inputs_and_output() {
         (&["a.c", "bad.c"], 1, "bad.c:1:"),
         (&["a.c", "c.c", "-o", "c.c"], 1, "same file"),
         (&["-j0", "a.c"], 2, "positive integer"),
-        (&["-c", "a.c", "-lz"], 2, "require linking"),
-        (&["-E", "-lz", "a.c"], 2, "require linking"),
+        (&["-c", "a.c", "b.o"], 2, "require linking"),
+        (&["-E", "a.a", "a.c"], 2, "require linking"),
         (&["-c", "a.c", "c.c", "-o", "both.o"], 2, "multiple inputs"),
         (&["-c", "a.c", "./a.c"], 2, "multiple inputs write"),
     ] {
@@ -3881,9 +3881,9 @@ fn dependency_options_protect_inputs_and_reject_unsupported_modes() {
         &["-MFx.d", "-c"],
         &["-MQobj", "-c"],
         &["-MMD", "-c", "-MT"],
-        &["-std=c17"],
-        &["-O2"],
-        &["-Wall"],
+        &["-std=c23"],
+        &["-fPIC"],
+        &["-Wunknown"],
     ] {
         let result = run(Command::new(KQCC)
             .current_dir(&dir)
@@ -4053,6 +4053,21 @@ fn debug_sections_are_well_formed() {
         }
         // strip drops whatever no section covers.
         tool(&dir, "strip", &[program]);
+        assert_eq!(run_program(&dir.join(program)).stdout, b"total 9\n");
+    }
+    // An object that -r combined keeps its lines, and -s drops them.
+    build(&dir, &["-r", "main.o", "util.o", "-o", "both.o"]);
+    build(&dir, &["both.o", "-o", "combined"]);
+    assert!(tool(&dir, "objdump", &["-dl", "combined"]).contains("util.h:4"));
+    build(&dir, &["main.o", "util.o", "-o", "plain", "-s"]);
+    build(&dir, &["-g", "main.c", "util.c", "-o", "sources", "-s"]);
+    build(&dir, &["main.o", "util.o", "-o", "linker", "-Wl,-S"]);
+    build(&dir, &["-g", "one.c", "-o", "single", "-s"]);
+    build(&dir, &["one.c", "-o", "lineless"]);
+    let read = |name: &str| fs::read(dir.join(name)).unwrap();
+    assert!(read("plain") == read("sources") && read("plain") == read("linker"));
+    assert!(read("single") == read("lineless"));
+    for program in ["combined", "plain", "single"] {
         assert_eq!(run_program(&dir.join(program)).stdout, b"total 9\n");
     }
     // This one has neither data nor a loader.

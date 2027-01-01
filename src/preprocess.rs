@@ -28,7 +28,16 @@ use validation::Stamp;
 
 #[derive(Default)]
 pub struct Options {
+    // The search order: quoted names only, all names, then -isystem before
+    // and -idirafter behind the installed headers.
+    pub quoted: Vec<PathBuf>,
     pub includes: Vec<PathBuf>,
+    pub system: Vec<PathBuf>,
+    pub after: Vec<PathBuf>,
+    pub no_standard_includes: bool,
+    /// Headers to include before the source.
+    pub forced: Vec<String>,
+    pub no_trigraphs: bool,
     pub definitions: Vec<(bool, String)>,
     /// Write line information, which depends on where the source is.
     pub debug: bool,
@@ -36,7 +45,31 @@ pub struct Options {
     // Whether each device holds a local filesystem.
     devices: std::sync::Mutex<HashMap<u64, bool>>,
     pub inputs: std::sync::Mutex<crate::InputFiles>,
-    pub dependencies: Option<std::sync::Mutex<Vec<PathBuf>>>,
+    /// The headers of each source, if dependencies were asked for.
+    pub dependencies: Option<std::sync::Mutex<HashMap<String, Vec<PathBuf>>>>,
+    pub system_dependencies: bool,
+}
+
+impl Options {
+    pub fn add_dependencies(&self, source: &str, headers: impl IntoIterator<Item = PathBuf>) {
+        if let Some(map) = &self.dependencies {
+            let mut map = map.lock().unwrap();
+            if let Some(list) = map.get_mut(source) {
+                list.extend(headers);
+            } else {
+                map.insert(source.to_owned(), headers.into_iter().collect());
+            }
+        }
+    }
+}
+
+// Where an include search found a header. Only the installed headers need
+// the filter for declarations, but dependencies omit both system kinds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    User,
+    System,
+    Installed,
 }
 
 #[derive(Clone, Debug)]
@@ -264,6 +297,7 @@ struct Frame {
     path: PathBuf,
     filename: String,
     delta: i64,
+    origin: Origin,
     system: bool,
     input: FileInput,
 }
@@ -348,7 +382,7 @@ pub struct Preprocessor<'a> {
     once: HashSet<PathBuf>,
     guards: HashMap<PathBuf, Spelling>,
     local_headers: HashMap<PathBuf, Rc<Text>>,
-    found_headers: std::cell::RefCell<HashMap<String, (PathBuf, bool)>>,
+    found_headers: std::cell::RefCell<HashMap<String, (PathBuf, Origin)>>,
     // Whether an include directory has a folder such as sys or bits.
     folders: std::cell::RefCell<HashMap<PathBuf, bool>>,
     headers: headers::Declarations,
@@ -406,7 +440,9 @@ fn timestamp() -> (String, String) {
 }
 
 pub fn needed(src: &[u8], options: &Options) -> bool {
-    !options.definitions.is_empty() || crate::scan::needs_preprocessing(src)
+    !options.definitions.is_empty()
+        || !options.forced.is_empty()
+        || crate::scan::needs_preprocessing(src)
 }
 
 impl<'a> Preprocessor<'a> {
@@ -455,10 +491,25 @@ impl<'a> Preprocessor<'a> {
         let main = pp.open(
             PathBuf::from(path),
             Contents::Local(Rc::new(Text::new(text, Stamp::NONE))),
-            false,
+            Origin::User,
         );
         pp.stack.push(main);
         Ok(pp)
+    }
+
+    /// Process the -include headers before the source. Like gcc, search for
+    /// them from the working directory instead of the source's own.
+    pub fn include_forced(&mut self) {
+        if self.options.forced.is_empty() {
+            return;
+        }
+        let mut text = String::new();
+        for name in &self.options.forced {
+            text.push_str(&format!("#include \"{name}\"\n"));
+        }
+        let contents = Contents::Local(Rc::new(Text::new(text, Stamp::NONE)));
+        let frame = self.frame("<command-line>".into(), contents, Origin::User);
+        self.stack.push(frame);
     }
 
     pub fn text(mut self) -> Result<Vec<u8>, String> {
@@ -547,18 +598,36 @@ impl<'a> Preprocessor<'a> {
         ] {
             self.macros.define(&tokenize(def, loc)?, loc, false)?;
         }
+        let first = self.macros.next_id();
+        self.macros.command_line = first..usize::MAX;
         for (define, arg) in &self.options.definitions {
             if *define {
                 let (name, value) = arg.split_once('=').unwrap_or((arg, "1"));
-                self.macros
-                    .define(&tokenize(&format!("{name} {value}"), loc)?, loc, false)?;
+                let tokens = tokenize(&format!("{name} {value}"), loc)?;
+                if self.macros.define(&tokens, loc, false)? {
+                    let text = format!("<command-line>: warning: '{name}' redefined");
+                    self.warnings.push(text);
+                }
             } else if is_ident(arg) {
                 self.macros.undef(arg);
             } else {
                 return Err(Failure::at(loc, "expected a macro name after -U"));
             }
         }
+        self.macros.command_line.end = self.macros.next_id();
         Ok(())
+    }
+
+    pub fn define_assembler(&mut self) -> Result<(), String> {
+        let loc = Loc {
+            file: 0,
+            line: 1,
+            column: 1,
+        };
+        tokenize("__ASSEMBLER__ 1", loc)
+            .and_then(|tokens| self.macros.define(&tokens, loc, false))
+            .map(|_| ())
+            .map_err(|e| self.diagnostic(e.loc, &e.msg))
     }
 
     fn once_path(&self, path: &Path) -> PathBuf {
@@ -592,18 +661,24 @@ impl<'a> Preprocessor<'a> {
         Ok(())
     }
 
-    fn open(&mut self, path: PathBuf, contents: Contents, system: bool) -> Frame {
-        let filename = path.to_string_lossy().into_owned();
-        let file = self.files.len() as u32;
-        if file != 0 && !system {
+    fn open(&mut self, path: PathBuf, contents: Contents, origin: Origin) -> Frame {
+        if !self.files.is_empty() && (origin == Origin::User || self.options.system_dependencies) {
             if let Some(check) = self.validation {
                 check.dependency(&path);
             }
-            if let Some(headers) = &self.options.dependencies {
-                headers.lock().unwrap().push(path.clone());
+            if self.options.dependencies.is_some() {
+                self.options
+                    .add_dependencies(&self.files[0].name, [path.clone()]);
             }
         }
-        let lines = Reader::new(file);
+        self.frame(path, contents, origin)
+    }
+
+    fn frame(&mut self, path: PathBuf, contents: Contents, origin: Origin) -> Frame {
+        let filename = path.to_string_lossy().into_owned();
+        let file = self.files.len() as u32;
+        let system = origin == Origin::Installed;
+        let lines = Reader::new(file, !self.options.no_trigraphs);
         self.files.push(Source {
             name: filename.clone(),
             contents,
@@ -614,6 +689,7 @@ impl<'a> Preprocessor<'a> {
             path,
             filename,
             delta: 0,
+            origin,
             system,
             input: FileInput {
                 file,
@@ -855,16 +931,26 @@ impl<'a> Preprocessor<'a> {
                     .ok_or_else(|| Failure::at(loc, "#endif without #if"))?;
             }
             _ if !active => {}
-            "define" => self.macros.define(args, loc, frame.system)?,
+            "define" => {
+                // Like gcc, let the source override a build's -D option.
+                if self.macros.define(args, loc, frame.system)? {
+                    self.warnings.push(format!(
+                        "{}:{}: warning: '{}' redefined",
+                        frame.filename,
+                        i64::from(loc.line) + frame.delta,
+                        args[0].text
+                    ));
+                }
+            }
             "undef" => self.macros.undef(identifier()?),
             "include" | "include_next" => {
                 let (name, quoted) = self.header(args, &builtins, loc)?;
-                let (target, installed) = self
+                let (target, origin) = self
                     .find(
                         path,
                         &name,
                         quoted,
-                        frame.system,
+                        frame.origin,
                         directive == "include_next",
                     )
                     .ok_or_else(|| Failure::at(loc, format!("header '{name}' not found")))?;
@@ -896,7 +982,7 @@ impl<'a> Preprocessor<'a> {
                 if let Some(check) = self.validation {
                     check.header(&target, included.source());
                 }
-                return Ok(Some(self.open(target, included, installed)));
+                return Ok(Some(self.open(target, included, origin)));
             }
             "error" => return Err(Failure::at(loc, format!("#error {}", spell(args)))),
             "warning" => self.warnings.push(format!(
@@ -959,7 +1045,9 @@ impl<'a> Preprocessor<'a> {
                     + i
                     + 2;
                 let (name, quoted) = self.header(&args[i + 2..end], builtins, t.loc)?;
-                let found = self.find(path, &name, quoted, false, false).is_some();
+                let found = self
+                    .find(path, &name, quoted, Origin::User, false)
+                    .is_some();
                 tokens.push(Token::new(
                     TokenKind::Number,
                     if found { "1" } else { "0" },
@@ -1015,24 +1103,24 @@ impl<'a> Preprocessor<'a> {
         path: &Path,
         name: &str,
         quoted: bool,
-        system: bool,
+        origin: Origin,
         next: bool,
-    ) -> Option<(PathBuf, bool)> {
+    ) -> Option<(PathBuf, Origin)> {
         let search = Search {
             path,
             name,
             quoted,
-            system,
+            origin,
             next,
             folders: &self.folders,
         };
         Metric::Lookup.time(|| {
             // A quoted name also depends on the including directory and
-            // inherits its system status. Keep the history per source.
+            // inherits its origin. Keep the history per source.
             let key = match path.parent().and_then(Path::to_str) {
                 _ if next => None,
                 _ if !quoted => Some(name.to_owned()),
-                Some(dir) => Some(format!("{dir}\0{}{name}", u8::from(system))),
+                Some(dir) => Some(format!("{dir}\0{}{name}", origin as u8)),
                 None => None,
             };
             let Some(key) = key else {
@@ -1052,7 +1140,7 @@ struct Search<'a> {
     path: &'a Path,
     name: &'a str,
     quoted: bool,
-    system: bool,
+    origin: Origin,
     next: bool,
     folders: &'a std::cell::RefCell<HashMap<PathBuf, bool>>,
 }
@@ -1060,7 +1148,7 @@ struct Search<'a> {
 impl Search<'_> {
     // Report every candidate, including those behind negative
     // __has_include probes and headers skipped by their guard.
-    fn resolve(&self, options: &Options, check: Option<&Validation>) -> Option<(PathBuf, bool)> {
+    fn resolve(&self, options: &Options, check: Option<&Validation>) -> Option<(PathBuf, Origin)> {
         let is_file = |path: &Path| {
             let found = path.is_file();
             if let Some(check) = check {
@@ -1072,7 +1160,7 @@ impl Search<'_> {
             path,
             name,
             quoted,
-            system,
+            origin,
             next,
             folders,
         } = *self;
@@ -1099,34 +1187,52 @@ impl Search<'_> {
         };
         let name = Path::new(name);
         if name.is_absolute() {
-            return is_file(name).then(|| (name.to_owned(), false));
+            return is_file(name).then(|| (name.to_owned(), Origin::User));
         }
         if quoted && !next {
             let candidate = path.parent()?.join(name);
             if is_file(&candidate) {
-                return Some((candidate, system));
+                return Some((candidate, origin));
             }
         }
         let mut skip = next;
-        for dir in &options.includes {
-            if skip {
-                skip = path.parent() != Some(dir.as_path());
-                continue;
+        let mut search = |dirs: &[PathBuf], origin| {
+            for dir in dirs {
+                if skip {
+                    skip = path.parent() != Some(dir.as_path());
+                    continue;
+                }
+                let candidate = dir.join(name);
+                if is_file_in(dir, &candidate) {
+                    let installed = origin == Origin::System && installed_directory(dir);
+                    return Some((
+                        candidate,
+                        if installed { Origin::Installed } else { origin },
+                    ));
+                }
             }
-            let candidate = dir.join(name);
-            if is_file_in(dir, &candidate) {
-                return Some((candidate, false));
-            }
+            None
+        };
+        let quotes: &[PathBuf] = if quoted || next { &options.quoted } else { &[] };
+        let found = search(quotes, Origin::User)
+            .or_else(|| search(&options.includes, Origin::User))
+            .or_else(|| search(&options.system, Origin::System));
+        if found.is_some() {
+            return found;
+        }
+        if options.no_standard_includes {
+            return search(&options.after, Origin::System);
         }
         let gcc_dir = compiler_dir();
         if let Some(check) = check {
             check.compiler(gcc_dir);
         }
+        let [local, target, common] = INSTALLED;
         for dir in [
-            Path::new("/usr/local/include"),
+            Path::new(local),
             gcc_dir,
-            Path::new("/usr/include/x86_64-linux-gnu"),
-            Path::new("/usr/include"),
+            Path::new(target),
+            Path::new(common),
         ] {
             if skip {
                 skip = path.parent() != Some(dir);
@@ -1137,16 +1243,37 @@ impl Search<'_> {
             }
             let candidate = dir.join(name);
             if is_file_in(dir, &candidate) {
-                return Some((candidate, true));
+                return Some((candidate, Origin::Installed));
+            }
+        }
+        for dir in &options.after {
+            if skip {
+                skip = path.parent() != Some(dir.as_path());
+                continue;
+            }
+            let candidate = dir.join(name);
+            if is_file_in(dir, &candidate) {
+                return Some((candidate, Origin::System));
             }
         }
         None
     }
 }
 
+const INSTALLED: [&str; 3] = [
+    "/usr/local/include",
+    "/usr/include/x86_64-linux-gnu",
+    "/usr/include",
+];
+
+/// Whether the search looks in this directory without an option.
+pub fn installed_directory(dir: &Path) -> bool {
+    INSTALLED.iter().any(|known| dir == Path::new(known))
+}
+
 // Locate installed compiler headers once for all translation units.
 // On standard Linux layouts this works even without gcc on PATH.
-fn compiler_dir() -> &'static Path {
+pub fn compiler_dir() -> &'static Path {
     static COMPILER_INCLUDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     COMPILER_INCLUDE.get_or_init(compiler_include)
 }

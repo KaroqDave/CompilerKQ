@@ -177,6 +177,30 @@ impl Validation {
             prefix.push(b'I');
             put(&mut prefix, path_bytes(dir));
         }
+        for (tag, dirs) in [
+            (b'Q', &options.quoted),
+            (b'S', &options.system),
+            (b'A', &options.after),
+        ] {
+            for dir in dirs {
+                prefix.push(tag);
+                put(&mut prefix, path_bytes(dir));
+            }
+        }
+        for name in &options.forced {
+            prefix.push(b'F');
+            put(&mut prefix, name.as_bytes());
+        }
+        for (tag, set) in [
+            (b'N', options.no_standard_includes),
+            (b'T', options.no_trigraphs),
+            // The record lists more headers.
+            (b'M', options.system_dependencies),
+        ] {
+            if set {
+                prefix.push(tag);
+            }
+        }
         for (define, arg) in &options.definitions {
             prefix.push(if *define { b'D' } else { b'U' });
             put(&mut prefix, arg.as_bytes());
@@ -204,13 +228,16 @@ impl Validation {
     }
 
     // Also return the record if any stamp can replace a content check.
-    pub fn restore(&mut self, options: &Options, warnings: &mut Vec<String>) -> Option<Hit> {
+    pub fn restore(
+        &mut self,
+        input: &str,
+        options: &Options,
+        warnings: &mut Vec<String>,
+    ) -> Option<Hit> {
         let hit = self.candidate.take()?;
         // A hit still protects every included file against output and cache writes.
         options.inputs.lock().unwrap().extend(hit.headers);
-        if let Some(list) = &options.dependencies {
-            list.lock().unwrap().extend(hit.dependencies);
-        }
+        options.add_dependencies(input, hit.dependencies);
         warnings.extend(hit.warnings);
         crate::cache::usage::touch(&self.path);
         Metric::ObjectMatch.add(1);
@@ -230,7 +257,7 @@ impl Validation {
         put(out, path_bytes(canonical));
     }
 
-    // Every build records its user headers in order. A later one can then
+    // Every build records the headers that -MMD lists, in order. A later one can then
     // ask for a dependency file without compiling again.
     pub(super) fn dependency(&self, path: &Path) {
         let facts = &mut *self.facts.borrow_mut();

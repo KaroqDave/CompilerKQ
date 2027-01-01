@@ -14,6 +14,8 @@ pub(super) struct Macros {
     definitions: HashMap<Spelling, (usize, Arc<Definition>)>,
     initials: [u64; 32],
     next_id: usize,
+    // The IDs of definitions from -D, which the source may replace.
+    pub(super) command_line: std::ops::Range<usize>,
     empty: Hidden,
     undefined_builtins: HashSet<String>,
 }
@@ -97,12 +99,17 @@ impl Macros {
         self.next_id += 1;
     }
 
+    pub(super) fn next_id(&self) -> usize {
+        self.next_id
+    }
+
+    /// Returns true if the definition replaced a different one from -D.
     pub(super) fn define(
         &mut self,
         tokens: &[Token],
         loc: Loc,
         system: bool,
-    ) -> Result<(), Failure> {
+    ) -> Result<bool, Failure> {
         let Some((name, mut rest)) = tokens.split_first() else {
             return Err(Failure::at(loc, "expected a macro name after '#define'"));
         };
@@ -176,7 +183,7 @@ impl Macros {
                 old.insert((self.next_id, definition));
                 self.next_id += 1;
             }
-            Entry::Occupied(old) => {
+            Entry::Occupied(mut old) => {
                 // BusyBox and glibc spell the unused parameter x and xyz.
                 // Keep C11's strict parameter-name check for other macros.
                 let previous = &old.get().1;
@@ -185,7 +192,12 @@ impl Macros {
                         && previous.attribute_fallback()
                         && definition.attribute_fallback())
                 {
-                    return Err(redefinition());
+                    if !self.command_line.contains(&old.get().0) {
+                        return Err(redefinition());
+                    }
+                    old.insert((self.next_id, definition));
+                    self.next_id += 1;
+                    return Ok(true);
                 }
             }
             Entry::Vacant(slot) => {
@@ -193,7 +205,7 @@ impl Macros {
                 self.next_id += 1;
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     pub(super) fn undef(&mut self, name: &str) {

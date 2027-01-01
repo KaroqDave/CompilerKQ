@@ -1,6 +1,7 @@
 //! Ordinary System V archives. Member offsets in the symbol index point
 //! to the 60-byte headers, not to the start of the ELF data.
 
+use super::dynamic::Imports;
 use super::{Linker, ObjectName, input};
 use crate::hash::HashMap;
 
@@ -136,13 +137,32 @@ fn symbols<'a>(index: &'a [u8], members: &[Member<'_>]) -> Result<Vec<(&'a str, 
 }
 
 impl<'a> Linker<'a> {
-    pub(super) fn archive(&mut self, path: &'a str, bytes: &'a [u8]) -> Result<(), String> {
+    fn wants(&self, name: &str, imports: &Imports<'_>) -> Result<bool, String> {
+        let needed = self.undefined.contains(name)
+            || imports.needs(name) && !self.definitions.contains_key(name);
+        Ok(needed && !imports.provides(name)?)
+    }
+
+    pub(super) fn archive(
+        &mut self,
+        path: &'a str,
+        bytes: &'a [u8],
+        whole: bool,
+        imports: &Imports<'_>,
+    ) -> Result<(), String> {
         let error = |e: String| format!("{path}: {e}");
         let (members, index) = members(bytes).map_err(error)?;
         let file = |m: &Member<'a>| ObjectName {
             path,
             member: Some(m.name),
         };
+        if whole {
+            return members.iter().try_for_each(|member| {
+                let file = file(member);
+                self.add(file, member.bytes)
+                    .map_err(|e| format!("{file}: {e}"))
+            });
+        }
         let symbols = if let Some(index) = index {
             symbols(index, &members).map_err(error)?
         } else {
@@ -154,17 +174,19 @@ impl<'a> Linker<'a> {
             symbols
         };
 
+        // Every reference to a name goes to its first provider, so a shared
+        // library earlier on the command line makes a member unnecessary.
         // A selected member can introduce references to earlier members.
         // Repeat only this archive, and keep the first provider of each name.
         loop {
             let mut changed = false;
             for &(name, i) in &symbols {
-                if self.undefined.contains(name) {
+                if self.wants(name, imports)? {
                     let member = &members[i];
                     let file = file(member);
                     self.add(file, member.bytes)
                         .map_err(|e| format!("{file}: {e}"))?;
-                    if self.undefined.contains(name) {
+                    if !self.definitions.contains_key(name) {
                         return Err(format!(
                             "{file}: archive index lists missing symbol '{name}'"
                         ));

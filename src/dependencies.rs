@@ -13,7 +13,12 @@ pub struct Dependencies {
 
 impl Dependencies {
     pub fn has_options(&self) -> bool {
-        self.phony || self.file.is_some() || !self.targets.is_empty() || !self.quoted.is_empty()
+        self.phony || self.needs_one_source()
+    }
+
+    /// Whether a second source would overwrite or misname the first rule.
+    pub fn needs_one_source(&self) -> bool {
+        self.file.is_some() || !self.targets.is_empty() || !self.quoted.is_empty()
     }
 
     pub fn target(&mut self, value: &str, quoted: bool) -> Result<(), String> {
