@@ -166,4 +166,17 @@ void library(void) {
     printf("%B %d", 1); // format '%d' expects a matching 'int' argument [-Wformat=]
 }
 
+int past_range(void) {
+    switch (sizeof(long)) {
+    case 1 ... 7: return 1;
+    case 9 ... 16: return 2;
+    }
+} // control reaches end of non-void function [-Wreturn-type]
+int out_of_range(void) {
+    switch (sizeof(long)) {
+    case 1 ... 7: return 1;
+    case 8 ... 16:;
+    }
+} // control reaches end of non-void function [-Wreturn-type]
+
 static int main(void) { return 0; } // 'main' is normally a non-static function [-Wmain] // 'main' defined but not used [-Wunused-function]

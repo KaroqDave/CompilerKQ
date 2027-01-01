@@ -149,6 +149,10 @@ void other_functions(void) {
     syslog("%d", 1, "a");
 }
 
+int in_range(void) { switch (sizeof(long)) { case 1 ... 8: return 1; case 9 ... 16: ; } }
+int negative(void) { switch (-3) { case -5 ... 2: return 1; } }
+int wide(void) { switch (0x1ffffffffL) { case 1 ... 0x2ffffffffL: return 1; default: ; } }
+
 void binary(unsigned *n) {
     printf("%b %#010b %lb %hhB", *n, 5u, 5ul, 5);
     sscanf("1", "%b", n);

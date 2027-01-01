@@ -98,8 +98,11 @@ impl Flow<'_> {
                 while let Some(index) = next {
                     let case = &self.ast.cases[index as usize];
                     next = case.next;
-                    let taken =
-                        constant.map(|n| [n as u64, u64::from(n as u32)].contains(&case.value));
+                    let taken = constant.map(|n| {
+                        let distance = (n as u64).wrapping_sub(case.value);
+                        let mask = if case.wide { u64::MAX } else { u32::MAX.into() };
+                        distance & mask <= case.span
+                    });
                     self.jump(case.label, reached && taken != Some(false));
                     default_reached &= taken != Some(true);
                 }
