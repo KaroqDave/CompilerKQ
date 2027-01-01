@@ -682,6 +682,9 @@ impl Parser<'_, '_> {
             self.eat(KwExtension)?;
             let item = if self.tok.kind == RBrace {
                 break self.node(ast, Expr::Int(0), Ty::VOID, 0)?;
+            } else if self.tok.kind == KwStaticAssert {
+                self.static_assert(ast)?;
+                continue;
             } else if self.starts_type() {
                 self.declaration(ast)?
             } else if matches!(
@@ -698,7 +701,8 @@ impl Parser<'_, '_> {
                     | KwReturn
                     | LBrace
                     | Semi
-            ) {
+            ) || self.tok.kind == Ident && self.starts_assembly()?
+            {
                 self.stmt(ast)?
             } else {
                 let result_pos = self.tok.start;

@@ -907,12 +907,7 @@ impl<'a, 'input> Parser<'a, 'input> {
                 let label = self.named_label(ast, tok, true)?;
                 Stmt::Label(label, self.stmt(ast)?)
             }
-            TokenKind::Ident
-                if matches!(self.text(tok), "asm" | "__asm__" | "__asm")
-                    && matches!(self.peek_kind()?, TokenKind::KwVolatile | TokenKind::LParen) =>
-            {
-                self.assembly(ast)?
-            }
+            TokenKind::Ident if self.starts_assembly()? => self.assembly(ast)?,
             TokenKind::KwBreak | TokenKind::KwContinue => {
                 if self.loop_depth == 0 {
                     if tok.kind == TokenKind::KwContinue {
@@ -965,6 +960,12 @@ impl<'a, 'input> Parser<'a, 'input> {
             ast.positions.set_stmt(id, pos);
         }
         Ok(id)
+    }
+
+    fn starts_assembly(&mut self) -> Result<bool, Error> {
+        use TokenKind::*;
+        Ok(matches!(self.text(self.tok), "asm" | "__asm__" | "__asm")
+            && matches!(self.peek_kind()?, KwVolatile | LParen))
     }
 
     // Loads and stores are emitted in statement order. An empty compiler
