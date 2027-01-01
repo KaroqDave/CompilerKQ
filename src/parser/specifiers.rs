@@ -315,7 +315,7 @@ impl<'a> Parser<'a, '_> {
                             let expr = parser.expr(ast)?;
                             origin = match single {
                                 true => parser.variable_origin(parser.text(first)),
-                                false => Origin::Unknown,
+                                false => parser.expression_origin(first.start),
                             };
                             if expr.bitfield.is_some() {
                                 return Err(Error::at(start, "typeof applied to a bit-field"));
@@ -546,9 +546,12 @@ impl<'a> Parser<'a, '_> {
     }
 
     fn variable_origin(&self, name: &str) -> Origin {
-        // An enumerator can have the type of its enum.
-        if self.visible_name(name).is_some() {
-            return Origin::Unknown;
+        match self.visible_name(name) {
+            // An enumerator can have the type of its enum.
+            Some(Meaning::Enumerator(_, ty)) if ty != Ty::INT => return Origin::Unknown,
+            Some(Meaning::Enumerator(..)) => return Origin::Plain,
+            Some(Meaning::Alias(_, origin)) => return origin,
+            None => {}
         }
         let global = self.globals.contains_key(name);
         let known = match self.locals.iter().rposition(|l| l.name == name) {
@@ -557,6 +560,53 @@ impl<'a> Parser<'a, '_> {
             None => return Origin::Unknown,
         };
         known.unwrap_or(Origin::Plain)
+    }
+
+    /// An expression from a position to the current token has a plain type
+    /// if nothing that it names was written with an enum.
+    fn expression_origin(&self, start: u32) -> Origin {
+        let (mut seen, mut plain, mut member) = (false, true, false);
+        self.lexer.between(start, self.tok.start, &mut |text, _| {
+            seen = true;
+            if text[0].is_ascii_alphabetic() || text[0] == b'_' || !text[0].is_ascii() {
+                let name = std::str::from_utf8(text).unwrap_or_default();
+                plain &= if member {
+                    !self.enum_members.contains(name)
+                } else {
+                    self.plain_word(name)
+                };
+            }
+            member = matches!(text, b"." | b"->");
+        });
+        if seen && plain {
+            Origin::Plain
+        } else {
+            Origin::Unknown
+        }
+    }
+
+    // A record is never an enum. Its tag can be joined to the words before.
+    fn plain_word(&self, mut word: &str) -> bool {
+        use TokenKind::*;
+        loop {
+            let kind = crate::lexer::word_kind(word.as_bytes());
+            if kind != Ident {
+                return !matches!(kind, KwEnum | KwTypeof | KwOther);
+            }
+            match self.variable_origin(word) {
+                Origin::Plain => return true,
+                Origin::Enum(_) => return false,
+                Origin::Unknown => {}
+            }
+            if word.starts_with("struct") || word.starts_with("union") {
+                return true;
+            }
+            let rest = word.strip_prefix("const");
+            let Some(rest) = rest.or_else(|| word.strip_prefix("volatile")) else {
+                return false;
+            };
+            word = rest;
+        }
     }
 
     /// How many enums in scope have this type, or an integer type that it is
@@ -750,12 +800,17 @@ impl<'a> Parser<'a, '_> {
                 && matches!(self.peek_kind()?, LBrace | KwOther);
             let base = self.specifier(ast)?;
             let undefined = self.undefined_enum;
+            let origin = self.origin;
             let anonymous = inline_record
                 && self.tok.kind == Semi
                 && !self.tags.iter().any(|&(_, ty)| ty == base);
             loop {
                 let start = self.tok.start;
+                self.origin = origin;
                 let (member, field_ty) = self.member_declarator(ast, base)?;
+                if let (Some(member), true) = (member, self.origin != Origin::Plain) {
+                    self.enum_members.insert(self.text(member));
+                }
                 self.check_enum(undefined, field_ty)?;
                 if !union && self.types.flexible(field_ty) {
                     return Err(Error::at(

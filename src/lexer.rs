@@ -231,10 +231,17 @@ impl<'a, 'input> Lexer<'a, 'input> {
     }
 
     fn before(&self, pos: u32, visit: &mut dyn FnMut(&[u8], u32)) {
+        self.between(0, pos, visit);
+    }
+
+    /// Visits the tokens from the start of one to a position. Words that
+    /// follow each other can arrive as one.
+    pub fn between(&self, start: u32, pos: u32, visit: &mut dyn FnMut(&[u8], u32)) {
         match &self.input {
             Input::Source => {
                 let src = self.src.get(..pos as usize).unwrap_or(self.src);
                 let mut lexer = Lexer::new(src);
+                lexer.pos = start as usize;
                 while let Ok(token) = lexer.next_source_token() {
                     if token.kind == TokenKind::Eof {
                         break;
@@ -242,7 +249,7 @@ impl<'a, 'input> Lexer<'a, 'input> {
                     visit(lexer.bytes(token), token.start);
                 }
             }
-            Input::Stream(stream) => stream.before(pos, visit),
+            Input::Stream(stream) => stream.between(start, pos, visit),
             Input::Declaration(..) => {}
         }
     }

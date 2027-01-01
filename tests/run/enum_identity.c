@@ -25,6 +25,13 @@ static enum { RIGHT } right;
 static unsigned (*count_all)(unsigned), (*total_all)(unsigned);
 typedef void (*Callback)(enum shape);
 struct item { unsigned size; int depth; } item;
+struct list {
+    struct item *items, entries[2];
+    unsigned refs, (*get)(unsigned), (*paint)(enum color);
+    enum shape form;
+} list;
+static unsigned get(unsigned n) { return n; }
+static unsigned *const counts = &count;
 
 static void parameters(enum color a, unsigned (*call)(enum shape), enum shape b[sizeof(enum color)], unsigned c) {
     (void)call;
@@ -70,6 +77,16 @@ int main(void) {
         same(type(other), type(d));
     }
     same(type(c), enum shape);
+    puts("");
+
+    // Expressions that name no enum.
+    struct list *const l = &list;
+    same(type(*counts), type(list.refs)), same(type(l->refs), type(item.size)), same(type(get(1)), type(l->refs));
+    same(type(((struct list *)0)->refs), type(*&list.refs)), same(type(((const volatile struct list *)0)->items->size), type(*counts));
+    same(type(l->get), type(&get)), same(type(l->entries[GREEN].size), type(l->items[1].size));
+    same(type(&l->refs), type(&counts[sizeof l->form])), same(type(l->form), unsigned), same(type(l->refs), type(l->form));
+    same(type(/* enum */ l->refs), type(counts[RED]));
+    puts("");
     parameters(c, 0, &s, u);
     printf("%d %d\n", kind(s), kind(c));
     return 0;

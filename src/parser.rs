@@ -75,6 +75,8 @@ pub struct Parser<'a, 'input> {
     origin: specifiers::Origin,
     enum_locals: Vec<(usize, specifiers::Origin)>,
     enum_globals: HashMap<&'a str, specifiers::Origin>,
+    // The names of all members that were written with an enum.
+    enum_members: HashSet<&'a str>,
     // How many parameters were written with an enum.
     enum_parameters: u32,
     variadic: bool,
@@ -256,6 +258,7 @@ impl<'a, 'input> Parser<'a, 'input> {
             origin: specifiers::Origin::Plain,
             enum_locals: Vec::new(),
             enum_globals: HashMap::default(),
+            enum_members: HashSet::default(),
             enum_parameters: 0,
             variadic: false,
             last_param: None,

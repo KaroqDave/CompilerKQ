@@ -137,13 +137,13 @@ impl Stream<'_> {
         })
     }
 
-    /// Visits the tokens before a position. Only their brackets and ends
+    /// Visits the tokens between two positions. Only their brackets and ends
     /// are exact: nothing separates two words in the stream.
-    pub fn before(&self, pos: u32, visit: &mut dyn FnMut(&[u8], u32)) {
+    pub fn between(&self, start: u32, pos: u32, visit: &mut dyn FnMut(&[u8], u32)) {
         for &(base, bytes) in &self.chunks {
             let end = bytes.len().min(pos.saturating_sub(base) as usize);
             let bytes = &bytes[..end];
-            let mut at = 0;
+            let mut at = start.saturating_sub(base) as usize;
             while at < end {
                 let len = crate::diag::token_len(&bytes[at..]);
                 visit(&bytes[at..at + len], base + at as u32);

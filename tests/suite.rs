@@ -3872,7 +3872,7 @@ union { int word; float real; } either;
 fn unrelated_enums_reach_cached_functions() {
     let dir = incremental_dir("enum-identity");
     let file = dir.join("input.c");
-    let body = "struct s { unsigned n; }; int f(struct s *a, struct s *b) {
+    let body = "struct s { enum a n; }; int f(struct s *a, struct s *b) {
     return __builtin_types_compatible_p(typeof(a->n), typeof(b->n)); }";
     for prefix in ["", "#define STREAM 1\n"] {
         fs::write(&file, format!("{prefix}enum a {{ A }};\n{body}")).unwrap();

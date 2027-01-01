@@ -193,6 +193,12 @@ impl Parser<'_, '_> {
         // gcc: an enum is compatible with its integer type, but not with
         // another enum.
         if same {
+            // A declaration that the function does not mention, such as that
+            // of a member, can change the answer. The incremental cache must
+            // not reuse it.
+            if let Some(effects) = &mut self.effects {
+                effects.declares = true;
+            }
             same = match (first, self.origin) {
                 (Origin::Plain, _) | (_, Origin::Plain) => true,
                 // The origins do not tell which parameters have an enum.
@@ -207,17 +213,11 @@ impl Parser<'_, '_> {
     /// Without knowing where two equal types come from, they are compatible
     /// unless there are several enums to choose from.
     fn unrelated_enums(&mut self, ty: Ty, pos: u32) -> Result<bool, Error> {
-        let enums = self.enums_of(ty);
-        if enums > Some(1) {
+        if self.enums_of(ty) > Some(1) {
             return Err(Error::at(
                 pos,
                 "cannot tell whether these types come from the same enum; name the enum or its integer type",
             ));
-        }
-        // An enum that the function never mentions could change the answer,
-        // so the incremental cache must not reuse it.
-        if let (Some(_), Some(effects)) = (enums, &mut self.effects) {
-            effects.declares = true;
         }
         Ok(true)
     }
