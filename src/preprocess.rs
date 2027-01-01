@@ -136,6 +136,8 @@ struct Source {
     name: String,
     system: bool,
     contents: Contents,
+    // Where each line starts, once a message has to show one.
+    lines: std::cell::OnceCell<Vec<u32>>,
     // First physical line affected, replacement line number and filename.
     remaps: Vec<(u32, u32, String)>,
 }
@@ -267,9 +269,19 @@ impl Preprocessor<'_> {
     }
 
     fn line(&self, loc: Loc) -> &str {
-        let text = self.files[loc.file as usize].contents.text();
-        let line = text.split('\n').nth((loc.line - 1) as usize);
-        line.unwrap_or("")
+        let source = &self.files[loc.file as usize];
+        let text = source.contents.text();
+        let lines = source.lines.get_or_init(|| {
+            let ends = text.bytes().enumerate().filter(|&(_, b)| b == b'\n');
+            std::iter::once(0)
+                .chain(ends.map(|(i, _)| i as u32 + 1))
+                .collect()
+        });
+        let Some(&start) = lines.get(loc.line as usize - 1) else {
+            return "";
+        };
+        let end = lines.get(loc.line as usize);
+        &text[start as usize..end.map_or(text.len(), |&end| end as usize - 1)]
     }
 
     fn locate(&self, pos: u32) -> Option<Loc> {
@@ -430,6 +442,8 @@ pub struct Preprocessor<'a> {
     guards: HashMap<PathBuf, Spelling>,
     local_headers: HashMap<PathBuf, Rc<Text>>,
     found_headers: std::cell::RefCell<HashMap<String, Found>>,
+    // Where the sources define the macros that messages mentioned.
+    macro_places: std::cell::RefCell<HashMap<String, report::Places>>,
     // Whether an include directory has a folder such as sys or bits.
     folders: std::cell::RefCell<HashMap<PathBuf, bool>>,
     headers: headers::Declarations,
@@ -528,6 +542,7 @@ impl<'a> Preprocessor<'a> {
             packs: Vec::new(),
             guards: HashMap::default(),
             local_headers: HashMap::default(),
+            macro_places: Default::default(),
             found_headers: Default::default(),
             folders: Default::default(),
             headers: headers::Declarations::default(),
@@ -856,6 +871,7 @@ impl<'a> Preprocessor<'a> {
             name: filename.clone(),
             system: origin != Origin::User,
             contents,
+            lines: Default::default(),
             remaps: Vec::new(),
         });
         Frame {

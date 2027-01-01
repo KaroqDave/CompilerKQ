@@ -14,6 +14,7 @@ pub(super) struct Lints<'a> {
     /// File-scope names that something refers to.
     names: HashSet<&'a str>,
     statics: Vec<Static<'a>>,
+    static_names: HashMap<&'a str, usize>,
     attributes: HashMap<&'a str, Attributes>,
     /// Where the current declaration starts, if no declarator was read yet.
     start: Option<u32>,
@@ -255,10 +256,12 @@ impl<'a> Parser<'a, '_> {
             attributes.format = format.or(attributes.format);
         }
         // Point at the definition if there is one.
-        if let Some(old) = lints.statics.iter_mut().find(|s| s.name == name) {
+        if let Some(&old) = lints.static_names.get(name) {
+            let old = &mut lints.statics[old];
             old.pos = token.start;
             old.inline |= spec.inline;
         } else if internal {
+            lints.static_names.insert(name, lints.statics.len());
             lints.statics.push(Static {
                 name,
                 pos: token.start,

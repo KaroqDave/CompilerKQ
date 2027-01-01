@@ -260,6 +260,47 @@ fn system_macros_are_silent() {
     );
 }
 
+#[test]
+fn macro_definitions_are_looked_up_in_every_file_read() {
+    let dir = directory("definitions");
+    fs::write(dir.join("again.h"), "#undef LATE\n#define LATE a == 2\n").unwrap();
+    let source = "#define LATE a == 1\n#define ONCE a == 3\n\
+                  void f(int a) { LATE; LATE; ONCE; }\n#include \"again.h\"\n\
+                  void g(int a) { LATE; ONCE; } // no newline at the end";
+    fs::write(dir.join("input.c"), source).unwrap();
+    let text = text(&run(KQCC, &dir, &["-c", "input.c", "-Wall"]));
+    let notes = |name: &str| {
+        let note = format!("note: this is the definition of macro '{name}'");
+        text.matches(&note).count()
+    };
+    // Once there are two definitions, neither is shown.
+    assert_eq!((notes("LATE"), notes("ONCE")), (2, 2), "{text}");
+    assert!(
+        text.ends_with("2 | #define ONCE a == 3\n      |         ^~~~\n"),
+        "{text}"
+    );
+    assert!(text.contains("    5 | void g(int a) { LATE; ONCE; } // no newline at the end\n"));
+}
+
+#[test]
+fn many_warnings_take_linear_time() {
+    let dir = directory("many");
+    let time = |count: usize| {
+        let line = |i| format!("static void f{i}(int unused) {{ }}\n");
+        let source: String = (0..count).map(line).collect();
+        let fastest = (0..3).map(|_| {
+            let start = std::time::Instant::now();
+            let found = messages(&dir, &source, &["-Wall", "-Wextra"]);
+            assert_eq!(found.len(), 2 * count);
+            start.elapsed()
+        });
+        fastest.min().unwrap()
+    };
+    // Reading the file again for each warning would take 64 times as long.
+    let (few, many) = (time(2500), time(20000));
+    assert!(many < few * 30, "{few:?} {many:?}");
+}
+
 /// Rebuilds with a cache that holds the previous version, and compares the
 /// result with a build from scratch.
 fn rebuild(dir: &Path, args: &[&str], restored: bool) -> String {

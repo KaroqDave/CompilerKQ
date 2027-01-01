@@ -14,6 +14,13 @@ fn text_at<'a>(chunks: &Chunks<'a>, pos: u32) -> &'a [u8] {
     bytes.get((pos - base) as usize..).unwrap_or_default()
 }
 
+/// Every definition of a macro in the first `files` sources.
+#[derive(Default)]
+pub(super) struct Places {
+    files: usize,
+    found: Vec<Loc>,
+}
+
 /// What to mark for a range of tokens.
 struct Place {
     loc: Loc,
@@ -145,8 +152,31 @@ impl Preprocessor<'_> {
     /// Where the sources define a macro. Definitions do not keep their
     /// place, so this is only known if there is just one besides `other`.
     fn definition(&self, name: &str, other: Loc) -> Option<Loc> {
+        let mut places = self.macro_places.borrow_mut();
+        if !places.contains_key(name) {
+            places.insert(name.to_owned(), Places::default());
+        }
+        let places = places.get_mut(name).unwrap();
+        // The parser reports while more files can still follow.
+        self.find_definitions(name, places);
         let mut found: Option<Loc> = None;
-        for (file, source) in self.files.iter().enumerate() {
+        for &loc in &places.found {
+            if (loc.file, loc.line) == (other.file, other.line) {
+                continue;
+            }
+            // A header can be read twice.
+            let file = |loc: Loc| &self.files[loc.file as usize].name;
+            if found.is_some_and(|old| old.line != loc.line || file(old) != file(loc)) {
+                return None;
+            }
+            found = Some(loc);
+        }
+        found
+    }
+
+    fn find_definitions(&self, name: &str, places: &mut Places) {
+        let first = std::mem::replace(&mut places.files, self.files.len());
+        for (file, source) in self.files.iter().enumerate().skip(first) {
             let text = source.contents.text();
             // Most files do not mention the name.
             if !text.contains(name) {
@@ -166,24 +196,12 @@ impl Preprocessor<'_> {
                 {
                     continue;
                 }
-                let loc = Loc {
+                places.found.push(Loc {
                     file: file as u32,
                     line: i as u32 + 1,
                     column: (line.len() - word.len()) as u32 + 1,
-                };
-                if (loc.file, loc.line) == (other.file, other.line) {
-                    continue;
-                }
-                // A header can be read twice.
-                let same = |old: Loc| {
-                    old.line == loc.line && self.files[old.file as usize].name == source.name
-                };
-                if found.is_some_and(|old| !same(old)) {
-                    return None;
-                }
-                found = Some(loc);
+                });
             }
         }
-        found
     }
 }
